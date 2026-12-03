@@ -1,0 +1,402 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@theme inline {
+  --color-ev-bg: var(--ev-bg);
+  --color-ev-sidebar: var(--ev-sidebar);
+  --color-ev-surface: var(--ev-surface);
+  --color-ev-elevated: var(--ev-elevated);
+  --color-ev-text: var(--ev-text);
+  --color-ev-muted: var(--ev-muted);
+  --color-ev-accent: var(--ev-accent);
+  --color-ev-accent-soft: var(--ev-accent-soft);
+  --color-ev-on-accent: var(--ev-on-accent);
+  --color-ev-border: var(--ev-border);
+  --color-ev-hover: var(--ev-hover);
+  --color-ev-play-bg: var(--ev-play-bg);
+  --color-ev-play-ink: var(--ev-play-ink);
+}
+
+/* 1. Obsidian Amber (Default) */
+:root,
+[data-theme="obsidian-amber"] {
+  color-scheme: dark;
+  --ev-bg: #090A0D;
+  --ev-sidebar: #0D0F14;
+  --ev-surface: #111319;
+  --ev-elevated: #171A22;
+  --ev-border: rgba(255, 255, 255, 0.08);
+  --ev-hover: rgba(255, 255, 255, 0.055);
+  --ev-text: #F2EFEA;
+  --ev-muted: #989BA6;
+  --ev-accent: #E8A44C;
+  --ev-accent-soft: #F3C483;
+  --ev-on-accent: #090A0D;
+  --ev-play-bg: #F2EFEA;
+  --ev-play-ink: #090A0D;
+  --ev-slider-track: rgba(255, 255, 255, 0.16);
+  --ev-scroll-thumb: rgba(255, 255, 255, 0.15);
+  --ev-word-dim: rgba(242, 239, 234, 0.34);
+  --ev-word-lit: #F7D49B;
+  --ev-word-done: #F2EFEA;
+  --ev-word-glow: rgba(232, 164, 76, 0.42);
+}
+
+/* 2. Nordic Slate */
+[data-theme="nordic-slate"] {
+  color-scheme: dark;
+  --ev-bg: #090D14;
+  --ev-sidebar: #0D121B;
+  --ev-surface: #121925;
+  --ev-elevated: #192231;
+  --ev-border: rgba(203, 224, 250, 0.09);
+  --ev-hover: rgba(186, 214, 250, 0.065);
+  --ev-text: #EEF3FA;
+  --ev-muted: #93A2B8;
+  --ev-accent: #72B4E8;
+  --ev-accent-soft: #A5D2F5;
+  --ev-on-accent: #07101A;
+  --ev-play-bg: #EEF3FA;
+  --ev-play-ink: #090D14;
+  --ev-slider-track: rgba(203, 224, 250, 0.17);
+  --ev-scroll-thumb: rgba(186, 214, 250, 0.18);
+  --ev-word-dim: rgba(238, 243, 250, 0.34);
+  --ev-word-lit: #A5D2F5;
+  --ev-word-done: #EEF3FA;
+  --ev-word-glow: rgba(114, 180, 232, 0.44);
+}
+
+/* 3. Emerald Tape */
+[data-theme="emerald-tape"] {
+  color-scheme: dark;
+  --ev-bg: #080E0C;
+  --ev-sidebar: #0C1411;
+  --ev-surface: #111B17;
+  --ev-elevated: #17241F;
+  --ev-border: rgba(196, 240, 220, 0.09);
+  --ev-hover: rgba(196, 240, 220, 0.06);
+  --ev-text: #EDF5F1;
+  --ev-muted: #90A89D;
+  --ev-accent: #4BC68D;
+  --ev-accent-soft: #85DFB3;
+  --ev-on-accent: #06130D;
+  --ev-play-bg: #EDF5F1;
+  --ev-play-ink: #080E0C;
+  --ev-slider-track: rgba(196, 240, 220, 0.16);
+  --ev-scroll-thumb: rgba(196, 240, 220, 0.17);
+  --ev-word-dim: rgba(237, 245, 241, 0.34);
+  --ev-word-lit: #85DFB3;
+  --ev-word-done: #EDF5F1;
+  --ev-word-glow: rgba(75, 198, 141, 0.42);
+}
+
+/* 4. Crimson Vinyl */
+[data-theme="crimson-vinyl"] {
+  color-scheme: dark;
+  --ev-bg: #0F0A0C;
+  --ev-sidebar: #150E11;
+  --ev-surface: #1B1317;
+  --ev-elevated: #24191F;
+  --ev-border: rgba(250, 212, 220, 0.09);
+  --ev-hover: rgba(250, 212, 220, 0.06);
+  --ev-text: #F7EFF1;
+  --ev-muted: #AE989E;
+  --ev-accent: #E66A7A;
+  --ev-accent-soft: #F39AA6;
+  --ev-on-accent: #14080A;
+  --ev-play-bg: #F7EFF1;
+  --ev-play-ink: #0F0A0C;
+  --ev-slider-track: rgba(250, 212, 220, 0.17);
+  --ev-scroll-thumb: rgba(250, 212, 220, 0.18);
+  --ev-word-dim: rgba(247, 239, 241, 0.34);
+  --ev-word-lit: #F39AA6;
+  --ev-word-done: #F7EFF1;
+  --ev-word-glow: rgba(230, 106, 122, 0.45);
+}
+
+/* 5. Espresso Brass */
+[data-theme="espresso-brass"] {
+  color-scheme: dark;
+  --ev-bg: #0E0B09;
+  --ev-sidebar: #14100D;
+  --ev-surface: #1A1511;
+  --ev-elevated: #231C16;
+  --ev-border: rgba(245, 224, 198, 0.09);
+  --ev-hover: rgba(245, 224, 198, 0.06);
+  --ev-text: #F5EFE6;
+  --ev-muted: #AD9F90;
+  --ev-accent: #DC9756;
+  --ev-accent-soft: #EEBC88;
+  --ev-on-accent: #120C08;
+  --ev-play-bg: #F5EFE6;
+  --ev-play-ink: #0E0B09;
+  --ev-slider-track: rgba(245, 224, 198, 0.17);
+  --ev-scroll-thumb: rgba(245, 224, 198, 0.18);
+  --ev-word-dim: rgba(245, 239, 230, 0.34);
+  --ev-word-lit: #EEBC88;
+  --ev-word-done: #F5EFE6;
+  --ev-word-glow: rgba(220, 151, 86, 0.42);
+}
+
+/* 6. Ivory Studio (Crisp Daylight Mode) */
+[data-theme="ivory-studio"] {
+  color-scheme: light;
+  --ev-bg: #F5F3EE;
+  --ev-sidebar: #ECE8DF;
+  --ev-surface: #FFFFFF;
+  --ev-elevated: #F0ECE3;
+  --ev-border: rgba(23, 22, 20, 0.1);
+  --ev-hover: rgba(23, 22, 20, 0.055);
+  --ev-text: #171614;
+  --ev-muted: #625F59;
+  --ev-accent: #B86A1B;
+  --ev-accent-soft: #96520F;
+  --ev-on-accent: #FFFFFF;
+  --ev-play-bg: #171614;
+  --ev-play-ink: #F5F3EE;
+  --ev-slider-track: rgba(23, 22, 20, 0.16);
+  --ev-scroll-thumb: rgba(23, 22, 20, 0.18);
+  --ev-word-dim: rgba(23, 22, 20, 0.32);
+  --ev-word-lit: #B86A1B;
+  --ev-word-done: #171614;
+  --ev-word-glow: rgba(184, 106, 27, 0.22);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--ev-bg);
+  color: var(--ev-text);
+  font-family: var(--font-sans);
+  letter-spacing: 0.008em;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek studio scrollbars */
+.ev-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ev-scroll-thumb) transparent;
+}
+
+.ev-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.ev-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ev-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--ev-scroll-thumb);
+  border-radius: 9999px;
+}
+
+/* Custom touch-friendly range slider */
+input[type="range"].ev-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].ev-slider:focus-visible {
+  outline: 2px solid var(--ev-accent);
+  outline-offset: 4px;
+  border-radius: 9999px;
+}
+
+input[type="range"].ev-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+}
+
+input[type="range"].ev-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: var(--ev-play-bg);
+  border: 2px solid var(--ev-bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  margin-top: -5.5px;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].ev-slider:hover::-webkit-slider-thumb,
+input[type="range"].ev-slider:active::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+
+input[type="range"].ev-slider::-moz-range-thumb {
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: var(--ev-play-bg);
+  border: 2px solid var(--ev-bg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Safe area bottom padding for iPadOS / iOS standalone */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Kinetic lyrics scroll edge fade mask */
+.ev-lyrics-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 11%,
+    black 85%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 11%,
+    black 85%,
+    transparent 100%
+  );
+}
+
+/* Smooth per-word liquid fill text clipping */
+.ev-word-fill {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  will-change: background-image, transform;
+}
+
+/* Now Playing always stays dark cinematic regardless of Ivory theme */
+.ev-cinema-surface {
+  --ev-word-dim: rgba(242, 239, 234, 0.34);
+  --ev-word-lit: var(--ev-accent-soft);
+  --ev-word-done: #F2EFEA;
+  --ev-word-glow: rgba(232, 164, 76, 0.42);
+}
+
+@keyframes ev-breathe {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.84);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.16);
+  }
+}
+
+.ev-interlude-dot {
+  animation: ev-breathe 1.5s ease-in-out infinite;
+}
+
+/* Live acoustic equalizer bars for the currently playing track */
+@keyframes ev-eq-1 {
+  0%, 100% { transform: scaleY(0.28); }
+  50% { transform: scaleY(0.96); }
+}
+
+@keyframes ev-eq-2 {
+  0%, 100% { transform: scaleY(0.82); }
+  45% { transform: scaleY(0.24); }
+  75% { transform: scaleY(1); }
+}
+
+@keyframes ev-eq-3 {
+  0%, 100% { transform: scaleY(0.45); }
+  35% { transform: scaleY(0.92); }
+  70% { transform: scaleY(0.26); }
+}
+
+.ev-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  width: 14px;
+  justify-content: center;
+}
+
+.ev-eq-bar {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background-color: var(--ev-accent);
+  transform-origin: bottom center;
+  will-change: transform;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.ev-eq--playing .ev-eq-bar:nth-child(1) {
+  animation: ev-eq-1 0.85s ease-in-out infinite;
+}
+
+.ev-eq--playing .ev-eq-bar:nth-child(2) {
+  animation: ev-eq-2 0.72s ease-in-out infinite;
+}
+
+.ev-eq--playing .ev-eq-bar:nth-child(3) {
+  animation: ev-eq-3 0.94s ease-in-out infinite;
+}
+
+.ev-eq--paused .ev-eq-bar:nth-child(1) { transform: scaleY(0.32); opacity: 0.7; }
+.ev-eq--paused .ev-eq-bar:nth-child(2) { transform: scaleY(0.55); opacity: 0.7; }
+.ev-eq--paused .ev-eq-bar:nth-child(3) { transform: scaleY(0.38); opacity: 0.7; }
+
+/* Subtle ambient drift for Now Playing cinema backdrop */
+@keyframes ev-ambient-drift {
+  0%, 100% {
+    transform: scale(1.25) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.32) translate3d(-1.5%, 1.5%, 0);
+  }
+}
+
+.ev-ambient-playing {
+  animation: ev-ambient-drift 16s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

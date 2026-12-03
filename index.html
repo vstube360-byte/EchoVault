@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>EchoVault — Offline iPad Music Vault</title>
+    <meta
+      name="description"
+      content="An iPad-first offline music player PWA with IndexedDB library storage, synchronized word-level lyrics, and tactile studio-grade playback."
+    />
+    <meta property="og:title" content="EchoVault — Offline iPad Music Vault" />
+    <meta
+      property="og:description"
+      content="An iPad-first offline music player PWA with IndexedDB library storage, synchronized word-level lyrics, and tactile studio-grade playback."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- PWA & iPadOS / iOS Safari Meta -->
+    <meta name="theme-color" content="#090A0D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="EchoVault" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+
+    <!-- Curated 2+1 Typography: Outfit (Display), Plus Jakarta Sans (Body), JetBrains Mono (Timecodes) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-ev-bg text-ev-text antialiased selection:bg-ev-accent/30 selection:text-ev-text">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

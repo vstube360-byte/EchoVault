@@ -1,0 +1,6 @@
+{
+  "name": "EchoVault",
+  "description": "An iPad-first offline music player PWA with IndexedDB library storage, synchronized word-level lyrics, and tactile studio-grade playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
