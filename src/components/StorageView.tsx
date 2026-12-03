@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Download,
   FileText,
   HardDrive,
   RefreshCw,
@@ -22,6 +23,7 @@ interface StorageViewProps {
   isCachingOffline: boolean;
   offlineProgress: OfflinePrepProgress | null;
   onLoadOffline: () => void;
+  onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
   onRestoreDemo: () => void;
   onClearAll: () => void;
@@ -39,6 +41,7 @@ export const StorageView: React.FC<StorageViewProps> = ({
   isCachingOffline,
   offlineProgress,
   onLoadOffline,
+  onDownloadTrack,
   onDeleteTrack,
   onRestoreDemo,
   onClearAll,
@@ -303,14 +306,23 @@ export const StorageView: React.FC<StorageViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-3">
-                    <span className="font-mono-tabular text-xs font-medium text-ev-text">
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="font-mono-tabular mr-1 text-xs font-medium text-ev-text">
                       {formatBytes(track.fileSize)}
                     </span>
                     <button
                       type="button"
+                      onClick={() => onDownloadTrack(track)}
+                      className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent"
+                      aria-label={`Download ${track.title}`}
+                      title={`Download song (.${track.format.toLowerCase()})`}
+                    >
+                      <Download className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onDeleteTrack(track.id)}
-                      className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-muted hover:bg-red-500/12 hover:text-red-400"
+                      className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-red-500/12 hover:text-red-400"
                       aria-label={`Delete ${track.title}`}
                       title="Delete offline track"
                     >

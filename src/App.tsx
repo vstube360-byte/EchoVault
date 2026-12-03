@@ -1110,6 +1110,42 @@ export default function App() {
     [currentTrack, refreshLibraryFromDb, showToast]
   );
 
+  const handleDownloadTrack = useCallback(
+    async (track: TrackRecord) => {
+      try {
+        const blob = await getAudioBlob(track.id);
+        if (!blob) {
+          showToast(`Audio file for "${track.title}" is not available in offline storage.`, 'error');
+          return;
+        }
+        const fallbackExt =
+          (track.format || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3';
+        const safeBase =
+          `${track.artist ? `${track.artist} - ` : ''}${track.title}`
+            .replace(/[<>:"/\\|?*]+/g, '')
+            .trim() || 'track';
+        const fileName =
+          track.fileName && track.fileName.trim().includes('.')
+            ? track.fileName.trim()
+            : `${safeBase}.${fallbackExt}`;
+
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Downloading "${fileName}"...`);
+      } catch (err) {
+        console.error('Track download error:', err);
+        showToast('Could not download audio file.', 'error');
+      }
+    },
+    [showToast]
+  );
+
   const handleCreatePlaylist = useCallback(
     async (name: string) => {
       const pl: PlaylistRecord = {
@@ -1443,6 +1479,7 @@ export default function App() {
                         isCachingOffline={isCachingOffline}
                         offlineProgress={offlineProgress}
                         onLoadOffline={handleLoadOffline}
+                        onDownloadTrack={handleDownloadTrack}
                         onDeleteTrack={handleDeleteTrack}
                         onRestoreDemo={handleRestoreDemo}
                         onClearAll={handleClearAllVault}
@@ -1475,6 +1512,7 @@ export default function App() {
                         onPlayCollection={handlePlayCollection}
                         onToggleFavorite={handleToggleFavorite}
                         onAddToQueue={handleAddToQueue}
+                        onDownloadTrack={handleDownloadTrack}
                         onDeleteTrack={handleDeleteTrack}
                         onAttachLyrics={(track) => {
                           pendingLyricTrackRef.current = track;

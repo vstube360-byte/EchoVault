@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -47,6 +48,7 @@ interface LibraryViewsProps {
   onPlayCollection: (queue: TrackRecord[], shuffle?: boolean) => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
   onOpenSyncEditorForTrack: (track: TrackRecord) => void;
@@ -79,6 +81,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
   onPlayCollection,
   onToggleFavorite,
   onAddToQueue,
+  onDownloadTrack,
   onDeleteTrack,
   onAttachLyrics,
   onOpenSyncEditorForTrack,
@@ -100,6 +103,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
     playlistId?: string;
   } | null>(null);
   const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     setOpenMenu(null);
@@ -111,11 +115,19 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
       if (e.key === 'Escape') setOpenMenu(null);
     };
     const onResize = () => setOpenMenu(null);
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      setOpenMenu(null);
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [openMenu]);
 
@@ -373,6 +385,17 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
                   </motion.span>
                 </motion.button>
 
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.86 }}
+                  onClick={() => onDownloadTrack(track)}
+                  className="hidden h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent sm:flex"
+                  aria-label={`Download ${track.title}`}
+                  title={`Download song (.${track.format.toLowerCase()})`}
+                >
+                  <Download className="h-4 w-4" />
+                </motion.button>
+
                 <button
                   type="button"
                   onClick={(e) => {
@@ -382,11 +405,13 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
                     }
                     const rect = e.currentTarget.getBoundingClientRect();
                     const menuWidth = 246;
-                    const estimatedHeight = 340 + Math.min(playlists.length, 4) * 38;
+                    const estimatedHeight = 380 + Math.min(playlists.length, 4) * 38;
                     const spaceBelow = window.innerHeight - rect.bottom - 90;
                     const openUp = spaceBelow < estimatedHeight && rect.top > estimatedHeight;
                     const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
-                    const top = openUp ? rect.top - 8 : rect.bottom + 6;
+                    const top = openUp
+                      ? Math.max(12, rect.top - 8)
+                      : Math.min(window.innerHeight - 12, rect.bottom + 6);
                     setOpenMenu({
                       track,
                       top,
@@ -410,173 +435,190 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
           );
         })}
 
-        {/* Viewport-aware Context Menu with Click-Outside Dismissal */}
-        <AnimatePresence>
-          {openMenu && (
-            <React.Fragment key={openMenu.track.id}>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setOpenMenu(null)}
-                aria-hidden="true"
-              />
-              <motion.div
-                role="menu"
-                initial={{
-                  opacity: 0,
-                  scale: 0.94,
-                  y: openMenu.openUp ? 'calc(-100% + 6px)' : -6,
-                }}
-                animate={{
-                  opacity: 1,
-                  scale: 1,
-                  y: openMenu.openUp ? '-100%' : 0,
-                }}
-                exit={{
-                  opacity: 0,
-                  scale: 0.95,
-                  y: openMenu.openUp ? 'calc(-100% + 4px)' : -4,
-                }}
-                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                style={{
-                  top: openMenu.top,
-                  left: openMenu.left,
-                  transformOrigin: openMenu.openUp ? 'bottom right' : 'top right',
-                }}
-                onClick={(e) => e.stopPropagation()}
-                className="ev-scroll fixed z-50 max-h-[68vh] w-[246px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 shadow-2xl"
-              >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onAddToQueue(openMenu.track, true);
-                  setOpenMenu(null);
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-              >
-                <ListPlus className="h-4 w-4 text-ev-accent" />
-                Play Next
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onAddToQueue(openMenu.track, false);
-                  setOpenMenu(null);
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-              >
-                <Plus className="h-4 w-4 text-ev-muted" />
-                Add to Queue
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onAttachLyrics(openMenu.track);
-                  setOpenMenu(null);
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-              >
-                <FileText className="h-4 w-4 text-ev-muted" />
-                Import Lyrics (.ttml / .lrc / .txt)
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onAiAutoSyncTrack(openMenu.track);
-                  setOpenMenu(null);
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-              >
-                <Sparkles className="h-4 w-4 text-ev-accent" />
-                AI Auto-Sync Lyrics
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenSyncEditorForTrack(openMenu.track);
-                  setOpenMenu(null);
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-              >
-                <FileText className="h-4 w-4 text-ev-accent" />
-                Sync Lyrics Studio
-              </button>
-
-              {lyricsMap[openMenu.track.id] && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    downloadLyricsFile(lyricsMap[openMenu.track.id], openMenu.track, 'lrc');
-                    setOpenMenu(null);
-                  }}
-                  className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
-                >
-                  <Download className="h-4 w-4 text-ev-accent" />
-                  Download Lyrics (.LRC)
-                </button>
-              )}
-
-              {playlists.length > 0 && (
-                <div className="my-1 border-t border-ev-border pt-1">
-                  <div className="px-3 py-1 text-[11px] text-ev-muted">Add to Playlist</div>
-                  {playlists.map((pl) => (
+        {/* Viewport-aware Context Menu portaled to document.body so it always renders above all UI */}
+        {typeof document !== 'undefined' &&
+          createPortal(
+            <AnimatePresence>
+              {openMenu && (
+                <React.Fragment key={openMenu.track.id}>
+                  <div
+                    className="fixed inset-0 z-[90]"
+                    onClick={() => setOpenMenu(null)}
+                    aria-hidden="true"
+                  />
+                  <motion.div
+                    ref={menuRef}
+                    role="menu"
+                    initial={{
+                      opacity: 0,
+                      scale: 0.94,
+                      y: openMenu.openUp ? 'calc(-100% + 6px)' : -6,
+                    }}
+                    animate={{
+                      opacity: 1,
+                      scale: 1,
+                      y: openMenu.openUp ? '-100%' : 0,
+                    }}
+                    exit={{
+                      opacity: 0,
+                      scale: 0.95,
+                      y: openMenu.openUp ? 'calc(-100% + 4px)' : -4,
+                    }}
+                    transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                    style={{
+                      top: openMenu.top,
+                      left: openMenu.left,
+                      transformOrigin: openMenu.openUp ? 'bottom right' : 'top right',
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="ev-scroll fixed z-[100] max-h-[68vh] w-[246px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 shadow-2xl"
+                  >
                     <button
-                      key={pl.id}
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        onAddTrackToPlaylist(pl.id, openMenu.track.id);
+                        onAddToQueue(openMenu.track, true);
                         setOpenMenu(null);
                       }}
-                      className="flex min-h-[36px] w-full items-center justify-between rounded-lg px-3 py-1.5 text-left text-xs text-ev-text hover:bg-ev-hover"
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
                     >
-                      <span className="truncate">{pl.name}</span>
-                      {pl.trackIds.includes(openMenu.track.id) && (
-                        <span className="text-[11px] text-ev-accent">Added</span>
-                      )}
+                      <ListPlus className="h-4 w-4 text-ev-accent" />
+                      Play Next
                     </button>
-                  ))}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAddToQueue(openMenu.track, false);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <Plus className="h-4 w-4 text-ev-muted" />
+                      Add to Queue
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onDownloadTrack(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <Download className="h-4 w-4 text-ev-accent" />
+                      Download Song (.{openMenu.track.format.toUpperCase()})
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAttachLyrics(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <FileText className="h-4 w-4 text-ev-muted" />
+                      Import Lyrics (.ttml / .lrc / .txt)
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAiAutoSyncTrack(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <Sparkles className="h-4 w-4 text-ev-accent" />
+                      AI Auto-Sync Lyrics
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onOpenSyncEditorForTrack(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <FileText className="h-4 w-4 text-ev-accent" />
+                      Sync Lyrics Studio
+                    </button>
 
-              <div className="my-1 border-t border-ev-border pt-1">
-                {openMenu.playlistId ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onRemoveTrackFromPlaylist(openMenu.playlistId!, openMenu.track.id);
-                      setOpenMenu(null);
-                    }}
-                    className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    Remove from Playlist
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onDeleteTrack(openMenu.track.id);
-                      setOpenMenu(null);
-                    }}
-                    className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    Delete from Offline Vault
-                  </button>
-                )}
-              </div>
-              </motion.div>
-            </React.Fragment>
+                    {lyricsMap[openMenu.track.id] && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          downloadLyricsFile(lyricsMap[openMenu.track.id], openMenu.track, 'lrc');
+                          setOpenMenu(null);
+                        }}
+                        className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                      >
+                        <Download className="h-4 w-4 text-ev-accent" />
+                        Download Lyrics (.LRC)
+                      </button>
+                    )}
+
+                    {playlists.length > 0 && (
+                      <div className="my-1 border-t border-ev-border pt-1">
+                        <div className="px-3 py-1 text-[11px] text-ev-muted">Add to Playlist</div>
+                        {playlists.map((pl) => (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onAddTrackToPlaylist(pl.id, openMenu.track.id);
+                              setOpenMenu(null);
+                            }}
+                            className="flex min-h-[36px] w-full items-center justify-between rounded-lg px-3 py-1.5 text-left text-xs text-ev-text hover:bg-ev-hover"
+                          >
+                            <span className="truncate">{pl.name}</span>
+                            {pl.trackIds.includes(openMenu.track.id) && (
+                              <span className="text-[11px] text-ev-accent">Added</span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="my-1 border-t border-ev-border pt-1">
+                      {openMenu.playlistId ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onRemoveTrackFromPlaylist(openMenu.playlistId!, openMenu.track.id);
+                            setOpenMenu(null);
+                          }}
+                          className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                          Remove from Playlist
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onDeleteTrack(openMenu.track.id);
+                            setOpenMenu(null);
+                          }}
+                          className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                          Delete from Offline Vault
+                        </button>
+                      )}
+                    </div>
+                  </motion.div>
+                </React.Fragment>
+              )}
+            </AnimatePresence>,
+            document.body
           )}
-        </AnimatePresence>
       </div>
     );
   };
