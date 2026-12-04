@@ -21,17 +21,17 @@ interface QueuePanelProps {
   currentTrack: TrackRecord | null;
   currentLyric: LyricRecord | null;
   currentTime: number;
-  isAiSyncing: boolean;
+  isFetchingOnlineLyrics?: boolean;
   onJumpToQueueIndex: (index: number) => void;
   onMoveQueueItem: (fromIdx: number, toIdx: number) => void;
   onRemoveQueueItem: (index: number) => void;
   onClearUpNext: () => void;
   onSeek: (time: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
+  onFetchOnlineLyrics: (track: TrackRecord) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
-  onAiAutoSync: (track: TrackRecord, rawLyricsText?: string) => void;
   onClose?: () => void;
 }
 
@@ -43,17 +43,17 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
   currentTrack,
   currentLyric,
   currentTime,
-  isAiSyncing,
+  isFetchingOnlineLyrics = false,
   onJumpToQueueIndex,
   onMoveQueueItem,
   onRemoveQueueItem,
   onClearUpNext,
   onSeek,
   onImportLyricFile,
+  onFetchOnlineLyrics,
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
-  onAiAutoSync,
   onClose,
 }) => {
   return (
@@ -132,13 +132,13 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
               track={currentTrack}
               lyric={currentLyric}
               currentTime={currentTime}
-              isAiSyncing={isAiSyncing}
+              isFetchingOnlineLyrics={isFetchingOnlineLyrics}
               onSeek={onSeek}
               onImportLyricFile={onImportLyricFile}
+              onFetchOnlineLyrics={onFetchOnlineLyrics}
               onUpdateOffset={onUpdateOffset}
               onRemoveLyrics={onRemoveLyrics}
               onOpenSyncEditor={onOpenSyncEditor}
-              onAiAutoSync={onAiAutoSync}
               compact
             />
           ) : (

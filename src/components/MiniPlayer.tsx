@@ -15,13 +15,17 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { RepeatMode, TrackRecord } from '../types/music';
+import { BeatAnimationTrack, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { ArtworkTile } from './ArtworkTile';
+import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
 
 interface MiniPlayerProps {
   track: TrackRecord | null;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  preloadedAnimation?: BeatAnimationTrack | null;
   isPlaying: boolean;
+  visualizerOpen: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -40,12 +44,16 @@ interface MiniPlayerProps {
   onCycleRepeat: () => void;
   onToggleFavorite: (trackId: string) => void;
   onOpenNowPlaying: () => void;
+  onOpenVisualizer: () => void;
   onToggleInspector: (mode: 'queue' | 'lyrics') => void;
 }
 
 export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   track,
+  audioRef,
+  preloadedAnimation = null,
   isPlaying,
+  visualizerOpen,
   currentTime,
   duration,
   volume,
@@ -64,6 +72,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   onCycleRepeat,
   onToggleFavorite,
   onOpenNowPlaying,
+  onOpenVisualizer,
   onToggleInspector,
 }) => {
   const touchStartY = useRef<number | null>(null);
@@ -150,25 +159,49 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             <ChevronUp className="hidden h-4 w-4 shrink-0 text-ev-muted transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:text-ev-text sm:block" />
           </button>
 
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.84 }}
-            onClick={() => onToggleFavorite(track.id)}
-            className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text sm:flex"
-            aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
-          >
-            <motion.span
-              key={track.isFavorite ? 'fav' : 'unfav'}
-              initial={track.isFavorite ? { scale: 0.7 } : false}
-              animate={{ scale: 1 }}
-              transition={{ type: 'spring', stiffness: 520, damping: 20 }}
-              className="flex items-center justify-center"
+          <div className="flex shrink-0 items-center gap-0.5">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.84 }}
+              onClick={() => onToggleFavorite(track.id)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text sm:h-11 sm:w-11"
+              aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
+              title={track.isFavorite ? 'Remove from Favorites' : 'Like Song'}
             >
-              <Heart
-                className={`h-4 w-4 transition-colors ${track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''}`}
+              <motion.span
+                key={track.isFavorite ? 'fav' : 'unfav'}
+                initial={track.isFavorite ? { scale: 0.7 } : false}
+                animate={{ scale: 1 }}
+                transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                className="flex items-center justify-center"
+              >
+                <Heart
+                  className={`h-4 w-4 transition-colors ${track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''}`}
+                />
+              </motion.span>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.86 }}
+              onClick={onOpenVisualizer}
+              aria-label="Open 2D circular wave beat visualizer"
+              aria-pressed={visualizerOpen}
+              title="2D Circular Beat Wave Visualizer"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors sm:h-11 sm:w-11 ${
+                visualizerOpen
+                  ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                  : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
+              }`}
+            >
+              <MiniCircularWaveIcon
+                audioRef={audioRef}
+                preloadedAnimation={preloadedAnimation}
+                isPlaying={isPlaying}
+                isActive={visualizerOpen}
               />
-            </motion.span>
-          </motion.button>
+            </motion.button>
+          </div>
         </div>
 
         {/* Center: Transport & Precision Scrubber */}

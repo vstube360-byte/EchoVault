@@ -25,6 +25,7 @@ export interface LyricLine {
   startTime: number; // seconds
   endTime: number;   // seconds
   text: string;
+  romanized?: string;
   words?: LyricWord[];
   speaker?: string;
 }
@@ -73,6 +74,16 @@ export interface AudioBlobRecord {
   size: number;
 }
 
+export interface BeatAnimationTrack {
+  trackId: string;
+  fps: number;
+  duration: number;
+  frameCount: number;
+  stride: number;
+  data: Uint8Array;
+  updatedAt: number;
+}
+
 export interface PlaylistRecord {
   id: string;
   name: string;
@@ -80,6 +91,27 @@ export interface PlaylistRecord {
   trackIds: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface SpotifyLikedTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  album: string;
+  durationMs: number;
+  addedAt: string;
+  artworkUrl?: string;
+  spotifyUrl?: string;
+  isrc?: string;
+}
+
+export interface SpotifySyncMeta {
+  displayName?: string;
+  avatarUrl?: string;
+  lastSyncedAt: number;
+  totalCount: number;
+  source: 'oauth' | 'import';
 }
 
 export interface StorageBreakdown {

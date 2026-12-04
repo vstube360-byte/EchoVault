@@ -6,6 +6,7 @@ import {
   LyricWord,
   TrackRecord,
 } from '../types/music';
+import { applyOfflineRomanization } from './romanize';
 
 const MAX_LYRIC_BYTES = 2 * 1024 * 1024; // 2 MB hard safety cap
 
@@ -402,7 +403,7 @@ export function parseLyricsFile(
     syncMode = res.syncMode;
   }
 
-  return {
+  return applyOfflineRomanization({
     trackId,
     format,
     syncMode,
@@ -412,7 +413,7 @@ export function parseLyricsFile(
     updatedAt: Date.now(),
     lines,
     metadata,
-  };
+  });
 }
 
 /**

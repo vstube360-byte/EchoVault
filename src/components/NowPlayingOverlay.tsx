@@ -27,7 +27,7 @@ interface NowPlayingOverlayProps {
   queue: TrackRecord[];
   currentIndex: number;
   isPlaying: boolean;
-  isAiSyncing: boolean;
+  isFetchingOnlineLyrics?: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -46,10 +46,10 @@ interface NowPlayingOverlayProps {
   onToggleFavorite: (trackId: string) => void;
   onJumpToQueueIndex: (index: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
+  onFetchOnlineLyrics: (track: TrackRecord) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
-  onAiAutoSync: (track: TrackRecord, rawLyricsText?: string) => void;
 }
 
 export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
@@ -59,7 +59,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
   queue,
   currentIndex,
   isPlaying,
-  isAiSyncing,
+  isFetchingOnlineLyrics = false,
   currentTime,
   duration,
   volume,
@@ -78,10 +78,10 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
   onToggleFavorite,
   onJumpToQueueIndex,
   onImportLyricFile,
+  onFetchOnlineLyrics,
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
-  onAiAutoSync,
 }) => {
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [mobilePane, setMobilePane] = useState<'player' | 'lyrics' | 'queue'>('player');
@@ -492,13 +492,13 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
                   track={track}
                   lyric={lyric}
                   currentTime={currentTime}
-                  isAiSyncing={isAiSyncing}
+                  isFetchingOnlineLyrics={isFetchingOnlineLyrics}
                   onSeek={onSeek}
                   onImportLyricFile={onImportLyricFile}
+                  onFetchOnlineLyrics={onFetchOnlineLyrics}
                   onUpdateOffset={onUpdateOffset}
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
-                  onAiAutoSync={onAiAutoSync}
                   cinemaMode
                 />
               ) : (

@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import {
   Download,
   FileText,
+  Globe,
+  Languages,
   Loader2,
   Minus,
   Plus,
@@ -10,20 +12,24 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
-  Wand2,
 } from 'lucide-react';
 import { LyricRecord, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { downloadLyricsFile, LyricDownloadFormat } from '../utils/lyricsParser';
+import {
+  hasJapaneseKana,
+  hasNonLatinScript,
+  romanizeText,
+} from '../utils/romanize';
 
 interface LyricsViewProps {
   track: TrackRecord;
   lyric: LyricRecord | null;
   currentTime: number;
-  isAiSyncing?: boolean;
+  isFetchingOnlineLyrics?: boolean;
   onSeek: (time: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
-  onAiAutoSync: (track: TrackRecord, rawLyricsText?: string) => void;
+  onFetchOnlineLyrics: (track: TrackRecord) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
@@ -35,10 +41,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   track,
   lyric,
   currentTime,
-  isAiSyncing = false,
+  isFetchingOnlineLyrics = false,
   onSeek,
   onImportLyricFile,
-  onAiAutoSync,
+  onFetchOnlineLyrics,
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
@@ -53,6 +59,51 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [isUserReading, setIsUserReading] = useState(false);
+  const [showRomanization, setShowRomanization] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('echovault_romanize_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleRomanization = () => {
+    setShowRomanization((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('echovault_romanize_v1', String(next));
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  };
+
+  const { hasOtherLanguageLyrics, romanizedMap } = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!lyric || lyric.lines.length === 0) {
+      return { hasOtherLanguageLyrics: false, romanizedMap: map };
+    }
+
+    const fullText = lyric.lines.map((l) => l.text).join('\n');
+    const isJapanese = hasJapaneseKana(fullText);
+    let foundNonLatin = false;
+
+    for (const line of lyric.lines) {
+      if (line.romanized) {
+        map[line.id] = line.romanized;
+        foundNonLatin = true;
+      } else if (hasNonLatinScript(line.text)) {
+        foundNonLatin = true;
+        const offlineRom = romanizeText(line.text, { isJapanese });
+        if (offlineRom) {
+          map[line.id] = offlineRom;
+        }
+      }
+    }
+
+    return { hasOtherLanguageLyrics: foundNonLatin, romanizedMap: map };
+  }, [lyric]);
 
   const effectiveTime = useMemo(() => {
     if (!lyric) return currentTime;
@@ -235,35 +286,43 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         </div>
 
         <div className="relative flex flex-wrap items-center gap-1.5">
+          {hasOtherLanguageLyrics && (
+            <button
+              type="button"
+              onClick={toggleRomanization}
+              aria-pressed={showRomanization}
+              className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                showRomanization
+                  ? 'border-ev-accent/45 bg-ev-accent/15 text-ev-accent hover:bg-ev-accent/25'
+                  : chipBg
+              }`}
+              title="Show or hide pronunciation guide for non-Latin lyrics"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              <span>Romanize</span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={isAiSyncing}
-            onClick={() =>
-              onAiAutoSync(
-                track,
-                lyric ? lyric.lines.map((l) => l.text).join('\n') : undefined
-              )
-            }
+            disabled={isFetchingOnlineLyrics}
+            onClick={() => onFetchOnlineLyrics(track)}
             className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-ev-accent px-3 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
-            title={
-              lyric
-                ? 'Automatically align every word to the audio with AI'
-                : 'Transcribe and word-sync lyrics from the song with AI'
-            }
+            title="Recognize song & fetch synced lyrics from LRCLIB"
           >
-            {isAiSyncing ? (
+            {isFetchingOnlineLyrics ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Wand2 className="h-3.5 w-3.5" />
+              <Globe className="h-3.5 w-3.5" />
             )}
-            <span>{isAiSyncing ? 'Syncing...' : 'AI Sync'}</span>
+            <span>{isFetchingOnlineLyrics ? 'Finding...' : 'Find Lyrics'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${chipBg}`}
-            title="Import .ttml, .lrc, .srt, or .txt (plain text auto-syncs with AI)"
+            title="Import .ttml, .lrc, .srt, or .txt lyric file"
           >
             <Upload className="h-3.5 w-3.5 text-ev-accent" />
             <span>Import</span>
@@ -390,11 +449,11 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         </div>
       )}
 
-      {/* AI Sync Active Banner */}
-      {isAiSyncing && (
-        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-ev-accent/35 bg-ev-accent/12 px-3.5 py-2.5 text-xs font-medium text-ev-accent">
+      {/* Online Lookup Active Banner */}
+      {isFetchingOnlineLyrics && (
+        <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3.5 py-2.5 text-xs font-medium text-ev-accent">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-          <span>Analyzing audio phrasing and aligning word-by-word timestamps...</span>
+          <span>Recognizing song and fetching lyrics across LRCLIB, NetEase, Kugou & Lyrics.ovh...</span>
         </div>
       )}
 
@@ -408,17 +467,21 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             No lyrics stored for this track
           </h4>
           <p className={`mt-1.5 max-w-xs text-sm ${textMuted}`}>
-            Import a .txt, .lrc, .ttml, or .srt file—plain lyrics will auto-sync with AI—or let AI transcribe directly from audio.
+            Fetch synchronized lyrics automatically from LRCLIB, NetEase, Kugou & Lyrics.ovh, or import a .lrc, .ttml, .srt, or .txt file.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
-              disabled={isAiSyncing}
-              onClick={() => onAiAutoSync(track)}
+              disabled={isFetchingOnlineLyrics}
+              onClick={() => onFetchOnlineLyrics(track)}
               className="flex min-h-[44px] items-center gap-2 rounded-xl bg-ev-accent px-4 py-2 text-sm font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
             >
-              <Wand2 className="h-4 w-4" />
-              AI Transcribe & Sync
+              {isFetchingOnlineLyrics ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Globe className="h-4 w-4" />
+              )}
+              {isFetchingOnlineLyrics ? 'Finding Lyrics...' : 'Fetch Lyrics Online'}
             </button>
             <button
               type="button"
@@ -597,6 +660,24 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                       <span className={textPrimary}>{line.text}</span>
                     )}
                   </div>
+
+                  {showRomanization && romanizedMap[line.id] && (
+                    <div
+                      className={`mt-1 leading-snug tracking-[0.01em] ${
+                        compact ? 'text-[12.5px] sm:text-[13.5px]' : 'text-[14px] md:text-[16px]'
+                      } ${
+                        isActive
+                          ? cinemaMode
+                            ? 'font-medium text-[#E5E8F0]'
+                            : 'font-medium text-ev-text/85'
+                          : cinemaMode
+                            ? 'font-normal text-[#A4A8B3]'
+                            : 'font-normal text-ev-muted'
+                      }`}
+                    >
+                      {romanizedMap[line.id]}
+                    </div>
+                  )}
 
                   {isSeekable && (
                     <span className={`font-mono-tabular mt-1 block text-[11px] opacity-0 transition-opacity group-hover:opacity-80 ${textMuted}`}>

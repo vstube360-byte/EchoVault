@@ -3,13 +3,11 @@ import { motion } from 'motion/react';
 import {
   Check,
   Download,
-  Loader2,
   Pause,
   Play,
   RotateCcw,
   SkipBack,
   Timer,
-  Wand2,
   X,
 } from 'lucide-react';
 import { LyricLine, LyricRecord, TrackRecord } from '../types/music';
@@ -22,11 +20,9 @@ interface LyricsSyncModalProps {
   existingLyric: LyricRecord | null;
   currentTime: number;
   isPlaying: boolean;
-  isAiSyncing: boolean;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onSaveLyrics: (lyric: LyricRecord) => void;
-  onAiAutoSync: (track: TrackRecord, rawLyricsText?: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -42,11 +38,9 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
   existingLyric,
   currentTime,
   isPlaying,
-  isAiSyncing,
   onTogglePlay,
   onSeek,
   onSaveLyrics,
-  onAiAutoSync,
   onClose,
 }) => {
   const [mode, setMode] = useState<'edit' | 'tap'>('tap');
@@ -231,12 +225,6 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
     downloadLyricsFile(rec, track, format);
   };
 
-  const handleRunAiSync = async () => {
-    const textPayload =
-      mode === 'edit' ? rawText.trim() : lines.map((l) => l.text).join('\n').trim();
-    await onAiAutoSync(track, textPayload || undefined);
-  };
-
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -266,20 +254,6 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={isAiSyncing}
-              onClick={handleRunAiSync}
-              className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-ev-accent px-3.5 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
-            >
-              {isAiSyncing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Wand2 className="h-3.5 w-3.5" />
-              )}
-              <span>{isAiSyncing ? 'AI Syncing...' : 'AI Auto-Sync'}</span>
-            </button>
-
             <div className="flex items-center rounded-lg bg-ev-elevated p-1">
               <button
                 type="button"
@@ -361,7 +335,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
               <div className="text-[11px] text-ev-muted">
                 {mode === 'tap'
                   ? 'Space to play/pause · Enter or T to stamp line · Left/Right arrows nudge 2s'
-                  : 'Paste lyrics and tap AI Auto-Sync for instant word-level timing'}
+                  : 'Paste lyric lines below, then continue to tap timestamps'}
               </div>
             </div>
           </div>
@@ -407,15 +381,6 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
               <div className="flex flex-wrap justify-end gap-2.5">
                 <button
                   type="button"
-                  disabled={isAiSyncing}
-                  onClick={handleRunAiSync}
-                  className="flex min-h-[44px] items-center gap-2 rounded-xl border border-ev-accent/40 bg-ev-accent/12 px-4 py-2 text-sm font-semibold text-ev-accent hover:bg-ev-accent/20 disabled:opacity-40"
-                >
-                  {isAiSyncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
-                  AI Auto-Sync Words
-                </button>
-                <button
-                  type="button"
                   onClick={applyRawTextToLines}
                   disabled={!rawText.trim()}
                   className="min-h-[44px] rounded-xl bg-ev-accent px-5 py-2 text-sm font-semibold text-ev-on-accent hover:opacity-90 disabled:opacity-40"
@@ -426,7 +391,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
             </div>
           ) : lines.length === 0 ? (
             <div className="py-12 text-center text-sm text-ev-muted">
-              Switch to Edit Text to add lyric lines, or click AI Auto-Sync to transcribe and align directly from the track.
+              Switch to Edit Text to add lyric lines, then continue to Tap to Sync.
             </div>
           ) : (
             <div className="space-y-2">

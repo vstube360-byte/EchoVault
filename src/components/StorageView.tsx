@@ -3,7 +3,6 @@ import {
   Download,
   FileText,
   HardDrive,
-  RefreshCw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -25,7 +24,6 @@ interface StorageViewProps {
   onLoadOffline: () => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
-  onRestoreDemo: () => void;
   onClearAll: () => void;
   onRequestPersistence: () => Promise<boolean>;
   onTriggerImportAudio: () => void;
@@ -43,7 +41,6 @@ export const StorageView: React.FC<StorageViewProps> = ({
   onLoadOffline,
   onDownloadTrack,
   onDeleteTrack,
-  onRestoreDemo,
   onClearAll,
   onRequestPersistence,
   onTriggerImportAudio,
@@ -205,14 +202,6 @@ export const StorageView: React.FC<StorageViewProps> = ({
             >
               <ShieldCheck className="h-4 w-4 text-ev-accent" />
               {breakdown.persisted ? 'Persistent Storage Enabled' : 'Request Persistent Storage'}
-            </button>
-            <button
-              type="button"
-              onClick={onRestoreDemo}
-              className="flex min-h-[40px] items-center gap-2 rounded-xl border border-ev-border bg-ev-elevated px-3.5 py-2 text-xs font-medium text-ev-text hover:bg-ev-hover whitespace-nowrap"
-            >
-              <RefreshCw className="h-3.5 w-3.5 text-ev-muted" />
-              Restore Demo Tracks
             </button>
           </div>
 
