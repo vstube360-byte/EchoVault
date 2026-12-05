@@ -93,6 +93,12 @@ import {
   updateWaveQueueState,
   waitForUiIdle,
 } from './utils/backgroundStore';
+import {
+  cleanupMediaSessionArtwork,
+  setMediaSessionPlaybackState,
+  syncMediaSessionPositionState,
+  updateMediaSessionMetadata,
+} from './utils/mediaSession';
 import { runWorkerBakeWave, runWorkerFetchLyrics } from './workers/backgroundClient';
 
 const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.ogg,.flac,.aac,.opus,.webm,audio/*';
@@ -303,6 +309,7 @@ export default function App() {
   const shouldAutoPlayRef = useRef(Boolean(initialSession?.wasPlaying));
   const userPausedRef = useRef(!Boolean(initialSession?.wasPlaying));
   const isTrackSwitchingRef = useRef(false);
+  const lastMediaPositionSyncRef = useRef(0);
   const loadedTrackIdRef = useRef<string | null>(null);
   const pendingRestoreTimeRef = useRef<number | null>(null);
   const hasRestoredSessionRef = useRef(false);
@@ -675,17 +682,6 @@ export default function App() {
       resetPlaybackTimeStore(restoreTarget ?? 0);
       setDuration(currentTrack.duration || 0);
 
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: currentTrack.title,
-          artist: currentTrack.artist,
-          album: currentTrack.album,
-          artwork: currentTrack.artworkUrl
-            ? [{ src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' }]
-            : [],
-        });
-      }
-
       if (audio.readyState < 1) {
         await new Promise<void>((resolve) => {
           const done = () => {
@@ -710,6 +706,13 @@ export default function App() {
         audio.currentTime = clamped;
         resetPlaybackTimeStore(clamped);
       }
+
+      syncMediaSessionPositionState(
+        actualDur,
+        audio.currentTime || 0,
+        audio.playbackRate || 1
+      );
+      lastMediaPositionSyncRef.current = performance.now();
 
       isTrackSwitchingRef.current = false;
 
@@ -772,10 +775,28 @@ export default function App() {
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
       }
+      cleanupMediaSessionArtwork();
     };
   }, []);
 
-  const handleTogglePlay = useCallback(async () => {
+  // Keep Media Session metadata (including enriched cover art / artist / title) synced for iPad Lock Screen & Notification Center
+  useEffect(() => {
+    updateMediaSessionMetadata(currentTrack);
+  }, [
+    currentTrack?.id,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.album,
+    currentTrack?.artworkUrl,
+  ]);
+
+  useEffect(() => {
+    setMediaSessionPlaybackState(
+      currentTrack ? (isPlaying ? 'playing' : 'paused') : 'none'
+    );
+  }, [currentTrack?.id, isPlaying]);
+
+  const handlePlayAction = useCallback(async () => {
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -793,18 +814,61 @@ export default function App() {
         shouldAutoPlayRef.current = true;
         await audio.play();
         setIsPlaying(true);
+        setMediaSessionPlaybackState('playing');
+        const effectiveDuration =
+          Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+        syncMediaSessionPositionState(
+          effectiveDuration,
+          audio.currentTime || 0,
+          audio.playbackRate || 1
+        );
+        lastMediaPositionSyncRef.current = performance.now();
         persistSessionSnapshot({ wasPlaying: true });
       } catch {
         showToast('Playback blocked by browser. Tap Play again.', 'error');
       }
-    } else {
-      userPausedRef.current = true;
-      shouldAutoPlayRef.current = false;
-      audio.pause();
-      setIsPlaying(false);
-      persistSessionSnapshot({ currentTime: audio.currentTime, wasPlaying: false });
     }
-  }, [currentTrack, tracks, showToast, persistSessionSnapshot]);
+  }, [currentTrack, tracks, duration, showToast, persistSessionSnapshot]);
+
+  const handlePauseAction = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    userPausedRef.current = true;
+    shouldAutoPlayRef.current = false;
+    if (!audio.paused) {
+      audio.pause();
+    }
+    setIsPlaying(false);
+    setMediaSessionPlaybackState('paused');
+    const effectiveDuration =
+      Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+    syncMediaSessionPositionState(
+      effectiveDuration,
+      audio.currentTime || 0,
+      audio.playbackRate || 1
+    );
+    lastMediaPositionSyncRef.current = performance.now();
+    persistSessionSnapshot({ currentTime: audio.currentTime, wasPlaying: false });
+  }, [duration, persistSessionSnapshot]);
+
+  const handleTogglePlay = useCallback(async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (!currentTrack && tracks.length > 0) {
+      userPausedRef.current = false;
+      shouldAutoPlayRef.current = true;
+      setQueue(tracks);
+      setCurrentIndex(0);
+      return;
+    }
+
+    if (audio.paused) {
+      await handlePlayAction();
+    } else {
+      handlePauseAction();
+    }
+  }, [currentTrack, tracks, handlePlayAction, handlePauseAction]);
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
@@ -862,12 +926,28 @@ export default function App() {
   }, [queue.length, currentIndex, persistSessionSnapshot]);
 
   const handleSeek = useCallback(
-    (time: number) => {
+    (time: number, fastSeek = false) => {
       const audio = audioRef.current;
       if (!audio) return;
-      const clamped = Math.max(0, Math.min(time, audio.duration || duration || time));
-      audio.currentTime = clamped;
+      const effectiveDuration =
+        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+      const clamped = Math.max(0, Math.min(time, effectiveDuration || time));
+      if (fastSeek && typeof audio.fastSeek === 'function') {
+        try {
+          audio.fastSeek(clamped);
+        } catch {
+          audio.currentTime = clamped;
+        }
+      } else {
+        audio.currentTime = clamped;
+      }
       resetPlaybackTimeStore(clamped);
+      syncMediaSessionPositionState(
+        effectiveDuration,
+        clamped,
+        audio.playbackRate || 1
+      );
+      lastMediaPositionSyncRef.current = performance.now();
       persistSessionSnapshot({ currentTime: clamped });
     },
     [duration, persistSessionSnapshot]
@@ -879,20 +959,71 @@ export default function App() {
       userPausedRef.current = false;
       audio.currentTime = 0;
       resetPlaybackTimeStore(0);
+      syncMediaSessionPositionState(
+        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration,
+        0,
+        audio.playbackRate || 1
+      );
+      lastMediaPositionSyncRef.current = performance.now();
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
     handleNext();
-  }, [repeatMode, handleNext]);
+  }, [repeatMode, duration, handleNext]);
 
-  // Media Session Hardware/Lockscreen Controls
+  // Media Session Hardware/Lockscreen & iPad Notification Center Controls
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
-    navigator.mediaSession.setActionHandler('play', handleTogglePlay);
-    navigator.mediaSession.setActionHandler('pause', handleTogglePlay);
-    navigator.mediaSession.setActionHandler('previoustrack', handlePrev);
-    navigator.mediaSession.setActionHandler('nexttrack', handleNext);
-  }, [handleTogglePlay, handlePrev, handleNext]);
+
+    const registerHandler = <K extends MediaSessionAction>(
+      action: K,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported actions in older browsers
+      }
+    };
+
+    registerHandler('play', () => {
+      void handlePlayAction();
+    });
+    registerHandler('pause', () => {
+      handlePauseAction();
+    });
+    registerHandler('previoustrack', handlePrev);
+    registerHandler('nexttrack', handleNext);
+    registerHandler('seekto', (details) => {
+      if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+        handleSeek(details.seekTime, Boolean(details.fastSeek));
+      }
+    });
+    registerHandler('seekbackward', (details) => {
+      const offset = typeof details?.seekOffset === 'number' ? details.seekOffset : 10;
+      handleSeek(Math.max(0, getPlaybackTimeSnapshot() - offset));
+    });
+    registerHandler('seekforward', (details) => {
+      const offset = typeof details?.seekOffset === 'number' ? details.seekOffset : 10;
+      handleSeek(getPlaybackTimeSnapshot() + offset);
+    });
+    registerHandler('stop', () => {
+      handlePauseAction();
+      handleSeek(0);
+      setMediaSessionPlaybackState('none');
+    });
+
+    return () => {
+      registerHandler('play', null);
+      registerHandler('pause', null);
+      registerHandler('previoustrack', null);
+      registerHandler('nexttrack', null);
+      registerHandler('seekto', null);
+      registerHandler('seekbackward', null);
+      registerHandler('seekforward', null);
+      registerHandler('stop', null);
+    };
+  }, [handlePlayAction, handlePauseAction, handlePrev, handleNext, handleSeek]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1821,19 +1952,42 @@ export default function App() {
       <audio
         ref={audioRef}
         preload="auto"
+        playsInline
+        x-webkit-airplay="allow"
         onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) setDuration(d);
+          const audioEl = e.currentTarget;
+          const d = audioEl.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+            syncMediaSessionPositionState(
+              d,
+              audioEl.currentTime || 0,
+              audioEl.playbackRate || 1
+            );
+            lastMediaPositionSyncRef.current = performance.now();
+          }
         }}
         onTimeUpdate={(e) => {
-          setPlaybackTimeStore(e.currentTarget.currentTime);
+          const audioEl = e.currentTarget;
+          setPlaybackTimeStore(audioEl.currentTime);
+          const now = performance.now();
+          if (now - lastMediaPositionSyncRef.current >= 1000) {
+            const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
+            syncMediaSessionPositionState(d, audioEl.currentTime, audioEl.playbackRate || 1);
+            lastMediaPositionSyncRef.current = now;
+          }
         }}
         onEnded={handleAudioEnded}
-        onPlay={() => {
+        onPlay={(e) => {
+          const audioEl = e.currentTarget;
           if (!currentWaveAnimation) {
             ensureAudioAnalyser(audioRef.current);
           }
           setIsPlaying(true);
+          setMediaSessionPlaybackState('playing');
+          const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
+          syncMediaSessionPositionState(d, audioEl.currentTime || 0, audioEl.playbackRate || 1);
+          lastMediaPositionSyncRef.current = performance.now();
           persistSessionSnapshot({ wasPlaying: true });
         }}
         onPause={(e) => {
@@ -1843,12 +1997,17 @@ export default function App() {
               if (!userPausedRef.current && audioEl.paused && !audioEl.ended && !isTrackSwitchingRef.current) {
                 audioEl.play().catch(() => {
                   setIsPlaying(false);
+                  setMediaSessionPlaybackState('paused');
                 });
               }
             }, 120);
             return;
           }
           setIsPlaying(false);
+          setMediaSessionPlaybackState('paused');
+          const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
+          syncMediaSessionPositionState(d, audioEl.currentTime || 0, audioEl.playbackRate || 1);
+          lastMediaPositionSyncRef.current = performance.now();
           persistSessionSnapshot();
         }}
       />
