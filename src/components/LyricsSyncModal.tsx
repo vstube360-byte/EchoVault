@@ -13,12 +13,13 @@ import {
 import { LyricLine, LyricRecord, TrackRecord } from '../types/music';
 import { downloadLyricsFile, LyricDownloadFormat } from '../utils/lyricsParser';
 import { formatTime } from '../utils/audioMetadata';
+import { usePlaybackTime } from '../utils/backgroundStore';
 
 interface LyricsSyncModalProps {
   isOpen: boolean;
   track: TrackRecord;
   existingLyric: LyricRecord | null;
-  currentTime: number;
+  isCurrentTrack?: boolean;
   isPlaying: boolean;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -36,13 +37,15 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
   isOpen,
   track,
   existingLyric,
-  currentTime,
+  isCurrentTrack = false,
   isPlaying,
   onTogglePlay,
   onSeek,
   onSaveLyrics,
   onClose,
 }) => {
+  const playbackTime = usePlaybackTime();
+  const currentTime = isCurrentTrack ? playbackTime : 0;
   const [mode, setMode] = useState<'edit' | 'tap'>('tap');
   const [rawText, setRawText] = useState('');
   const [lines, setLines] = useState<EditableLine[]>([]);

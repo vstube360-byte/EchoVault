@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { BeatAnimationTrack, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
+import { usePlaybackTime } from '../utils/backgroundStore';
 import { ArtworkTile } from './ArtworkTile';
 import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
 
@@ -26,7 +27,6 @@ interface MiniPlayerProps {
   preloadedAnimation?: BeatAnimationTrack | null;
   isPlaying: boolean;
   visualizerOpen: boolean;
-  currentTime: number;
   duration: number;
   volume: number;
   isMuted: boolean;
@@ -48,13 +48,12 @@ interface MiniPlayerProps {
   onToggleInspector: (mode: 'queue' | 'lyrics') => void;
 }
 
-export const MiniPlayer: React.FC<MiniPlayerProps> = ({
+export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
   track,
   audioRef,
   preloadedAnimation = null,
   isPlaying,
   visualizerOpen,
-  currentTime,
   duration,
   volume,
   isMuted,
@@ -75,6 +74,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   onOpenVisualizer,
   onToggleInspector,
 }) => {
+  const currentTime = usePlaybackTime();
   const touchStartY = useRef<number | null>(null);
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
@@ -117,7 +117,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           value={Math.min(currentTime, duration || 1)}
           onChange={(e) => onSeek(parseFloat(e.target.value))}
           aria-label="Scrub track position"
-          className="absolute -top-2.5 left-0 h-6 w-full cursor-pointer opacity-0 md:hidden"
+          className="ev-slider absolute -top-3 left-0 h-8 w-full cursor-pointer opacity-0 md:hidden"
         />
       </div>
 
@@ -296,6 +296,16 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             >
               <MicVocal className="h-4 w-4" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleInspector('queue')}
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent md:hidden"
+              aria-label="Open up next queue"
+              title="Queue"
+            >
+              <ListMusic className="h-4 w-4" />
+            </button>
           </div>
 
           <div className="hidden w-full items-center gap-2.5 md:flex">
@@ -325,11 +335,11 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
         </div>
 
         {/* Right: Lyrics, Queue & Volume */}
-        <div className="hidden items-center justify-end gap-1.5 md:flex md:w-[240px] lg:w-[280px]">
+        <div className="hidden items-center justify-end gap-1.5 md:flex md:w-[110px] lg:w-[260px]">
           <button
             type="button"
             onClick={() => onToggleInspector('lyrics')}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+            className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
               inspectorOpen && inspectorMode === 'lyrics'
                 ? 'bg-ev-accent/15 text-ev-accent'
                 : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
@@ -343,7 +353,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           <button
             type="button"
             onClick={() => onToggleInspector('queue')}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+            className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
               inspectorOpen && inspectorMode === 'queue'
                 ? 'bg-ev-accent/15 text-ev-accent'
                 : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
@@ -390,4 +400,4 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
       </div>
     </footer>
   );
-};
+});

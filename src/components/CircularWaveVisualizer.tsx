@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { BeatAnimationTrack, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
+import { usePlaybackTime } from '../utils/backgroundStore';
 import {
   createSpectrumBuffers,
   ensureAudioAnalyser,
@@ -283,7 +284,6 @@ interface CircularWaveVisualizerProps {
   preloadedAnimation?: BeatAnimationTrack | null;
   isPreloadingTrack?: boolean;
   isPlaying: boolean;
-  currentTime: number;
   duration: number;
   onClose: () => void;
   onTogglePlay: () => void;
@@ -358,14 +358,13 @@ function drawClosedSmoothWave(
   }
 }
 
-export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
+export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = React.memo(({
   isOpen,
   track,
   audioRef,
   preloadedAnimation = null,
   isPreloadingTrack = false,
   isPlaying,
-  currentTime,
   duration,
   onClose,
   onTogglePlay,
@@ -374,6 +373,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
   onSeek,
   onToggleFavorite,
 }) => {
+  const currentTime = usePlaybackTime();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const discRef = useRef<HTMLDivElement | null>(null);
   const auraRef = useRef<HTMLDivElement | null>(null);
@@ -918,7 +918,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
           className="fixed inset-0 z-[9995] flex flex-col overflow-hidden bg-[#060608] text-white select-none"
         >
           {/* Top Bar */}
-          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-8">
+          <div className="pt-safe relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-8">
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/15 bg-white/10">
                 <Waves className="h-4 w-4" style={{ color: activePalette.accent }} />
@@ -1005,7 +1005,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-white/10 text-zinc-200 transition hover:bg-white/20 hover:text-white"
+              className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/10 text-zinc-200 transition hover:bg-white/20 hover:text-white"
               aria-label="Close circular visualizer"
             >
               <X className="h-5 w-5" />
@@ -1042,30 +1042,53 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
             </div>
           </div>
 
-          {/* Mobile Mode Switcher */}
-          <div className="relative z-10 flex shrink-0 justify-center gap-1.5 px-4 pb-2 md:hidden">
-            {(
-              [
-                { id: 'drift', label: 'Drift' },
-                { id: 'crown', label: 'Crown' },
-                { id: 'tunnel', label: 'Tunnel' },
-              ] as const
-            ).map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setVisualMode(id)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                  visualMode === id ? 'bg-white text-black' : 'bg-white/10 text-zinc-300'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          {/* Mobile & Portrait iPad Mode + Theme Touch Switcher */}
+          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-center gap-2 px-4 pb-2 md:hidden">
+            <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+              {(
+                [
+                  { id: 'drift', label: 'Drift' },
+                  { id: 'crown', label: 'Crown' },
+                  { id: 'tunnel', label: 'Tunnel' },
+                ] as const
+              ).map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setVisualMode(id)}
+                  className={`min-h-[34px] rounded-full px-3 py-1 text-xs font-medium transition ${
+                    visualMode === id ? 'bg-white text-black shadow' : 'text-zinc-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+              {(
+                [
+                  { id: 'crimson', label: 'Blood' },
+                  { id: 'track', label: 'Track' },
+                  { id: 'mono', label: 'Obsidian' },
+                  { id: 'violet', label: 'Dusk' },
+                ] as const
+              ).map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setThemeId(id)}
+                  className={`min-h-[34px] rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                    themeId === id ? 'bg-white text-black shadow' : 'text-zinc-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Bottom Controls Strip */}
-          <div className="relative z-10 mx-auto w-full max-w-2xl shrink-0 px-6 pb-6 pt-1">
+          <div className="pb-safe relative z-10 mx-auto w-full max-w-2xl shrink-0 px-6 pb-6 pt-1">
             <div className="mb-3 flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="truncate text-base font-semibold text-white">
@@ -1147,4 +1170,4 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = ({
     </AnimatePresence>,
     document.body
   );
-};
+});

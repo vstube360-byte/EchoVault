@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
 import {
   Download,
   FileText,
@@ -21,11 +20,13 @@ import {
   hasNonLatinScript,
   romanizeText,
 } from '../utils/romanize';
+import { usePlaybackTime } from '../utils/backgroundStore';
 
 interface LyricsViewProps {
   track: TrackRecord;
   lyric: LyricRecord | null;
-  currentTime: number;
+  audioRef?: React.RefObject<HTMLAudioElement | null>;
+  isPlaying?: boolean;
   isFetchingOnlineLyrics?: boolean;
   onSeek: (time: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
@@ -37,10 +38,13 @@ interface LyricsViewProps {
   cinemaMode?: boolean;
 }
 
-export const LyricsView: React.FC<LyricsViewProps> = ({
+const DEFAULT_LYRIC_LEAD_SEC = 0.28;
+
+export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   track,
   lyric,
-  currentTime,
+  audioRef,
+  isPlaying = false,
   isFetchingOnlineLyrics = false,
   onSeek,
   onImportLyricFile,
@@ -51,6 +55,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   compact = false,
   cinemaMode = false,
 }) => {
+  const storeTime = usePlaybackTime();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -59,6 +64,35 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [isUserReading, setIsUserReading] = useState(false);
+  const [liveTime, setLiveTime] = useState(storeTime);
+
+  // Sample audio.currentTime smoothly via rAF so synced lyrics never wait ~250ms for HTML5 timeupdate
+  useEffect(() => {
+    setLiveTime(storeTime);
+  }, [storeTime, track.id]);
+
+  useEffect(() => {
+    if (!isPlaying || !audioRef?.current || !lyric || lyric.syncMode === 'plain') {
+      return;
+    }
+
+    let rafId = 0;
+    let lastUpdate = 0;
+
+    const syncTick = (now: number) => {
+      const el = audioRef.current;
+      if (el && now - lastUpdate >= 30) {
+        lastUpdate = now;
+        setLiveTime(el.currentTime);
+      }
+      rafId = window.requestAnimationFrame(syncTick);
+    };
+
+    rafId = window.requestAnimationFrame(syncTick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, audioRef, lyric, track.id]);
   const [showRomanization, setShowRomanization] = useState<boolean>(() => {
     try {
       return localStorage.getItem('echovault_romanize_v1') !== 'false';
@@ -106,16 +140,17 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   }, [lyric]);
 
   const effectiveTime = useMemo(() => {
-    if (!lyric) return currentTime;
-    return currentTime - lyric.offsetMs / 1000;
-  }, [currentTime, lyric]);
+    const baseTime = isPlaying && audioRef?.current ? liveTime : storeTime;
+    if (!lyric) return baseTime;
+    return baseTime + DEFAULT_LYRIC_LEAD_SEC - lyric.offsetMs / 1000;
+  }, [isPlaying, audioRef, liveTime, storeTime, lyric]);
 
   const activeLineIndex = useMemo(() => {
     if (!lyric || lyric.syncMode === 'plain') return -1;
     let idx = -1;
     for (let i = 0; i < lyric.lines.length; i++) {
       const line = lyric.lines[i];
-      if (line.startTime >= 0 && effectiveTime >= line.startTime - 0.08) {
+      if (line.startTime >= 0 && effectiveTime >= line.startTime) {
         idx = i;
       }
     }
@@ -507,7 +542,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             const distance = activeLineIndex === -1 ? 0 : Math.abs(idx - activeLineIndex);
             const isSeekable = lyric.syncMode !== 'plain' && line.startTime >= 0;
 
-            // Compute subtle depth-of-field blur & opacity based on distance from active line
+            // Smooth GPU opacity fade without expensive CSS filter: blur() repaints
             const lineOpacity =
               lyric.syncMode === 'plain'
                 ? 0.9
@@ -521,13 +556,6 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                         ? 0.36
                         : 0.24;
 
-            const lineBlur =
-              lyric.syncMode === 'plain' || isActive || isUserReading || distance <= 1
-                ? 'blur(0px)'
-                : distance === 2
-                  ? 'blur(0.6px)'
-                  : 'blur(1.1px)';
-
             // Line-level fill progress for line-synced (non-word) tracks
             const lineDur = Math.max(0.25, line.endTime - line.startTime);
             const lineProgress = isActive
@@ -538,18 +566,17 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
             return (
               <React.Fragment key={line.id}>
-                <motion.button
+                <button
                   ref={(el) => {
                     lineRefs.current[idx] = el;
                   }}
                   type="button"
                   disabled={!isSeekable}
-                  animate={{
-                    scale: isActive ? 1.02 : 0.985,
+                  style={{
                     opacity: lineOpacity,
+                    transform: isActive ? 'scale(1.015)' : 'scale(0.99)',
+                    transformOrigin: 'left center',
                   }}
-                  transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ filter: lineBlur, transformOrigin: 'left center' }}
                   onClick={() => {
                     if (isSeekable) {
                       userScrollingUntilRef.current = 0;
@@ -561,7 +588,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                       onSeek(Math.max(0, line.startTime + lyric.offsetMs / 1000));
                     }
                   }}
-                  className={`group block w-full rounded-2xl px-3.5 py-2.5 text-left transition-colors duration-200 ${
+                  className={`group block w-full rounded-2xl px-3.5 py-2.5 text-left transition-[transform,opacity,background-color] duration-150 ease-out ${
                     isSeekable ? 'cursor-pointer hover:opacity-100' : 'cursor-default'
                   } ${
                     isActive
@@ -624,41 +651,37 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                                 onSeek(Math.max(0, word.startTime + lyric.offsetMs / 1000));
                               }}
                               className="ev-word-fill inline-block transition-transform duration-150"
-                              style={{
-                                backgroundImage: sweepBg,
-                                transform: isWordActive
-                                  ? 'translateY(-2.5px) scale(1.03)'
-                                  : isWordDone
-                                    ? 'translateY(-0.5px) scale(1)'
-                                    : 'translateY(0px) scale(1)',
-                                filter: isWordActive
-                                  ? 'drop-shadow(0 0 12px var(--ev-word-glow))'
-                                  : 'none',
-                              }}
-                            >
-                              {word.text}
-                            </span>
-                          );
-                        })}
-                      </span>
-                    ) : isActive && lyric.syncMode === 'line' ? (
-                      <span
-                        className="ev-word-fill inline"
-                        style={{
-                          backgroundImage: `linear-gradient(90deg, var(--ev-word-lit) 0%, var(--ev-word-lit) ${Math.round(
-                            lineProgress * 100
-                          )}%, var(--ev-word-done) ${Math.min(
-                            100,
-                            Math.round(lineProgress * 100) + 18
-                          )}%, var(--ev-word-dim) 100%)`,
-                          filter: 'drop-shadow(0 0 10px var(--ev-word-glow))',
-                        }}
-                      >
-                        {line.text}
-                      </span>
-                    ) : (
-                      <span className={textPrimary}>{line.text}</span>
-                    )}
+                                style={{
+                                  backgroundImage: sweepBg,
+                                  transform: isWordActive
+                                    ? 'translateY(-2px) scale(1.02)'
+                                    : isWordDone
+                                      ? 'translateY(-0.5px) scale(1)'
+                                      : 'translateY(0px) scale(1)',
+                                }}
+                              >
+                                {word.text}
+                              </span>
+                            );
+                          })}
+                        </span>
+                      ) : isActive && lyric.syncMode === 'line' ? (
+                        <span
+                          className="ev-word-fill inline"
+                          style={{
+                            backgroundImage: `linear-gradient(90deg, var(--ev-word-lit) 0%, var(--ev-word-lit) ${Math.round(
+                              lineProgress * 100
+                            )}%, var(--ev-word-done) ${Math.min(
+                              100,
+                              Math.round(lineProgress * 100) + 18
+                            )}%, var(--ev-word-dim) 100%)`,
+                          }}
+                        >
+                          {line.text}
+                        </span>
+                      ) : (
+                        <span className={textPrimary}>{line.text}</span>
+                      )}
                   </div>
 
                   {showRomanization && romanizedMap[line.id] && (
@@ -680,11 +703,11 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   )}
 
                   {isSeekable && (
-                    <span className={`font-mono-tabular mt-1 block text-[11px] opacity-0 transition-opacity group-hover:opacity-80 ${textMuted}`}>
+                    <span className={`font-mono-tabular mt-1 block text-[11px] opacity-50 transition-opacity group-hover:opacity-95 ${textMuted}`}>
                       {formatTime(Math.max(0, line.startTime + lyric.offsetMs / 1000))}
                     </span>
                   )}
-                </motion.button>
+                </button>
 
                 {interludeInfo?.afterIndex === idx && renderInterlude(interludeInfo.progress)}
               </React.Fragment>
@@ -695,4 +718,4 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       )}
     </div>
   );
-};
+});

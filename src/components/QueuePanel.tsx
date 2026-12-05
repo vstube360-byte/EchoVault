@@ -20,7 +20,8 @@ interface QueuePanelProps {
   currentIndex: number;
   currentTrack: TrackRecord | null;
   currentLyric: LyricRecord | null;
-  currentTime: number;
+  audioRef?: React.RefObject<HTMLAudioElement | null>;
+  isPlaying?: boolean;
   isFetchingOnlineLyrics?: boolean;
   onJumpToQueueIndex: (index: number) => void;
   onMoveQueueItem: (fromIdx: number, toIdx: number) => void;
@@ -35,14 +36,15 @@ interface QueuePanelProps {
   onClose?: () => void;
 }
 
-export const QueuePanel: React.FC<QueuePanelProps> = ({
+export const QueuePanel: React.FC<QueuePanelProps> = React.memo(({
   mode,
   onChangeMode,
   queue,
   currentIndex,
   currentTrack,
   currentLyric,
-  currentTime,
+  audioRef,
+  isPlaying = false,
   isFetchingOnlineLyrics = false,
   onJumpToQueueIndex,
   onMoveQueueItem,
@@ -57,7 +59,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
   onClose,
 }) => {
   return (
-    <aside className="flex h-full w-full flex-col border-l border-ev-border bg-ev-sidebar xl:w-[360px] shrink-0 transition-colors duration-200">
+    <aside className="flex h-full w-full flex-col border-l border-ev-border bg-ev-sidebar lg:w-[320px] xl:w-[360px] shrink-0 transition-colors duration-200">
       {/* Segmented Header */}
       <div className="flex items-center justify-between gap-2 border-b border-ev-border px-4 py-3.5">
         <div className="flex flex-1 items-center rounded-xl bg-ev-hover p-1">
@@ -131,7 +133,8 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
             <LyricsView
               track={currentTrack}
               lyric={currentLyric}
-              currentTime={currentTime}
+              audioRef={audioRef}
+              isPlaying={isPlaying}
               isFetchingOnlineLyrics={isFetchingOnlineLyrics}
               onSeek={onSeek}
               onImportLyricFile={onImportLyricFile}
@@ -246,4 +249,4 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({
       </div>
     </aside>
   );
-};
+});

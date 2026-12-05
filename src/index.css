@@ -180,7 +180,15 @@ body,
   letter-spacing: 0.008em;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
   transition: background-color 200ms ease, color 200ms ease;
+}
+
+button,
+a,
+input,
+select {
+  touch-action: manipulation;
 }
 
 .font-display {
@@ -196,8 +204,10 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek studio scrollbars */
+/* Custom sleek studio scrollbars with iPadOS inertial touch scrolling */
 .ev-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--ev-scroll-thumb) transparent;
 }
@@ -216,12 +226,14 @@ body,
   border-radius: 9999px;
 }
 
-/* Custom touch-friendly range slider */
+/* Custom touch-friendly range slider (touch-action: none prevents iPad scroll hijacking) */
 input[type="range"].ev-slider {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
   cursor: pointer;
+  touch-action: none;
+  min-height: 28px;
 }
 
 input[type="range"].ev-slider:focus-visible {
@@ -238,13 +250,13 @@ input[type="range"].ev-slider::-webkit-slider-runnable-track {
 input[type="range"].ev-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  height: 16px;
-  width: 16px;
+  height: 20px;
+  width: 20px;
   border-radius: 9999px;
   background: var(--ev-play-bg);
   border: 2px solid var(--ev-bg);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  margin-top: -5.5px;
+  margin-top: -7.5px;
   transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -254,8 +266,8 @@ input[type="range"].ev-slider:active::-webkit-slider-thumb {
 }
 
 input[type="range"].ev-slider::-moz-range-thumb {
-  height: 16px;
-  width: 16px;
+  height: 20px;
+  width: 20px;
   border-radius: 9999px;
   background: var(--ev-play-bg);
   border: 2px solid var(--ev-bg);

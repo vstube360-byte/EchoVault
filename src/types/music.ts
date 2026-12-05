@@ -7,7 +7,7 @@ export type NavSection =
   | 'favorites'
   | 'storage';
 
-export type SortKey = 'addedAt' | 'title' | 'artist' | 'album' | 'duration';
+export type SortKey = 'addedAt' | 'title' | 'artist' | 'album' | 'duration' | 'shuffle';
 export type SortDirection = 'asc' | 'desc';
 export type RepeatMode = 'off' | 'all' | 'one';
 

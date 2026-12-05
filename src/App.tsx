@@ -76,10 +76,24 @@ import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { OfflineReadyButton } from './components/OfflineReadyButton';
-import { LyricsQueueBar, LyricsSyncStatus } from './components/LyricsQueueBar';
-import { WaveQueueBar, WavePreloadStatus } from './components/WaveQueueBar';
+import { LyricsQueueBar } from './components/LyricsQueueBar';
+import { WaveQueueBar } from './components/WaveQueueBar';
 import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
-import { ensureAudioAnalyser, precomputeBeatAnimation } from './utils/audioVisualizer';
+import {
+  decodeAudioForWorker,
+  ensureAudioAnalyser,
+  precomputeBeatAnimation,
+} from './utils/audioVisualizer';
+import {
+  getPlaybackTimeSnapshot,
+  markUiInteraction,
+  resetPlaybackTimeStore,
+  setPlaybackTimeStore,
+  updateLyricsQueueState,
+  updateWaveQueueState,
+  waitForUiIdle,
+} from './utils/backgroundStore';
+import { runWorkerBakeWave, runWorkerFetchLyrics } from './workers/backgroundClient';
 
 const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.ogg,.flac,.aac,.opus,.webm,audio/*';
 const LYRIC_ACCEPT = '.ttml,.lrc,.srt,.txt,.xml';
@@ -153,15 +167,10 @@ export default function App() {
 
   // Online Auto-Lyrics & Imported Liked Songs state
   const [fetchingLyricsTrackId, setFetchingLyricsTrackId] = useState<string | null>(null);
-  const [lyricsQueueStatusMap, setLyricsQueueStatusMap] = useState<Record<string, LyricsSyncStatus>>({});
-  const [isBatchSyncingLyrics, setIsBatchSyncingLyrics] = useState(false);
   const [lyricsQueuePaused, setLyricsQueuePaused] = useState(false);
   const [lyricsSyncTrigger, setLyricsSyncTrigger] = useState(0);
   // Preloaded 60 FPS beat wave animation state
   const [waveReadyIds, setWaveReadyIds] = useState<Record<string, boolean>>({});
-  const [waveStatusMap, setWaveStatusMap] = useState<Record<string, WavePreloadStatus>>({});
-  const [preloadingWaveTrackId, setPreloadingWaveTrackId] = useState<string | null>(null);
-  const [isBatchPreloadingWave, setIsBatchPreloadingWave] = useState(false);
   const [waveQueuePaused, setWaveQueuePaused] = useState(false);
   const [wavePreloadTrigger, setWavePreloadTrigger] = useState(0);
   const [currentWaveAnimation, setCurrentWaveAnimation] = useState<BeatAnimationTrack | null>(null);
@@ -193,6 +202,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('addedAt');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [shuffleSeed, setShuffleSeed] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const mainScrollRef = useRef<HTMLElement | null>(null);
@@ -269,6 +279,10 @@ export default function App() {
 
   // Now Playing, Visualizer & Sync Editor modals
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [requestedNowPlayingPane, setRequestedNowPlayingPane] = useState<{
+    pane: 'lyrics' | 'queue';
+    seq: number;
+  } | null>(null);
   const [visualizerOpen, setVisualizerOpen] = useState(false);
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
 
@@ -276,7 +290,6 @@ export default function App() {
   const [queue, setQueue] = useState<TrackRecord[]>([]);
   const [currentIndex, setCurrentIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(
     typeof initialSession?.volume === 'number' ? initialSession.volume : 0.85
@@ -322,7 +335,7 @@ export default function App() {
   lyricsQueuePausedRef.current = lyricsQueuePaused;
   waveQueuePausedRef.current = waveQueuePaused;
   waveReadyIdsRef.current = waveReadyIds;
-  visualizerOpenRef.current = visualizerOpen;
+  visualizerOpenRef.current = visualizerOpen || nowPlayingOpen;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -387,6 +400,7 @@ export default function App() {
     setTracks(sortedTracks);
     setLyricsMap(lMap);
     setWaveReadyIds(wReadyMap);
+    updateWaveQueueState({ readyIds: wReadyMap });
     setPlaylists(loadedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt));
     setSpotifyTracks(loadedSpotify);
     setSpotifyMeta(parsedMeta);
@@ -502,7 +516,7 @@ export default function App() {
 
           if (saved && saved.currentTime > 0 && restoredIdx >= 0) {
             pendingRestoreTimeRef.current = saved.currentTime;
-            setCurrentTime(saved.currentTime);
+            resetPlaybackTimeStore(saved.currentTime);
           }
 
           if (saved?.wasPlaying && restoredIdx >= 0) {
@@ -600,14 +614,16 @@ export default function App() {
     };
   }, [isPlaying, persistSessionSnapshot]);
 
-  // High-frequency requestAnimationFrame clock for smooth progress bar & word-by-word lyric animation
+  // Sync isolated scrubber clock smoothly without re-rendering root <App>
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
-    const tick = () => {
+    let lastEmit = 0;
+    const tick = (now: number) => {
       const audio = audioRef.current;
-      if (audio && !audio.paused && Number.isFinite(audio.currentTime)) {
-        setCurrentTime(audio.currentTime);
+      if (audio && !audio.paused && Number.isFinite(audio.currentTime) && now - lastEmit >= 120) {
+        lastEmit = now;
+        setPlaybackTimeStore(audio.currentTime);
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -652,7 +668,7 @@ export default function App() {
 
       audio.src = url;
       audio.load();
-      setCurrentTime(restoreTarget ?? 0);
+      resetPlaybackTimeStore(restoreTarget ?? 0);
       setDuration(currentTrack.duration || 0);
 
       if ('mediaSession' in navigator) {
@@ -688,7 +704,7 @@ export default function App() {
       if (restoreTarget !== null && restoreTarget > 0) {
         const clamped = Math.min(restoreTarget, Math.max(0, actualDur - 0.35));
         audio.currentTime = clamped;
-        setCurrentTime(clamped);
+        resetPlaybackTimeStore(clamped);
       }
 
       isTrackSwitchingRef.current = false;
@@ -795,7 +811,7 @@ export default function App() {
       const audio = audioRef.current;
       if (audio) {
         audio.currentTime = 0;
-        setCurrentTime(0);
+        resetPlaybackTimeStore(0);
         audio.play().then(() => setIsPlaying(true)).catch(() => {});
       }
       return;
@@ -821,7 +837,7 @@ export default function App() {
     const audio = audioRef.current;
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
-      setCurrentTime(0);
+      resetPlaybackTimeStore(0);
       persistSessionSnapshot({ currentTime: 0 });
       return;
     }
@@ -830,7 +846,7 @@ export default function App() {
     shouldAutoPlayRef.current = true;
     if (queue.length === 1 && audio) {
       audio.currentTime = 0;
-      setCurrentTime(0);
+      resetPlaybackTimeStore(0);
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
@@ -847,7 +863,7 @@ export default function App() {
       if (!audio) return;
       const clamped = Math.max(0, Math.min(time, audio.duration || duration || time));
       audio.currentTime = clamped;
-      setCurrentTime(clamped);
+      resetPlaybackTimeStore(clamped);
       persistSessionSnapshot({ currentTime: clamped });
     },
     [duration, persistSessionSnapshot]
@@ -858,7 +874,7 @@ export default function App() {
     if (repeatMode === 'one' && audio) {
       userPausedRef.current = false;
       audio.currentTime = 0;
-      setCurrentTime(0);
+      resetPlaybackTimeStore(0);
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
@@ -891,11 +907,11 @@ export default function App() {
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         if (e.shiftKey) handleNext();
-        else handleSeek(currentTime + 5);
+        else handleSeek(getPlaybackTimeSnapshot() + 5);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         if (e.shiftKey) handlePrev();
-        else handleSeek(Math.max(0, currentTime - 5));
+        else handleSeek(Math.max(0, getPlaybackTimeSnapshot() - 5));
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
         setIsMuted(false);
@@ -918,7 +934,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNext, handlePrev, handleSeek, currentTime, currentTrack, syncEditorTrack]);
+  }, [handleTogglePlay, handleNext, handlePrev, handleSeek, currentTrack, syncEditorTrack]);
 
   // --- Automatic Song Recognition + Trusted Online Lyrics (LRCLIB) ---
   const handleFetchOnlineLyrics = useCallback(
@@ -933,21 +949,47 @@ export default function App() {
 
       autoLyricAttemptedRef.current.add(track.id);
       autoLyricInFlightRef.current.add(track.id);
-      setFetchingLyricsTrackId(track.id);
-      setLyricsQueueStatusMap((prev) => ({ ...prev, [track.id]: 'syncing' }));
+      if (!options?.silent) {
+        setFetchingLyricsTrackId(track.id);
+      }
+      updateLyricsQueueState((prev) => ({
+        ...prev,
+        activeTrackId: track.id,
+        statusMap: { ...prev.statusMap, [track.id]: 'syncing' },
+      }));
 
       try {
+        if (options?.silent) {
+          const wRes = await runWorkerFetchLyrics(track);
+          if (wRes.updatedTrack) {
+            const finalized = wRes.updatedTrack;
+            setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
+          }
+          if (wRes.found && wRes.lyric) {
+            setLyricsMap((prev) => ({ ...prev, [track.id]: wRes.lyric! }));
+            updateLyricsQueueState((prev) => ({
+              ...prev,
+              statusMap: { ...prev.statusMap, [track.id]: 'saved' },
+            }));
+            return true;
+          }
+          updateLyricsQueueState((prev) => ({
+            ...prev,
+            statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+          }));
+          return false;
+        }
+
         let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
         let lastErr: unknown = null;
-        const maxAttempts = options?.silent ? 3 : 2;
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
           try {
             result = await fetchOnlineLyricsForTrack(track);
             lastErr = null;
             break;
           } catch (err) {
             lastErr = err;
-            if (attempt < maxAttempts && isMountedRef.current && navigator.onLine) {
+            if (attempt < 2 && isMountedRef.current && navigator.onLine) {
               await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
             }
           }
@@ -959,7 +1001,6 @@ export default function App() {
         let didUpdateTrackMeta = false;
         let updatedTrackRecord: TrackRecord | null = null;
 
-        // Enrich missing artist / album / artwork if the recognizer identified the song
         if (result.recognized) {
           const isUnknownArtist =
             !track.artist || /^unknown(\s+artist)?$/i.test(track.artist.trim());
@@ -1005,40 +1046,43 @@ export default function App() {
         if (result.found && result.lyric) {
           await saveLyric(result.lyric);
           setLyricsMap((prev) => ({ ...prev, [track.id]: result.lyric! }));
-          setLyricsQueueStatusMap((prev) => ({ ...prev, [track.id]: 'saved' }));
+          updateLyricsQueueState((prev) => ({
+            ...prev,
+            statusMap: { ...prev.statusMap, [track.id]: 'saved' },
+          }));
           if (didUpdateTrackMeta && updatedTrackRecord) {
             const finalized = updatedTrackRecord;
             setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
           }
-          if (!options?.silent) {
-            await refreshLibraryFromDb();
-            showToast(
-              `Saved ${result.lyric.syncMode === 'plain' ? 'lyrics' : 'synced lyrics'} offline for "${
-                result.recognized?.title || track.title
-              }" (${result.source}).`
-            );
-          }
+          await refreshLibraryFromDb();
+          showToast(
+            `Saved ${result.lyric.syncMode === 'plain' ? 'lyrics' : 'synced lyrics'} offline for "${
+              result.recognized?.title || track.title
+            }" (${result.source}).`
+          );
           return true;
         }
 
         if (didUpdateTrackMeta && updatedTrackRecord) {
           const finalized = updatedTrackRecord;
           setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
-          if (!options?.silent) {
-            await refreshLibraryFromDb();
-          }
+          await refreshLibraryFromDb();
         }
-        setLyricsQueueStatusMap((prev) => ({ ...prev, [track.id]: 'not_found' }));
-        if (!options?.silent) {
-          showToast(
-            result.instrumental
-              ? `"${track.title}" is marked as instrumental.`
-              : `No lyrics found online for "${track.title}".`
-          );
-        }
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
+        showToast(
+          result.instrumental
+            ? `"${track.title}" is marked as instrumental.`
+            : `No lyrics found online for "${track.title}".`
+        );
         return false;
       } catch (err) {
-        setLyricsQueueStatusMap((prev) => ({ ...prev, [track.id]: 'not_found' }));
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
         if (!options?.silent) {
           const msg = err instanceof Error ? err.message : 'Failed to fetch online lyrics.';
           showToast(msg, 'error');
@@ -1046,7 +1090,12 @@ export default function App() {
         return false;
       } finally {
         autoLyricInFlightRef.current.delete(track.id);
-        setFetchingLyricsTrackId((prev) => (prev === track.id ? null : prev));
+        updateLyricsQueueState((prev) =>
+          prev.activeTrackId === track.id ? { ...prev, activeTrackId: null } : prev
+        );
+        if (!options?.silent) {
+          setFetchingLyricsTrackId((prev) => (prev === track.id ? null : prev));
+        }
       }
     },
     [refreshLibraryFromDb, showToast]
@@ -1061,7 +1110,11 @@ export default function App() {
   }, [lyricsMap]);
 
   const handleToggleLyricsQueuePause = useCallback(() => {
-    setLyricsQueuePaused((prev) => !prev);
+    setLyricsQueuePaused((prev) => {
+      const next = !prev;
+      updateLyricsQueueState({ isPaused: next });
+      return next;
+    });
   }, []);
 
   const handleRetryMissingLyrics = useCallback(() => {
@@ -1073,12 +1126,12 @@ export default function App() {
       }
     }
     if (missingIds.length === 0) return;
-    setLyricsQueueStatusMap((prev) => {
-      const next = { ...prev };
+    updateLyricsQueueState((prev) => {
+      const nextStatus = { ...prev.statusMap };
       for (const id of missingIds) {
-        next[id] = 'pending';
+        nextStatus[id] = 'pending';
       }
-      return next;
+      return { ...prev, statusMap: nextStatus, isPaused: false };
     });
     setLyricsQueuePaused(false);
     setLyricsSyncTrigger((n) => n + 1);
@@ -1107,7 +1160,11 @@ export default function App() {
   }, [currentTrack?.id, waveReadyIds]);
 
   const handleToggleWaveQueuePause = useCallback(() => {
-    setWaveQueuePaused((prev) => !prev);
+    setWaveQueuePaused((prev) => {
+      const next = !prev;
+      updateWaveQueueState({ isPaused: next });
+      return next;
+    });
   }, []);
 
   const handleRetryMissingWaves = useCallback(() => {
@@ -1119,18 +1176,18 @@ export default function App() {
       }
     }
     if (missingIds.length === 0) return;
-    setWaveStatusMap((prev) => {
-      const next = { ...prev };
+    updateWaveQueueState((prev) => {
+      const nextStatus = { ...prev.statusMap };
       for (const id of missingIds) {
-        next[id] = 'pending';
+        nextStatus[id] = 'pending';
       }
-      return next;
+      return { ...prev, statusMap: nextStatus, isPaused: false };
     });
     setWaveQueuePaused(false);
     setWavePreloadTrigger((n) => n + 1);
   }, []);
 
-  // Automatically preload 60 FPS beat wave animations offline for all songs (prioritizing active song)
+  // Automatically preload 60 FPS beat wave animations in Web Worker (yielding to UI scroll/gestures)
   useEffect(() => {
     if (isLoadingLibrary || tracks.length === 0) return;
     if (waveQueuePaused) return;
@@ -1145,11 +1202,14 @@ export default function App() {
     if (!hasPending) return;
 
     waveBatchRunningRef.current = true;
-    setIsBatchPreloadingWave(true);
+    updateWaveQueueState({ isPreloading: true });
 
     (async () => {
       try {
         while (isMountedRef.current && !waveQueuePausedRef.current) {
+          await waitForUiIdle();
+          if (!isMountedRef.current || waveQueuePausedRef.current) break;
+
           const activeId = currentTrackIdRef.current;
           const activePending = activeId
             ? tracksRef.current.find(
@@ -1173,20 +1233,45 @@ export default function App() {
           if (!nextTrack) break;
 
           waveAttemptedRef.current.add(nextTrack.id);
-          setPreloadingWaveTrackId(nextTrack.id);
-          setWaveStatusMap((prev) => ({ ...prev, [nextTrack.id]: 'preloading' }));
+          updateWaveQueueState((prev) => ({
+            ...prev,
+            activeTrackId: nextTrack.id,
+            statusMap: { ...prev.statusMap, [nextTrack.id]: 'preloading' },
+          }));
 
           try {
             const audioBlob = await getAudioBlob(nextTrack.id);
             if (!audioBlob) {
-              setWaveStatusMap((prev) => ({ ...prev, [nextTrack.id]: 'failed' }));
+              updateWaveQueueState((prev) => ({
+                ...prev,
+                statusMap: { ...prev.statusMap, [nextTrack.id]: 'failed' },
+              }));
             } else {
-              const anim = await precomputeBeatAnimation(nextTrack.id, audioBlob);
-              await saveBeatAnimation(anim);
+              const decoded = await decodeAudioForWorker(audioBlob);
+              const workerAnim = await runWorkerBakeWave(
+                nextTrack.id,
+                decoded.ch0Buffer,
+                decoded.ch1Buffer,
+                decoded.sampleRate,
+                decoded.duration
+              ).catch(() => null);
+              const anim =
+                workerAnim ||
+                (await (async () => {
+                  const fallbackAnim = await precomputeBeatAnimation(nextTrack.id, audioBlob);
+                  await saveBeatAnimation(fallbackAnim);
+                  return fallbackAnim;
+                })());
+
               if (isMountedRef.current) {
-                setWaveReadyIds((prev) => ({ ...prev, [nextTrack.id]: true }));
-                setWaveStatusMap((prev) => ({ ...prev, [nextTrack.id]: 'ready' }));
+                waveReadyIdsRef.current = { ...waveReadyIdsRef.current, [nextTrack.id]: true };
+                updateWaveQueueState((prev) => ({
+                  ...prev,
+                  readyIds: { ...prev.readyIds, [nextTrack.id]: true },
+                  statusMap: { ...prev.statusMap, [nextTrack.id]: 'ready' },
+                }));
                 if (currentTrackIdRef.current === nextTrack.id) {
+                  setWaveReadyIds((prev) => ({ ...prev, [nextTrack.id]: true }));
                   setCurrentWaveAnimation(anim);
                 }
               }
@@ -1194,30 +1279,29 @@ export default function App() {
           } catch (err) {
             console.warn('Wave preload failed for', nextTrack.title, err);
             if (isMountedRef.current) {
-              setWaveStatusMap((prev) => ({ ...prev, [nextTrack.id]: 'failed' }));
+              updateWaveQueueState((prev) => ({
+                ...prev,
+                statusMap: { ...prev.statusMap, [nextTrack.id]: 'failed' },
+              }));
             }
           } finally {
-            if (isMountedRef.current) {
-              setPreloadingWaveTrackId((prev) => (prev === nextTrack.id ? null : prev));
-            }
+            updateWaveQueueState((prev) =>
+              prev.activeTrackId === nextTrack.id ? { ...prev, activeTrackId: null } : prev
+            );
           }
 
-          // Yield cleanly so playback/UI rendering never loses a frame
           if (isMountedRef.current && !waveQueuePausedRef.current) {
             await new Promise((resolve) => setTimeout(resolve, 65));
           }
         }
       } finally {
         waveBatchRunningRef.current = false;
-        if (isMountedRef.current) {
-          setIsBatchPreloadingWave(false);
-          setPreloadingWaveTrackId(null);
-        }
+        updateWaveQueueState({ isPreloading: false, activeTrackId: null });
       }
     })();
-  }, [isLoadingLibrary, tracks, waveQueuePaused, wavePreloadTrigger, currentTrack?.id, visualizerOpen]);
+  }, [isLoadingLibrary, tracks, waveQueuePaused, wavePreloadTrigger, currentTrack?.id, visualizerOpen, nowPlayingOpen]);
 
-  // Automatically search and save lyrics offline for ALL songs missing lyrics (even when not playing)
+  // Automatically search and save lyrics offline in background worker (never blocks UI scroll/animations)
   useEffect(() => {
     if (isLoadingLibrary || !isOnline || tracks.length === 0) return;
     if (lyricsQueuePaused) return;
@@ -1232,12 +1316,15 @@ export default function App() {
     if (!hasPending) return;
 
     batchAutoSyncRunningRef.current = true;
-    setIsBatchSyncingLyrics(true);
+    updateLyricsQueueState({ isSyncing: true });
 
     (async () => {
       let savedCount = 0;
       try {
         while (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
+          await waitForUiIdle();
+          if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
+
           const nextTrack = tracksRef.current.find(
             (t) =>
               !t.isSample &&
@@ -1247,7 +1334,6 @@ export default function App() {
           if (!nextTrack) break;
           const ok = await handleFetchOnlineLyrics(nextTrack, { silent: true });
           if (ok) savedCount++;
-          // Brief pacing pause so we never trip API rate limits during large library syncs
           if (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
             await new Promise((resolve) => setTimeout(resolve, 150));
           }
@@ -1266,9 +1352,7 @@ export default function App() {
         }
       } finally {
         batchAutoSyncRunningRef.current = false;
-        if (isMountedRef.current) {
-          setIsBatchSyncingLyrics(false);
-        }
+        updateLyricsQueueState({ isSyncing: false, activeTrackId: null });
       }
     })();
   }, [
@@ -1745,7 +1829,7 @@ export default function App() {
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onTimeUpdate={(e) => {
-          setCurrentTime(e.currentTarget.currentTime);
+          setPlaybackTimeStore(e.currentTarget.currentTime);
         }}
         onEnded={handleAudioEnded}
         onPlay={() => {
@@ -1775,7 +1859,7 @@ export default function App() {
       {/* Main iPad Split-View Shell */}
       <div
         className={`flex min-h-0 flex-1 overflow-hidden ${
-          visualizerOpen ? 'invisible pointer-events-none' : ''
+          visualizerOpen || nowPlayingOpen ? 'invisible pointer-events-none' : ''
         }`}
       >
         <Sidebar
@@ -1896,11 +1980,7 @@ export default function App() {
 
               <LyricsQueueBar
                 tracks={tracks}
-                statusMap={lyricsQueueStatusMap}
                 hasLyricsMap={hasLyricsMap}
-                currentTrackId={fetchingLyricsTrackId}
-                isSyncing={isBatchSyncingLyrics}
-                isPaused={lyricsQueuePaused}
                 isOnline={isOnline}
                 onTogglePause={handleToggleLyricsQueuePause}
                 onRetryMissing={handleRetryMissingLyrics}
@@ -1908,11 +1988,6 @@ export default function App() {
 
               <WaveQueueBar
                 tracks={tracks}
-                statusMap={waveStatusMap}
-                readyTrackIds={waveReadyIds}
-                currentTrackId={preloadingWaveTrackId}
-                isPreloading={isBatchPreloadingWave}
-                isPaused={waveQueuePaused}
                 onTogglePause={handleToggleWaveQueuePause}
                 onRetryAll={handleRetryMissingWaves}
               />
@@ -1938,8 +2013,14 @@ export default function App() {
             </div>
           </header>
 
-          {/* Scrollable Main Content Area */}
-          <main ref={mainScrollRef} className="ev-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-7">
+          {/* Scrollable Main Content Area (yields background workers during active scrolling like iOS) */}
+          <main
+            ref={mainScrollRef}
+            onScrollCapture={() => markUiInteraction(380)}
+            onWheelCapture={() => markUiInteraction(380)}
+            onTouchMoveCapture={() => markUiInteraction(420)}
+            className="ev-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-7"
+          >
             <div className="mx-auto max-w-5xl pb-8">
               {isLoadingLibrary ? (
                 <div className="space-y-4">
@@ -1992,9 +2073,18 @@ export default function App() {
                         searchQuery={searchQuery}
                         sortKey={sortKey}
                         sortDir={sortDir}
+                        shuffleSeed={shuffleSeed}
                         currentTrackId={currentTrack?.id ?? null}
                         isPlaying={isPlaying}
                         onChangeSort={(key) => {
+                          if (key === 'shuffle') {
+                            setSortKey('shuffle');
+                            setShuffleSeed((prev) => {
+                              const next = ((prev * 1664525 + 1013904223) ^ Date.now()) >>> 0;
+                              return next === prev ? (prev + 1) >>> 0 : next || 1;
+                            });
+                            return;
+                          }
                           if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
                           else {
                             setSortKey(key);
@@ -2058,16 +2148,16 @@ export default function App() {
           </main>
         </div>
 
-        {/* Right Split-View Inspector (Live Lyrics / Queue) on Wide Tablet & Desktop */}
+        {/* Right Split-View Inspector (Live Lyrics / Queue) on iPad Landscape 1024px+ & Desktop */}
         <AnimatePresence initial={false}>
           {inspectorOpen && (
             <motion.div
               key="right-inspector"
               initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 360, opacity: 1 }}
+              animate={{ width: 'auto', opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={{ type: 'spring', stiffness: 380, damping: 36 }}
-              className="hidden xl:flex h-full overflow-hidden shrink-0"
+              className="hidden lg:flex h-full overflow-hidden shrink-0"
             >
               <QueuePanel
               mode={inspectorMode}
@@ -2076,7 +2166,8 @@ export default function App() {
               currentIndex={currentIndex}
               currentTrack={currentTrack}
               currentLyric={currentLyric}
-              currentTime={currentTime}
+              audioRef={audioRef}
+              isPlaying={isPlaying}
               isFetchingOnlineLyrics={Boolean(
                 currentTrack && fetchingLyricsTrackId === currentTrack.id
               )}
@@ -2135,7 +2226,6 @@ export default function App() {
         preloadedAnimation={currentWaveAnimation}
         isPlaying={isPlaying}
         visualizerOpen={visualizerOpen}
-        currentTime={currentTime}
         duration={duration}
         volume={volume}
         isMuted={isMuted}
@@ -2157,7 +2247,10 @@ export default function App() {
           setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
         }
         onToggleFavorite={handleToggleFavorite}
-        onOpenNowPlaying={() => setNowPlayingOpen(true)}
+        onOpenNowPlaying={() => {
+          setRequestedNowPlayingPane(null);
+          setNowPlayingOpen(true);
+        }}
         onOpenVisualizer={() => {
           if (!currentWaveAnimation) {
             ensureAudioAnalyser(audioRef.current);
@@ -2165,7 +2258,11 @@ export default function App() {
           setVisualizerOpen((prev) => !prev);
         }}
         onToggleInspector={(mode) => {
-          if (window.innerWidth < 1280) {
+          if (window.innerWidth < 1024) {
+            setRequestedNowPlayingPane((prev) => ({
+              pane: mode,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
             setNowPlayingOpen(true);
             return;
           }
@@ -2185,10 +2282,9 @@ export default function App() {
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
         isPreloadingTrack={Boolean(
-          currentTrack && preloadingWaveTrackId === currentTrack.id
+          currentTrack && !waveReadyIds[currentTrack.id]
         )}
         isPlaying={isPlaying}
-        currentTime={currentTime}
         duration={duration}
         onClose={() => setVisualizerOpen(false)}
         onTogglePlay={handleTogglePlay}
@@ -2205,15 +2301,16 @@ export default function App() {
         queue={queue}
         currentIndex={currentIndex}
         isPlaying={isPlaying}
+        audioRef={audioRef}
         isFetchingOnlineLyrics={Boolean(
           currentTrack && fetchingLyricsTrackId === currentTrack.id
         )}
-        currentTime={currentTime}
         duration={duration}
         volume={volume}
         isMuted={isMuted}
         shuffle={shuffle}
         repeatMode={repeatMode}
+        requestedPane={requestedNowPlayingPane}
         onClose={() => setNowPlayingOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
@@ -2258,7 +2355,7 @@ export default function App() {
             isOpen={true}
             track={syncEditorTrack}
             existingLyric={lyricsMap[syncEditorTrack.id] ?? null}
-            currentTime={currentTrack?.id === syncEditorTrack.id ? currentTime : 0}
+            isCurrentTrack={currentTrack?.id === syncEditorTrack.id}
             isPlaying={currentTrack?.id === syncEditorTrack.id && isPlaying}
             onTogglePlay={handleTogglePlay}
             onSeek={handleSeek}

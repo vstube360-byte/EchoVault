@@ -32,26 +32,16 @@ function getDecodeContext(): BaseAudioContext | null {
 }
 
 /**
- * Decodes an offline audio Blob once and bakes an exact 60 FPS animation timeline
- * (bass, mid, treble, beatImpulse + 4 spectral sub-bands) for zero-lag playback.
+ * Pure synchronous 60 FPS PCM DSP baker (runs cleanly inside the Web Worker thread).
  */
-export async function precomputeBeatAnimation(
+export function bakePcmToBeatAnimation(
   trackId: string,
-  blob: Blob
-): Promise<BeatAnimationTrack> {
-  const ctx = getDecodeContext();
-  if (!ctx) {
-    throw new Error('Web Audio API is unavailable for wave preloading.');
-  }
-
-  const arrayBuffer = await blob.arrayBuffer();
-  const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-
-  const sampleRate = audioBuffer.sampleRate;
-  const totalSamples = audioBuffer.length;
-  const ch0 = audioBuffer.getChannelData(0);
-  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
-
+  ch0: Float32Array,
+  ch1: Float32Array | null,
+  sampleRate: number,
+  duration: number
+): BeatAnimationTrack {
+  const totalSamples = ch0.length;
   const samplesPerFrame = Math.max(1, Math.floor(sampleRate / PRELOAD_FPS));
   const frameCount = Math.max(1, Math.ceil(totalSamples / samplesPerFrame));
 
@@ -60,7 +50,6 @@ export async function precomputeBeatAnimation(
   const rawTreb = new Float32Array(frameCount);
   const rawBands = new Float32Array(frameCount * 4);
 
-  // One-pole filter coefficients for bass (~155 Hz) & vocal/snare (~2.2 kHz)
   const lpBassAlpha = 1 - Math.exp((-2 * Math.PI * 155) / sampleRate);
   const lpMidAlpha = 1 - Math.exp((-2 * Math.PI * 2200) / sampleRate);
 
@@ -73,14 +62,7 @@ export async function precomputeBeatAnimation(
   let maxTreb = 0.001;
   let maxBand = 0.001;
 
-  // Process frames in tiny ~6ms cooperative slices so background preloading never drops UI/visualizer frames
-  let sliceStart = performance.now();
   for (let f = 0; f < frameCount; f++) {
-    if (f > 0 && (f & 127) === 0 && performance.now() - sliceStart > 6) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      sliceStart = performance.now();
-    }
-
     const start = f * samplesPerFrame;
     const end = Math.min(totalSamples, start + samplesPerFrame);
     const len = Math.max(1, end - start);
@@ -143,7 +125,6 @@ export async function precomputeBeatAnimation(
     if (localMaxBand > maxBand) maxBand = localMaxBand;
   }
 
-  // Soft percentile ceiling so loud outlier peaks don't crush normal beats
   const bassNormScale = 1 / (maxBass * 0.82);
   const midNormScale = 1 / (maxMid * 0.8);
   const trebNormScale = 1 / (maxTreb * 0.78);
@@ -194,12 +175,55 @@ export async function precomputeBeatAnimation(
   return {
     trackId,
     fps: PRELOAD_FPS,
-    duration: audioBuffer.duration,
+    duration,
     frameCount,
     stride: PRELOAD_STRIDE,
     data: packed,
     updatedAt: Date.now(),
   };
+}
+
+/**
+ * Decodes an offline audio Blob via the browser's C++ decoder thread without running DSP loops on main thread
+ * when passed to a worker; or bakes locally as fallback.
+ */
+export async function decodeAudioForWorker(blob: Blob): Promise<{
+  ch0Buffer: ArrayBuffer;
+  ch1Buffer: ArrayBuffer | null;
+  sampleRate: number;
+  duration: number;
+}> {
+  const ctx = getDecodeContext();
+  if (!ctx) {
+    throw new Error('Web Audio API is unavailable for wave preloading.');
+  }
+  const arrayBuffer = await blob.arrayBuffer();
+  const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+
+  // Clone into standalone transferable Float32Arrays
+  const ch0Copy = new Float32Array(audioBuffer.getChannelData(0));
+  const ch1Copy =
+    audioBuffer.numberOfChannels > 1 ? new Float32Array(audioBuffer.getChannelData(1)) : null;
+
+  return {
+    ch0Buffer: ch0Copy.buffer,
+    ch1Buffer: ch1Copy ? ch1Copy.buffer : null,
+    sampleRate: audioBuffer.sampleRate,
+    duration: audioBuffer.duration,
+  };
+}
+
+/**
+ * Fallback main-thread cooperative baker if Web Workers are disabled.
+ */
+export async function precomputeBeatAnimation(
+  trackId: string,
+  blob: Blob
+): Promise<BeatAnimationTrack> {
+  const decoded = await decodeAudioForWorker(blob);
+  const ch0 = new Float32Array(decoded.ch0Buffer);
+  const ch1 = decoded.ch1Buffer ? new Float32Array(decoded.ch1Buffer) : null;
+  return bakePcmToBeatAnimation(trackId, ch0, ch1, decoded.sampleRate, decoded.duration);
 }
 
 /**

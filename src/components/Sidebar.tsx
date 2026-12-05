@@ -81,7 +81,7 @@ export const EchoVaultMark: React.FC<{ className?: string }> = ({ className = 'h
   </svg>
 );
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   activeSection,
   selectedPlaylistId,
   playlists,
@@ -453,4 +453,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </AnimatePresence>
     </>
   );
-};
+});

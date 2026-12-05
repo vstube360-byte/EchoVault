@@ -14,32 +14,26 @@ import {
   Clock,
 } from 'lucide-react';
 import { TrackRecord } from '../types/music';
+import { useLyricsQueueStore } from '../utils/backgroundStore';
 
 export type LyricsSyncStatus = 'pending' | 'syncing' | 'saved' | 'not_found';
 
 interface LyricsQueueBarProps {
   tracks: TrackRecord[];
-  statusMap: Record<string, LyricsSyncStatus>;
   hasLyricsMap: Record<string, boolean>;
-  currentTrackId: string | null;
-  isSyncing: boolean;
-  isPaused: boolean;
   isOnline: boolean;
   onTogglePause: () => void;
   onRetryMissing: () => void;
 }
 
-export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = ({
+export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
   tracks,
-  statusMap,
   hasLyricsMap,
-  currentTrackId,
-  isSyncing,
-  isPaused,
   isOnline,
   onTogglePause,
   onRetryMissing,
 }) => {
+  const { statusMap, activeTrackId: currentTrackId, isSyncing, isPaused } = useLyricsQueueStore();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({
@@ -381,4 +375,4 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = ({
         )}
     </div>
   );
-};
+});

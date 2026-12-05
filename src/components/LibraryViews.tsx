@@ -56,6 +56,7 @@ interface LibraryViewsProps {
   searchQuery: string;
   sortKey: SortKey;
   sortDir: SortDirection;
+  shuffleSeed?: number;
   currentTrackId: string | null;
   isPlaying: boolean;
   onChangeSort: (key: SortKey) => void;
@@ -78,7 +79,7 @@ interface LibraryViewsProps {
   onTriggerImportAudio: () => void;
 }
 
-export const LibraryViews: React.FC<LibraryViewsProps> = ({
+export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   section,
   tracks,
   lyricsMap,
@@ -95,6 +96,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
   searchQuery,
   sortKey,
   sortDir,
+  shuffleSeed = 0,
   currentTrackId,
   isPlaying,
   onChangeSort,
@@ -174,6 +176,21 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
     const activeSortKey: SortKey = section === 'recent' ? 'addedAt' : sortKey;
     const activeDir: SortDirection = section === 'recent' ? 'desc' : sortDir;
 
+    if (activeSortKey === 'shuffle') {
+      let state = (shuffleSeed || 1) >>> 0;
+      const nextRand = () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(nextRand() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    }
+
     list.sort((a, b) => {
       let cmp = 0;
       if (activeSortKey === 'addedAt') cmp = a.addedAt - b.addedAt;
@@ -185,7 +202,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
     });
 
     return list;
-  }, [tracks, section, searchQuery, sortKey, sortDir]);
+  }, [tracks, section, searchQuery, sortKey, sortDir, shuffleSeed]);
 
   const albums = useMemo(() => {
     const map = new Map<
@@ -1086,6 +1103,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
     { key: 'artist', label: 'Artist' },
     { key: 'album', label: 'Album' },
     { key: 'duration', label: 'Length' },
+    { key: 'shuffle', label: 'Shuffle' },
   ];
 
   return (
@@ -1165,6 +1183,11 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
                     if (showNotAvailableOnly) onToggleNotAvailable();
                     onChangeSort(opt.key);
                   }}
+                  title={
+                    opt.key === 'shuffle'
+                      ? 'Shuffle song list (click again to reshuffle)'
+                      : `Sort by ${opt.label}`
+                  }
                   className={`relative flex min-h-[36px] items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     active
                       ? 'text-ev-text'
@@ -1180,7 +1203,15 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
                     />
                   )}
                   <span className="relative z-10">{opt.label}</span>
-                  {active && <ArrowUpDown className="relative z-10 h-3 w-3 text-ev-accent" />}
+                  {opt.key === 'shuffle' ? (
+                    <Shuffle
+                      className={`relative z-10 h-3 w-3 ${
+                        active ? 'text-ev-accent' : 'opacity-70'
+                      }`}
+                    />
+                  ) : (
+                    active && <ArrowUpDown className="relative z-10 h-3 w-3 text-ev-accent" />
+                  )}
                 </button>
               );
             })}
@@ -1411,4 +1442,4 @@ export const LibraryViews: React.FC<LibraryViewsProps> = ({
       )}
     </div>
   );
-};
+});

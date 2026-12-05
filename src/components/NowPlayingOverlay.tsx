@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { LyricRecord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
+import { usePlaybackTime } from '../utils/backgroundStore';
 import { ArtworkTile } from './ArtworkTile';
 import { LyricsView } from './LyricsView';
 
@@ -27,13 +28,14 @@ interface NowPlayingOverlayProps {
   queue: TrackRecord[];
   currentIndex: number;
   isPlaying: boolean;
+  audioRef?: React.RefObject<HTMLAudioElement | null>;
   isFetchingOnlineLyrics?: boolean;
-  currentTime: number;
   duration: number;
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
+  requestedPane?: { pane: 'lyrics' | 'queue'; seq: number } | null;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -52,20 +54,56 @@ interface NowPlayingOverlayProps {
   onOpenSyncEditor: () => void;
 }
 
-export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
+interface NowPlayingScrubberProps {
+  duration: number;
+  onSeek: (time: number) => void;
+}
+
+const NowPlayingScrubber: React.FC<NowPlayingScrubberProps> = React.memo(({ duration, onSeek }) => {
+  const currentTime = usePlaybackTime();
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  return (
+    <div className="mt-5">
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, duration)}
+        step={0.1}
+        value={Math.min(currentTime, duration || 1)}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        aria-label="Seek audio position"
+        className="ev-slider h-5 w-full"
+        style={{
+          backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%, rgba(255,255,255,0.18) 100%)`,
+          backgroundSize: '100% 5px',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }}
+      />
+      <div className="mt-1 flex items-center justify-between text-xs font-mono-tabular text-[#989BA6]">
+        <span>{formatTime(currentTime)}</span>
+        <span>-{formatTime(Math.max(0, duration - currentTime))}</span>
+      </div>
+    </div>
+  );
+});
+
+export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   isOpen,
   track,
   lyric,
   queue,
   currentIndex,
   isPlaying,
+  audioRef,
   isFetchingOnlineLyrics = false,
-  currentTime,
   duration,
   volume,
   isMuted,
   shuffle,
   repeatMode,
+  requestedPane = null,
   onClose,
   onTogglePlay,
   onPrev,
@@ -86,8 +124,13 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [mobilePane, setMobilePane] = useState<'player' | 'lyrics' | 'queue'>('player');
 
+  React.useEffect(() => {
+    if (!requestedPane) return;
+    setRightTab(requestedPane.pane);
+    setMobilePane(requestedPane.pane);
+  }, [requestedPane]);
+
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
     <AnimatePresence>
@@ -102,39 +145,14 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
           aria-modal="true"
           aria-label="Now Playing"
         >
-          {/* Blurred Artwork Ambient Backdrop + Measured Contrast Scrim */}
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            <AnimatePresence mode="wait">
-              {track.artworkUrl ? (
-                <motion.img
-                  key={track.artworkUrl}
-                  src={track.artworkUrl}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.42 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.55 }}
-                  className={`h-full w-full scale-125 object-cover blur-[72px] saturate-150 ${
-                    isPlaying ? 'ev-ambient-playing' : ''
-                  }`}
-                />
-              ) : (
-                <motion.div
-                  key={track.dominantColor}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 0.55 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.55 }}
-                  className={`h-full w-full ${isPlaying ? 'ev-ambient-playing' : ''}`}
-                  style={{
-                    backgroundImage: `radial-gradient(circle at 28% 28%, ${track.dominantColor}88 0%, #090A0D 75%)`,
-                  }}
-                />
-              )}
-            </AnimatePresence>
-            <div className="absolute inset-0 bg-gradient-to-b from-[#090A0D]/72 via-[#090A0D]/68 to-[#090A0D]/94" />
-          </div>
+          {/* Lightweight GPU Radial Ambient Backdrop (zero heavy blur-[72px] + backdrop-blur double-pass lag) */}
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+            aria-hidden="true"
+            style={{
+              backgroundImage: `radial-gradient(circle at 24% 32%, ${track.dominantColor}55 0%, #090A0D 62%), radial-gradient(circle at 78% 72%, ${track.dominantColor}28 0%, #090A0D 66%)`,
+            }}
+          />
 
           {/* Top Bar (Swipe down on header to dismiss) */}
           <header
@@ -338,29 +356,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
                   </motion.button>
                 </div>
 
-                {/* Scrubber */}
-                <div className="mt-5">
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(1, duration)}
-                    step={0.1}
-                    value={Math.min(currentTime, duration || 1)}
-                    onChange={(e) => onSeek(parseFloat(e.target.value))}
-                    aria-label="Seek audio position"
-                    className="ev-slider h-5 w-full"
-                    style={{
-                      backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%, rgba(255,255,255,0.18) 100%)`,
-                      backgroundSize: '100% 5px',
-                      backgroundRepeat: 'no-repeat',
-                      backgroundPosition: 'center',
-                    }}
-                  />
-                  <div className="mt-1 flex items-center justify-between text-xs font-mono-tabular text-[#989BA6]">
-                    <span>{formatTime(currentTime)}</span>
-                    <span>-{formatTime(Math.max(0, duration - currentTime))}</span>
-                  </div>
-                </div>
+                <NowPlayingScrubber duration={duration} onSeek={onSeek} />
 
                 {/* Tactile Transport Row */}
                 <div className="mt-4 flex items-center justify-between gap-2">
@@ -481,17 +477,19 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
               </div>
             </div>
 
-            {/* Right Column: Synchronized Lyrics OR Up Next Queue */}
+            {/* Right Column: Synchronized Lyrics OR Up Next Queue (contained crisp surface, zero double backdrop-blur lag) */}
             <div
+              style={{ contain: 'layout style paint' }}
               className={`${
                 mobilePane !== 'player' ? 'flex' : 'hidden lg:flex'
-              } min-h-0 flex-col rounded-3xl border border-white/[0.08] bg-black/30 p-5 backdrop-blur-xl sm:p-6 lg:col-span-7`}
+              } min-h-0 flex-col rounded-3xl border border-white/[0.08] bg-[#0D0E13]/88 p-5 sm:p-6 lg:col-span-7`}
             >
               {(mobilePane === 'lyrics' || (mobilePane === 'player' && rightTab === 'lyrics')) ? (
                 <LyricsView
                   track={track}
                   lyric={lyric}
-                  currentTime={currentTime}
+                  audioRef={audioRef}
+                  isPlaying={isPlaying}
                   isFetchingOnlineLyrics={isFetchingOnlineLyrics}
                   onSeek={onSeek}
                   onImportLyricFile={onImportLyricFile}
@@ -569,4 +567,4 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
       )}
     </AnimatePresence>
   );
-};
+});

@@ -13,30 +13,23 @@ import {
   X,
 } from 'lucide-react';
 import { TrackRecord } from '../types/music';
+import { useWaveQueueStore } from '../utils/backgroundStore';
 
 export type WavePreloadStatus = 'pending' | 'preloading' | 'ready' | 'failed';
 
 interface WaveQueueBarProps {
   tracks: TrackRecord[];
-  statusMap: Record<string, WavePreloadStatus>;
-  readyTrackIds: Record<string, boolean>;
-  currentTrackId: string | null;
-  isPreloading: boolean;
-  isPaused: boolean;
   onTogglePause: () => void;
   onRetryAll: () => void;
 }
 
-export const WaveQueueBar: React.FC<WaveQueueBarProps> = ({
+export const WaveQueueBar: React.FC<WaveQueueBarProps> = React.memo(({
   tracks,
-  statusMap,
-  readyTrackIds,
-  currentTrackId,
-  isPreloading,
-  isPaused,
   onTogglePause,
   onRetryAll,
 }) => {
+  const { statusMap, readyIds: readyTrackIds, activeTrackId: currentTrackId, isPreloading, isPaused } =
+    useWaveQueueStore();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({
@@ -368,4 +361,4 @@ export const WaveQueueBar: React.FC<WaveQueueBarProps> = ({
         )}
     </div>
   );
-};
+});
