@@ -14,6 +14,7 @@ const VALID_SECTIONS = new Set<NavSection>([
   'playlists',
   'recent',
   'favorites',
+  'trash',
   'storage',
 ]);
 
@@ -105,6 +106,7 @@ export function getDocumentTitleForRoute(
     playlists: 'Playlists',
     recent: 'Recently Added',
     favorites: 'Favorites',
+    trash: 'Recycle Bin',
     storage: 'Offline Storage',
   };
 

@@ -28,6 +28,7 @@ import {
   deleteLyric,
   deletePlaylist,
   deleteTrack,
+  emptyRecycleBin,
   getAllBeatAnimationIds,
   getAllLyrics,
   getAllPlaylists,
@@ -39,11 +40,14 @@ import {
   getStorageBreakdown,
   purgePrebuiltDemoLibrary,
   replaceSpotifyLikedTracks,
+  restoreAllTrashedTracks,
+  restoreTrack,
   saveBeatAnimation,
   saveLyric,
   savePlaylist,
   saveTrackWithBlob,
   setMetaFlag,
+  softDeleteTrack,
   updateTrack,
 } from './db/vaultDb';
 import { createTrackFromFile } from './utils/audioMetadata';
@@ -299,7 +303,11 @@ export default function App() {
   const [repeatMode, setRepeatMode] = useState<RepeatMode>(initialSession?.repeatMode ?? 'all');
 
   // Toast feedback & Drag overlay
-  const [toast, setToast] = useState<{ text: string; tone?: 'info' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    tone?: 'info' | 'error';
+    action?: { label: string; onAction: () => void };
+  } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   // Refs
@@ -349,9 +357,25 @@ export default function App() {
   currentTrackIdRef.current = currentTrack?.id ?? null;
   const currentLyric = currentTrack ? lyricsMap[currentTrack.id] ?? null : null;
 
-  const showToast = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
-    setToast({ text, tone });
-  }, []);
+  const activeTracks = useMemo(() => tracks.filter((t) => !t.deletedAt), [tracks]);
+  const trashedTracks = useMemo(
+    () =>
+      tracks
+        .filter((t) => Boolean(t.deletedAt))
+        .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
+    [tracks]
+  );
+
+  const showToast = useCallback(
+    (
+      text: string,
+      tone: 'info' | 'error' = 'info',
+      action?: { label: string; onAction: () => void }
+    ) => {
+      setToast({ text, tone, action });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -409,8 +433,8 @@ export default function App() {
   }, []);
 
   const spotifyDiff = useMemo(
-    () => computeSpotifyVaultDiff(spotifyTracks, tracks),
-    [spotifyTracks, tracks]
+    () => computeSpotifyVaultDiff(spotifyTracks, activeTracks),
+    [spotifyTracks, activeTracks]
   );
 
   const handleImportSpotifyFile = useCallback(
@@ -500,15 +524,16 @@ export default function App() {
       try {
         await purgePrebuiltDemoLibrary();
         const loaded = await refreshLibraryFromDb();
-        if (mounted && loaded.length > 0) {
+        const activeLoaded = loaded.filter((t) => !t.deletedAt);
+        if (mounted && activeLoaded.length > 0) {
           const saved = initialSession;
-          const byId = new Map(loaded.map((t) => [t.id, t]));
+          const byId = new Map(activeLoaded.map((t) => [t.id, t]));
           const restoredQueue =
             saved?.queueIds
               ?.map((id) => byId.get(id))
               .filter((t): t is TrackRecord => Boolean(t)) ?? [];
 
-          const finalQueue = restoredQueue.length > 0 ? restoredQueue : loaded;
+          const finalQueue = restoredQueue.length > 0 ? restoredQueue : activeLoaded;
           const restoredIdx = saved?.currentTrackId
             ? finalQueue.findIndex((t) => t.id === saved.currentTrackId)
             : 0;
@@ -1227,6 +1252,7 @@ export default function App() {
               tracksRef.current.find(
                 (t) =>
                   !t.isSample &&
+                  !t.deletedAt &&
                   !waveReadyIdsRef.current[t.id] &&
                   !waveAttemptedRef.current.has(t.id)
               );
@@ -1328,6 +1354,7 @@ export default function App() {
           const nextTrack = tracksRef.current.find(
             (t) =>
               !t.isSample &&
+              !t.deletedAt &&
               !lyricsMapRef.current[t.id] &&
               !autoLyricAttemptedRef.current.has(t.id)
           );
@@ -1587,9 +1614,20 @@ export default function App() {
     [currentIndex, showToast]
   );
 
+  const handleRestoreTrack = useCallback(
+    async (trackId: string) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      await restoreTrack(trackId);
+      await refreshLibraryFromDb();
+      showToast(target ? `Restored "${target.title}" to your library.` : 'Song restored from Recycle Bin.');
+    },
+    [refreshLibraryFromDb, showToast]
+  );
+
   const handleDeleteTrack = useCallback(
     async (trackId: string) => {
-      await deleteTrack(trackId);
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      await softDeleteTrack(trackId);
       setQueue((prev) => {
         const filtered = prev.filter((t) => t.id !== trackId);
         if (currentTrack?.id === trackId) {
@@ -1610,10 +1648,49 @@ export default function App() {
         return filtered;
       });
       await refreshLibraryFromDb();
-      showToast('Track removed from offline storage.');
+      showToast(
+        target ? `Moved "${target.title}" to Recycle Bin.` : 'Moved song to Recycle Bin.',
+        'info',
+        {
+          label: 'Undo',
+          onAction: () => {
+            void handleRestoreTrack(trackId);
+          },
+        }
+      );
     },
-    [currentTrack, refreshLibraryFromDb, showToast]
+    [currentTrack, handleRestoreTrack, refreshLibraryFromDb, showToast]
   );
+
+  const handlePermanentDeleteTrack = useCallback(
+    async (trackId: string) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      await deleteTrack(trackId);
+      await refreshLibraryFromDb();
+      showToast(
+        target
+          ? `Permanently deleted "${target.title}".`
+          : 'Track permanently deleted from offline storage.'
+      );
+    },
+    [refreshLibraryFromDb, showToast]
+  );
+
+  const handleRestoreAllTrashed = useCallback(async () => {
+    const count = await restoreAllTrashedTracks();
+    await refreshLibraryFromDb();
+    if (count > 0) {
+      showToast(`Restored ${count} ${count === 1 ? 'song' : 'songs'} from Recycle Bin.`);
+    }
+  }, [refreshLibraryFromDb, showToast]);
+
+  const handleEmptyRecycleBin = useCallback(async () => {
+    const count = await emptyRecycleBin();
+    await refreshLibraryFromDb();
+    if (count > 0) {
+      showToast(`Permanently deleted ${count} ${count === 1 ? 'song' : 'songs'} from Recycle Bin.`);
+    }
+  }, [refreshLibraryFromDb, showToast]);
 
   const handleDownloadTrack = useCallback(
     async (track: TrackRecord) => {
@@ -1754,7 +1831,10 @@ export default function App() {
     if (lyricFiles.length > 0) await handleBatchImportLyricFiles(lyricFiles);
   };
 
-  const favoriteCount = useMemo(() => tracks.filter((t) => t.isFavorite).length, [tracks]);
+  const favoriteCount = useMemo(
+    () => activeTracks.filter((t) => t.isFavorite).length,
+    [activeTracks]
+  );
 
   return (
     <div
@@ -1866,8 +1946,9 @@ export default function App() {
           activeSection={activeSection}
           selectedPlaylistId={selectedPlaylistId}
           playlists={playlists}
-          trackCount={tracks.length}
+          trackCount={activeTracks.length}
           favoriteCount={favoriteCount}
+          trashCount={trashedTracks.length}
           totalVaultBytes={storageBreakdown.totalVaultBytes}
           activeTheme={activeTheme}
           onSelectTheme={setActiveTheme}
@@ -1979,7 +2060,7 @@ export default function App() {
               )}
 
               <LyricsQueueBar
-                tracks={tracks}
+                tracks={activeTracks}
                 hasLyricsMap={hasLyricsMap}
                 isOnline={isOnline}
                 onTogglePause={handleToggleLyricsQueuePause}
@@ -1987,7 +2068,7 @@ export default function App() {
               />
 
               <WaveQueueBar
-                tracks={tracks}
+                tracks={activeTracks}
                 onTogglePause={handleToggleWaveQueuePause}
                 onRetryAll={handleRetryMissingWaves}
               />
@@ -2041,7 +2122,7 @@ export default function App() {
                     {activeSection === 'storage' ? (
                       <StorageView
                         breakdown={storageBreakdown}
-                        tracks={tracks}
+                        tracks={activeTracks}
                         lyricsMap={lyricsMap}
                         isOnline={isOnline}
                         offlineStatus={offlineStatus}
@@ -2058,7 +2139,8 @@ export default function App() {
                     ) : (
                       <LibraryViews
                         section={activeSection}
-                        tracks={tracks}
+                        tracks={activeTracks}
+                        trashedTracks={trashedTracks}
                         lyricsMap={lyricsMap}
                         playlists={playlists}
                         missingSpotifyTracks={spotifyDiff.missingTracks}
@@ -2138,6 +2220,10 @@ export default function App() {
                         onDeletePlaylist={handleDeletePlaylist}
                         onAddTrackToPlaylist={handleAddTrackToPlaylist}
                         onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
+                        onRestoreTrack={handleRestoreTrack}
+                        onPermanentDeleteTrack={handlePermanentDeleteTrack}
+                        onRestoreAllTrashed={handleRestoreAllTrashed}
+                        onEmptyRecycleBin={handleEmptyRecycleBin}
                         onTriggerImportAudio={() => audioInputRef.current?.click()}
                       />
                     )}
@@ -2405,13 +2491,26 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ type: 'spring', stiffness: 440, damping: 32 }}
-            className={`fixed bottom-24 right-5 z-50 max-w-sm rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-xl ${
+            className={`fixed bottom-24 right-5 z-50 flex max-w-sm items-center gap-3 rounded-xl border px-4 py-3 text-xs font-medium shadow-2xl backdrop-blur-xl ${
               toast.tone === 'error'
                 ? 'border-red-400/35 bg-red-950/95 text-red-100'
                 : 'border-ev-border bg-ev-elevated/95 text-ev-text'
             }`}
           >
-            {toast.text}
+            <span className="min-w-0 flex-1">{toast.text}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.action?.onAction;
+                  setToast(null);
+                  fn?.();
+                }}
+                className="shrink-0 rounded-lg bg-ev-accent px-2.5 py-1.5 text-[11px] font-semibold text-ev-on-accent hover:opacity-90"
+              >
+                {toast.action.label}
+              </button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

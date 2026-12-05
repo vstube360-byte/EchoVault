@@ -5,6 +5,7 @@ export type NavSection =
   | 'playlists'
   | 'recent'
   | 'favorites'
+  | 'trash'
   | 'storage';
 
 export type SortKey = 'addedAt' | 'title' | 'artist' | 'album' | 'duration' | 'shuffle';
@@ -66,6 +67,7 @@ export interface TrackRecord {
   playCount: number;
   isFavorite: boolean;
   isSample?: boolean;
+  deletedAt?: number;
 }
 
 export interface AudioBlobRecord {

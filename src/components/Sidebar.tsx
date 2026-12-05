@@ -12,6 +12,7 @@ import {
   Music2,
   Palette,
   Plus,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface SidebarProps {
   playlists: PlaylistRecord[];
   trackCount: number;
   favoriteCount: number;
+  trashCount: number;
   totalVaultBytes: number;
   activeTheme: ThemeId;
   onSelectTheme: (theme: ThemeId) => void;
@@ -87,6 +89,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   playlists,
   trackCount,
   favoriteCount,
+  trashCount,
   totalVaultBytes,
   activeTheme,
   onSelectTheme,
@@ -125,6 +128,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'artists', label: 'Artists', icon: Mic2 },
     { id: 'recent', label: 'Recently Added', icon: Clock },
     { id: 'favorites', label: 'Favorites', icon: Heart, count: favoriteCount },
+    {
+      id: 'trash',
+      label: 'Recycle Bin',
+      icon: Trash2,
+      count: trashCount > 0 ? trashCount : undefined,
+    },
   ];
 
   const activeThemeObj = ECHOVAULT_THEMES.find((t) => t.id === activeTheme) ?? ECHOVAULT_THEMES[0];

@@ -169,6 +169,64 @@ export async function deleteTrack(trackId: string): Promise<void> {
   });
 }
 
+export async function softDeleteTrack(trackId: string): Promise<void> {
+  await runTx([STORE_TRACKS], 'readwrite', (tx) => {
+    const store = tx.objectStore(STORE_TRACKS);
+    const req = store.get(trackId);
+    req.onsuccess = () => {
+      const existing = req.result as TrackRecord | undefined;
+      if (existing) {
+        store.put({ ...existing, deletedAt: Date.now() });
+      }
+    };
+    return req;
+  });
+}
+
+export async function restoreTrack(trackId: string): Promise<void> {
+  await runTx([STORE_TRACKS], 'readwrite', (tx) => {
+    const store = tx.objectStore(STORE_TRACKS);
+    const req = store.get(trackId);
+    req.onsuccess = () => {
+      const existing = req.result as TrackRecord | undefined;
+      if (existing) {
+        const { deletedAt: _removed, ...restored } = existing;
+        store.put(restored);
+      }
+    };
+    return req;
+  });
+}
+
+export async function restoreAllTrashedTracks(): Promise<number> {
+  let restoredCount = 0;
+  await runTx([STORE_TRACKS], 'readwrite', (tx) => {
+    const store = tx.objectStore(STORE_TRACKS);
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const all = (req.result as TrackRecord[]) || [];
+      for (const item of all) {
+        if (item.deletedAt) {
+          const { deletedAt: _removed, ...restored } = item;
+          store.put(restored);
+          restoredCount++;
+        }
+      }
+    };
+    return req;
+  });
+  return restoredCount;
+}
+
+export async function emptyRecycleBin(): Promise<number> {
+  const allTracks = await getAllTracks();
+  const trashed = allTracks.filter((t) => Boolean(t.deletedAt));
+  for (const t of trashed) {
+    await deleteTrack(t.id);
+  }
+  return trashed.length;
+}
+
 export async function getAllLyrics(): Promise<LyricRecord[]> {
   return runTx<LyricRecord[]>([STORE_LYRICS], 'readonly', (tx) =>
     tx.objectStore(STORE_LYRICS).getAll()
@@ -345,7 +403,7 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
     lyricsBytes,
     metadataBytes,
     totalVaultBytes: audioBytes + artworkBytes + lyricsBytes + metadataBytes,
-    trackCount: tracks.length,
+    trackCount: tracks.filter((t) => !t.deletedAt).length,
     lyricCount: lyrics.length,
     playlistCount: playlists.length,
     browserUsage,
