@@ -2,7 +2,6 @@ import {
   AudioBlobRecord,
   BeatAnimationTrack,
   LyricRecord,
-  PlaylistRecord,
   SpotifyLikedTrack,
   StorageBreakdown,
   TrackRecord,
@@ -143,30 +142,15 @@ export async function getAudioBlob(trackId: string): Promise<Blob | null> {
 
 export async function deleteTrack(trackId: string): Promise<void> {
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_PLAYLISTS, STORE_BEAT_ANIMATIONS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS],
     'readwrite',
     (tx) => {
       tx.objectStore(STORE_TRACKS).delete(trackId);
       tx.objectStore(STORE_AUDIO).delete(trackId);
       tx.objectStore(STORE_LYRICS).delete(trackId);
-      tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
-
-      const playlistStore = tx.objectStore(STORE_PLAYLISTS);
-    const req = playlistStore.getAll();
-    req.onsuccess = () => {
-      const playlists = (req.result as PlaylistRecord[]) || [];
-      for (const pl of playlists) {
-        if (pl.trackIds.includes(trackId)) {
-          playlistStore.put({
-            ...pl,
-            trackIds: pl.trackIds.filter((id) => id !== trackId),
-            updatedAt: Date.now(),
-          });
-        }
-      }
-    };
-    return req;
-  });
+      return tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
+    }
+  );
 }
 
 export async function softDeleteTrack(trackId: string): Promise<void> {
@@ -265,22 +249,6 @@ export async function deleteBeatAnimation(trackId: string): Promise<void> {
   );
 }
 
-export async function getAllPlaylists(): Promise<PlaylistRecord[]> {
-  return runTx<PlaylistRecord[]>([STORE_PLAYLISTS], 'readonly', (tx) =>
-    tx.objectStore(STORE_PLAYLISTS).getAll()
-  );
-}
-
-export async function savePlaylist(playlist: PlaylistRecord): Promise<void> {
-  await runTx([STORE_PLAYLISTS], 'readwrite', (tx) => tx.objectStore(STORE_PLAYLISTS).put(playlist));
-}
-
-export async function deletePlaylist(playlistId: string): Promise<void> {
-  await runTx([STORE_PLAYLISTS], 'readwrite', (tx) =>
-    tx.objectStore(STORE_PLAYLISTS).delete(playlistId)
-  );
-}
-
 export async function getAllSpotifyLikedTracks(): Promise<SpotifyLikedTrack[]> {
   return runTx<SpotifyLikedTrack[]>([STORE_SPOTIFY], 'readonly', (tx) =>
     tx.objectStore(STORE_SPOTIFY).getAll()
@@ -311,30 +279,19 @@ const PREBUILT_DEMO_TRACK_IDS = new Set([
   'demo_velvet_oscillator',
 ]);
 
-const PREBUILT_DEMO_PLAYLIST_IDS = new Set([
-  'pl_late_night_acoustics',
-  'pl_studio_mastering',
-]);
-
 /**
- * Removes any pre-built demo songs and starter playlists from IndexedDB
- * without affecting user-imported tracks, playlists, or Spotify lists.
+ * Removes any pre-built demo songs from IndexedDB
+ * without affecting user-imported tracks or Spotify lists.
  */
 export async function purgePrebuiltDemoLibrary(): Promise<void> {
   const alreadyPurged = await getMetaFlag('prebuilt_purged_v1');
   if (alreadyPurged) return;
 
-  const [tracks, playlists] = await Promise.all([getAllTracks(), getAllPlaylists()]);
+  const tracks = await getAllTracks();
 
   for (const t of tracks) {
     if (t.isSample || PREBUILT_DEMO_TRACK_IDS.has(t.id)) {
       await deleteTrack(t.id);
-    }
-  }
-
-  for (const pl of playlists) {
-    if (PREBUILT_DEMO_PLAYLIST_IDS.has(pl.id)) {
-      await deletePlaylist(pl.id);
     }
   }
 
@@ -356,10 +313,9 @@ export async function clearAllVaultData(): Promise<void> {
 }
 
 export async function getStorageBreakdown(): Promise<StorageBreakdown> {
-  const [tracks, lyrics, playlists] = await Promise.all([
+  const [tracks, lyrics] = await Promise.all([
     getAllTracks(),
     getAllLyrics(),
-    getAllPlaylists(),
   ]);
 
   let audioBytes = 0;
@@ -375,8 +331,7 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
   }
 
   const metadataBytes =
-    new Blob([JSON.stringify(tracks.map((t) => ({ ...t, artworkUrl: undefined })))]).size +
-    new Blob([JSON.stringify(playlists)]).size;
+    new Blob([JSON.stringify(tracks.map((t) => ({ ...t, artworkUrl: undefined })))]).size;
 
   let browserUsage: number | undefined;
   let browserQuota: number | undefined;
@@ -405,7 +360,6 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
     totalVaultBytes: audioBytes + artworkBytes + lyricsBytes + metadataBytes,
     trackCount: tracks.filter((t) => !t.deletedAt).length,
     lyricCount: lyrics.length,
-    playlistCount: playlists.length,
     browserUsage,
     browserQuota,
     persisted,

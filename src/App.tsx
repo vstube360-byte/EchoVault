@@ -14,7 +14,6 @@ import {
   BeatAnimationTrack,
   LyricRecord,
   NavSection,
-  PlaylistRecord,
   RepeatMode,
   SortDirection,
   SortKey,
@@ -26,12 +25,10 @@ import {
 import {
   clearAllVaultData,
   deleteLyric,
-  deletePlaylist,
   deleteTrack,
   emptyRecycleBin,
   getAllBeatAnimationIds,
   getAllLyrics,
-  getAllPlaylists,
   getAllSpotifyLikedTracks,
   getAllTracks,
   getAudioBlob,
@@ -44,7 +41,6 @@ import {
   restoreTrack,
   saveBeatAnimation,
   saveLyric,
-  savePlaylist,
   saveTrackWithBlob,
   setMetaFlag,
   softDeleteTrack,
@@ -142,7 +138,6 @@ export default function App() {
   // Vault state
   const [tracks, setTracks] = useState<TrackRecord[]>([]);
   const [lyricsMap, setLyricsMap] = useState<Record<string, LyricRecord>>({});
-  const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
   const [storageBreakdown, setStorageBreakdown] = useState<StorageBreakdown>({
     audioBytes: 0,
     artworkBytes: 0,
@@ -151,7 +146,6 @@ export default function App() {
     totalVaultBytes: 0,
     trackCount: 0,
     lyricCount: 0,
-    playlistCount: 0,
   });
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
 
@@ -200,9 +194,6 @@ export default function App() {
   const [selectedArtist, setSelectedArtist] = useState<string | null>(
     initialRouteResolution.route.artist
   );
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
-    initialRouteResolution.route.playlistId
-  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('addedAt');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
@@ -216,7 +207,6 @@ export default function App() {
       setActiveSection(next.section);
       setSelectedAlbum(next.album);
       setSelectedArtist(next.artist);
-      setSelectedPlaylistId(next.playlistId);
 
       const nextPath = buildPathFromRoute(next);
       if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
@@ -250,7 +240,6 @@ export default function App() {
       setActiveSection(route.section);
       setSelectedAlbum(route.album);
       setSelectedArtist(route.artist);
-      setSelectedPlaylistId(route.playlistId);
       if (mainScrollRef.current) {
         mainScrollRef.current.scrollTop = 0;
       }
@@ -261,19 +250,12 @@ export default function App() {
 
   // Keep document title in sync with current route
   useEffect(() => {
-    const activePlaylist = selectedPlaylistId
-      ? playlists.find((p) => p.id === selectedPlaylistId)
-      : null;
-    document.title = getDocumentTitleForRoute(
-      {
-        section: activeSection,
-        album: selectedAlbum,
-        artist: selectedArtist,
-        playlistId: selectedPlaylistId,
-      },
-      activePlaylist?.name
-    );
-  }, [activeSection, selectedAlbum, selectedArtist, selectedPlaylistId, playlists]);
+    document.title = getDocumentTitleForRoute({
+      section: activeSection,
+      album: selectedAlbum,
+      artist: selectedArtist,
+    });
+  }, [activeSection, selectedAlbum, selectedArtist]);
 
   // Right inspector (Lyrics / Queue split pane on landscape iPad)
   const [inspectorOpen, setInspectorOpen] = useState(initialSession?.inspectorOpen ?? true);
@@ -387,7 +369,6 @@ export default function App() {
     const [
       loadedTracks,
       loadedLyrics,
-      loadedPlaylists,
       loadedSpotify,
       rawSpotifyMeta,
       breakdown,
@@ -395,7 +376,6 @@ export default function App() {
     ] = await Promise.all([
       getAllTracks(),
       getAllLyrics(),
-      getAllPlaylists(),
       getAllSpotifyLikedTracks(),
       getMetaFlag('spotify_sync_meta'),
       getStorageBreakdown(),
@@ -425,7 +405,6 @@ export default function App() {
     setLyricsMap(lMap);
     setWaveReadyIds(wReadyMap);
     updateWaveQueueState({ readyIds: wReadyMap });
-    setPlaylists(loadedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt));
     setSpotifyTracks(loadedSpotify);
     setSpotifyMeta(parsedMeta);
     setStorageBreakdown(breakdown);
@@ -1728,68 +1707,6 @@ export default function App() {
     [showToast]
   );
 
-  const handleCreatePlaylist = useCallback(
-    async (name: string) => {
-      const pl: PlaylistRecord = {
-        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name,
-        trackIds: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      await savePlaylist(pl);
-      await refreshLibraryFromDb();
-      navigateTo({ section: 'playlists', album: null, artist: null, playlistId: pl.id });
-      showToast(`Created playlist "${name}".`);
-    },
-    [navigateTo, refreshLibraryFromDb, showToast]
-  );
-
-  const handleDeletePlaylist = useCallback(
-    async (playlistId: string) => {
-      await deletePlaylist(playlistId);
-      await refreshLibraryFromDb();
-      if (selectedPlaylistId === playlistId) {
-        navigateTo({ section: 'playlists', album: null, artist: null, playlistId: null }, { replace: true });
-      }
-      showToast('Playlist deleted.');
-    },
-    [navigateTo, refreshLibraryFromDb, selectedPlaylistId, showToast]
-  );
-
-  const handleAddTrackToPlaylist = useCallback(
-    async (playlistId: string, trackId: string) => {
-      const pl = playlists.find((p) => p.id === playlistId);
-      if (!pl) return;
-      if (pl.trackIds.includes(trackId)) {
-        showToast(`Already in "${pl.name}".`);
-        return;
-      }
-      await savePlaylist({
-        ...pl,
-        trackIds: [...pl.trackIds, trackId],
-        updatedAt: Date.now(),
-      });
-      await refreshLibraryFromDb();
-      showToast(`Added to "${pl.name}".`);
-    },
-    [playlists, refreshLibraryFromDb, showToast]
-  );
-
-  const handleRemoveTrackFromPlaylist = useCallback(
-    async (playlistId: string, trackId: string) => {
-      const pl = playlists.find((p) => p.id === playlistId);
-      if (!pl) return;
-      await savePlaylist({
-        ...pl,
-        trackIds: pl.trackIds.filter((id) => id !== trackId),
-        updatedAt: Date.now(),
-      });
-      await refreshLibraryFromDb();
-    },
-    [playlists, refreshLibraryFromDb]
-  );
-
   const handleClearAllVault = useCallback(async () => {
     userPausedRef.current = true;
     shouldAutoPlayRef.current = false;
@@ -1944,8 +1861,6 @@ export default function App() {
       >
         <Sidebar
           activeSection={activeSection}
-          selectedPlaylistId={selectedPlaylistId}
-          playlists={playlists}
           trackCount={activeTracks.length}
           favoriteCount={favoriteCount}
           trashCount={trashedTracks.length}
@@ -1961,13 +1876,8 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
           onSelectSection={(sec) => {
             setShowNotAvailableOnly(false);
-            navigateTo({ section: sec, album: null, artist: null, playlistId: null });
+            navigateTo({ section: sec, album: null, artist: null });
           }}
-          onSelectPlaylist={(plId) => {
-            setShowNotAvailableOnly(false);
-            navigateTo({ section: 'playlists', album: null, artist: null, playlistId: plId });
-          }}
-          onCreatePlaylist={handleCreatePlaylist}
           onTriggerImportAudio={() => audioInputRef.current?.click()}
         />
 
@@ -2031,7 +1941,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (activeSection !== 'songs') {
-                    navigateTo({ section: 'songs', album: null, artist: null, playlistId: null });
+                    navigateTo({ section: 'songs', album: null, artist: null });
                     setShowNotAvailableOnly(true);
                   } else {
                     setShowNotAvailableOnly((v) => !v);
@@ -2113,7 +2023,7 @@ export default function App() {
               ) : (
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
-                    key={`${activeSection}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}:${selectedPlaylistId ?? ''}`}
+                    key={`${activeSection}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}`}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
@@ -2142,7 +2052,6 @@ export default function App() {
                         tracks={activeTracks}
                         trashedTracks={trashedTracks}
                         lyricsMap={lyricsMap}
-                        playlists={playlists}
                         missingSpotifyTracks={spotifyDiff.missingTracks}
                         spotifyTotalCount={spotifyTracks.length}
                         showNotAvailableOnly={showNotAvailableOnly}
@@ -2151,7 +2060,6 @@ export default function App() {
                         onNotify={(msg) => showToast(msg)}
                         selectedAlbum={selectedAlbum}
                         selectedArtist={selectedArtist}
-                        selectedPlaylistId={selectedPlaylistId}
                         searchQuery={searchQuery}
                         sortKey={sortKey}
                         sortDir={sortDir}
@@ -2197,7 +2105,6 @@ export default function App() {
                             section: 'albums',
                             album: albumName,
                             artist: null,
-                            playlistId: null,
                           })
                         }
                         onSelectArtist={(artistName) =>
@@ -2205,21 +2112,8 @@ export default function App() {
                             section: 'artists',
                             album: null,
                             artist: artistName,
-                            playlistId: null,
                           })
                         }
-                        onSelectPlaylist={(id) =>
-                          navigateTo({
-                            section: 'playlists',
-                            album: null,
-                            artist: null,
-                            playlistId: id,
-                          })
-                        }
-                        onCreatePlaylist={handleCreatePlaylist}
-                        onDeletePlaylist={handleDeletePlaylist}
-                        onAddTrackToPlaylist={handleAddTrackToPlaylist}
-                        onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
                         onRestoreTrack={handleRestoreTrack}
                         onPermanentDeleteTrack={handlePermanentDeleteTrack}
                         onRestoreAllTrashed={handleRestoreAllTrashed}

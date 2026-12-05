@@ -11,7 +11,6 @@ import {
   ExternalLink,
   FileText,
   FileUp,
-  FolderPlus,
   Globe,
   Heart,
   ListPlus,
@@ -29,7 +28,6 @@ import {
 import {
   LyricRecord,
   NavSection,
-  PlaylistRecord,
   SortDirection,
   SortKey,
   SpotifyLikedTrack,
@@ -45,7 +43,6 @@ interface LibraryViewsProps {
   tracks: TrackRecord[];
   trashedTracks: TrackRecord[];
   lyricsMap: Record<string, LyricRecord>;
-  playlists: PlaylistRecord[];
   missingSpotifyTracks: SpotifyLikedTrack[];
   spotifyTotalCount: number;
   showNotAvailableOnly: boolean;
@@ -54,7 +51,6 @@ interface LibraryViewsProps {
   onNotify: (message: string) => void;
   selectedAlbum: string | null;
   selectedArtist: string | null;
-  selectedPlaylistId: string | null;
   searchQuery: string;
   sortKey: SortKey;
   sortDir: SortDirection;
@@ -73,11 +69,6 @@ interface LibraryViewsProps {
   onOpenSyncEditorForTrack: (track: TrackRecord) => void;
   onSelectAlbum: (albumName: string | null) => void;
   onSelectArtist: (artistName: string | null) => void;
-  onSelectPlaylist: (playlistId: string | null) => void;
-  onCreatePlaylist: (name: string) => void;
-  onDeletePlaylist: (playlistId: string) => void;
-  onAddTrackToPlaylist: (playlistId: string, trackId: string) => void;
-  onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   onRestoreTrack: (trackId: string) => void;
   onPermanentDeleteTrack: (trackId: string) => void;
   onRestoreAllTrashed: () => void;
@@ -90,7 +81,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   tracks,
   trashedTracks,
   lyricsMap,
-  playlists,
   missingSpotifyTracks,
   spotifyTotalCount,
   showNotAvailableOnly,
@@ -99,7 +89,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onNotify,
   selectedAlbum,
   selectedArtist,
-  selectedPlaylistId,
   searchQuery,
   sortKey,
   sortDir,
@@ -118,11 +107,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onOpenSyncEditorForTrack,
   onSelectAlbum,
   onSelectArtist,
-  onSelectPlaylist,
-  onCreatePlaylist,
-  onDeletePlaylist,
-  onAddTrackToPlaylist,
-  onRemoveTrackFromPlaylist,
   onRestoreTrack,
   onPermanentDeleteTrack,
   onRestoreAllTrashed,
@@ -134,9 +118,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
     top: number;
     left: number;
     openUp: boolean;
-    playlistId?: string;
   } | null>(null);
-  const [newPlaylistTitle, setNewPlaylistTitle] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmEmptyBin, setConfirmEmptyBin] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -144,7 +126,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   React.useEffect(() => {
     setOpenMenu(null);
     setConfirmEmptyBin(false);
-  }, [section, selectedAlbum, selectedArtist, selectedPlaylistId]);
+  }, [section, selectedAlbum, selectedArtist]);
 
   React.useEffect(() => {
     if (!openMenu) return;
@@ -275,7 +257,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
 
   const renderTrackList = (
     list: TrackRecord[],
-    options?: { playlistId?: string; emptyHeading?: string; emptySub?: string }
+    options?: { emptyHeading?: string; emptySub?: string }
   ) => {
     if (list.length === 0) {
       return (
@@ -457,7 +439,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
                     }
                     const rect = e.currentTarget.getBoundingClientRect();
                     const menuWidth = 246;
-                    const estimatedHeight = 380 + Math.min(playlists.length, 4) * 38;
+                    const estimatedHeight = 380;
                     const spaceBelow = window.innerHeight - rect.bottom - 90;
                     const openUp = spaceBelow < estimatedHeight && rect.top > estimatedHeight;
                     const left = Math.max(12, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12));
@@ -469,7 +451,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
                       top,
                       left,
                       openUp,
-                      playlistId: options?.playlistId,
                     });
                   }}
                   className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
@@ -613,57 +594,19 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
                       </button>
                     )}
 
-                    {playlists.length > 0 && (
-                      <div className="my-1 border-t border-ev-border pt-1">
-                        <div className="px-3 py-1 text-[11px] text-ev-muted">Add to Playlist</div>
-                        {playlists.map((pl) => (
-                          <button
-                            key={pl.id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              onAddTrackToPlaylist(pl.id, openMenu.track.id);
-                              setOpenMenu(null);
-                            }}
-                            className="flex min-h-[36px] w-full items-center justify-between rounded-lg px-3 py-1.5 text-left text-xs text-ev-text hover:bg-ev-hover"
-                          >
-                            <span className="truncate">{pl.name}</span>
-                            {pl.trackIds.includes(openMenu.track.id) && (
-                              <span className="text-[11px] text-ev-accent">Added</span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
                     <div className="my-1 border-t border-ev-border pt-1">
-                      {openMenu.playlistId ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            onRemoveTrackFromPlaylist(openMenu.playlistId!, openMenu.track.id);
-                            setOpenMenu(null);
-                          }}
-                          className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                          Remove from Playlist
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            onDeleteTrack(openMenu.track.id);
-                            setOpenMenu(null);
-                          }}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onDeleteTrack(openMenu.track.id);
+                          setOpenMenu(null);
+                        }}
                           className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-red-400 hover:bg-red-500/15"
                         >
                           <Trash2 className="h-4 w-4" />
                           Move to Recycle Bin
                         </button>
-                      )}
                     </div>
                   </motion.div>
                 </React.Fragment>
@@ -920,181 +863,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
             ))}
           </div>
         )}
-      </div>
-    );
-  }
-
-  // --- PLAYLISTS VIEW ---
-  if (section === 'playlists') {
-    const activePlaylist = selectedPlaylistId
-      ? playlists.find((p) => p.id === selectedPlaylistId) || null
-      : null;
-
-    if (activePlaylist) {
-      const playlistTracks = activePlaylist.trackIds
-        .map((id) => tracks.find((t) => t.id === id))
-        .filter((t): t is TrackRecord => Boolean(t));
-
-      return (
-        <div className="space-y-6">
-          <button
-            type="button"
-            onClick={() => onSelectPlaylist(null)}
-            className="inline-flex min-h-[40px] items-center gap-2 text-sm font-medium text-ev-muted hover:text-ev-text"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            All Playlists
-          </button>
-
-          <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-ev-border bg-ev-surface p-6">
-            <div className="flex items-center gap-5">
-              <ArtworkTile
-                src={playlistTracks[0]?.artworkUrl}
-                alt={activePlaylist.name}
-                dominantColor={playlistTracks[0]?.dominantColor || '#E8A44C'}
-                iconSize="md"
-                className="h-24 w-24 shrink-0 rounded-2xl"
-              />
-              <div>
-                <p className="text-xs font-medium text-ev-accent">Offline Playlist</p>
-                <h2 className="font-display mt-1 text-2xl font-bold text-ev-text sm:text-3xl">
-                  {activePlaylist.name}
-                </h2>
-                {activePlaylist.description && (
-                  <p className="mt-1 text-sm text-ev-muted">{activePlaylist.description}</p>
-                )}
-                <p className="mt-1.5 text-xs text-ev-muted tabular-nums">
-                  {playlistTracks.length} {playlistTracks.length === 1 ? 'track' : 'tracks'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              {playlistTracks.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onPlayCollection(playlistTracks, false)}
-                    className="flex min-h-[44px] items-center gap-2 rounded-xl bg-ev-accent px-5 py-2.5 text-sm font-semibold text-ev-on-accent hover:opacity-90"
-                  >
-                    <Play className="h-4 w-4 fill-current" />
-                    Play
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onPlayCollection(playlistTracks, true)}
-                    className="flex min-h-[44px] items-center gap-2 rounded-xl border border-ev-border bg-ev-elevated px-4 py-2.5 text-sm font-medium text-ev-text hover:bg-ev-hover"
-                  >
-                    <Shuffle className="h-4 w-4 text-ev-accent" />
-                    Shuffle
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  onDeletePlaylist(activePlaylist.id);
-                  onSelectPlaylist(null);
-                }}
-                className="flex h-11 w-11 items-center justify-center rounded-xl border border-ev-border text-ev-muted hover:border-red-400/30 hover:bg-red-500/10 hover:text-red-400"
-                aria-label="Delete playlist"
-                title="Delete playlist"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {renderTrackList(playlistTracks, {
-            playlistId: activePlaylist.id,
-            emptyHeading: 'This playlist is empty',
-            emptySub: 'Open the options menu on any song in your library to add tracks to this playlist.',
-          })}
-        </div>
-      );
-    }
-
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-ev-text sm:text-3xl">
-              Playlists
-            </h1>
-            <p className="mt-1 text-sm text-ev-muted tabular-nums">
-              {playlists.length} offline {playlists.length === 1 ? 'playlist' : 'playlists'}
-            </p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!newPlaylistTitle.trim()) return;
-              onCreatePlaylist(newPlaylistTitle.trim());
-              setNewPlaylistTitle('');
-            }}
-            className="flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={newPlaylistTitle}
-              onChange={(e) => setNewPlaylistTitle(e.target.value)}
-              placeholder="New playlist title..."
-              className="min-h-[44px] w-48 rounded-xl border border-ev-border bg-ev-surface px-3.5 text-sm text-ev-text placeholder:text-ev-muted/65 focus:border-ev-accent focus:outline-none sm:w-56"
-            />
-            <button
-              type="submit"
-              className="flex min-h-[44px] items-center gap-2 rounded-xl bg-ev-accent px-4 py-2 text-sm font-semibold text-ev-on-accent hover:opacity-90 whitespace-nowrap"
-            >
-              <FolderPlus className="h-4 w-4" />
-              Create
-            </button>
-          </form>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {playlists.map((pl, idx) => {
-            const firstTrack = tracks.find((t) => t.id === pl.trackIds[0]);
-            return (
-              <motion.button
-                key={pl.id}
-                type="button"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{
-                  duration: 0.22,
-                  delay: Math.min(idx, 12) * 0.025,
-                  ease: [0.22, 1, 0.36, 1],
-                }}
-                whileHover={{ y: -2 }}
-                whileTap={{ scale: 0.985 }}
-                onClick={() => onSelectPlaylist(pl.id)}
-                className="group flex items-center gap-4 rounded-2xl border border-ev-border bg-ev-surface p-4 text-left transition-colors hover:border-ev-accent/25 hover:bg-ev-elevated hover:shadow-md"
-              >
-                <ArtworkTile
-                  src={firstTrack?.artworkUrl}
-                  alt={pl.name}
-                  dominantColor={firstTrack?.dominantColor || '#E8A44C'}
-                  iconSize="md"
-                  className="h-20 w-20 shrink-0 rounded-xl"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-display text-base font-semibold text-ev-text">
-                    {pl.name}
-                  </div>
-                  {pl.description && (
-                    <div className="mt-0.5 line-clamp-1 text-xs text-ev-muted">
-                      {pl.description}
-                    </div>
-                  )}
-                  <div className="mt-1.5 text-xs text-ev-muted tabular-nums">
-                    {pl.trackIds.length} {pl.trackIds.length === 1 ? 'track' : 'tracks'}
-                  </div>
-                </div>
-              </motion.button>
-            );
-          })}
-        </div>
       </div>
     );
   }

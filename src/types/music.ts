@@ -2,7 +2,6 @@ export type NavSection =
   | 'songs'
   | 'albums'
   | 'artists'
-  | 'playlists'
   | 'recent'
   | 'favorites'
   | 'trash'
@@ -86,15 +85,6 @@ export interface BeatAnimationTrack {
   updatedAt: number;
 }
 
-export interface PlaylistRecord {
-  id: string;
-  name: string;
-  description?: string;
-  trackIds: string[];
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface SpotifyLikedTrack {
   id: string;
   title: string;
@@ -124,7 +114,6 @@ export interface StorageBreakdown {
   totalVaultBytes: number;
   trackCount: number;
   lyricCount: number;
-  playlistCount: number;
   browserUsage?: number;
   browserQuota?: number;
   persisted?: boolean;

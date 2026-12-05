@@ -1,22 +1,19 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   Clock,
   Disc3,
-  FolderPlus,
   HardDrive,
   Heart,
-  ListMusic,
   Mic2,
   Music2,
   Palette,
-  Plus,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { NavSection, PlaylistRecord } from '../types/music';
+import { NavSection } from '../types/music';
 import { formatBytes } from '../utils/audioMetadata';
 import { OfflinePrepProgress, OfflineStatusSnapshot } from '../utils/offlineCache';
 import { ECHOVAULT_THEMES, ThemeId } from '../utils/themes';
@@ -25,8 +22,6 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeSection: NavSection;
-  selectedPlaylistId: string | null;
-  playlists: PlaylistRecord[];
   trackCount: number;
   favoriteCount: number;
   trashCount: number;
@@ -41,8 +36,6 @@ interface SidebarProps {
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onSelectSection: (section: NavSection) => void;
-  onSelectPlaylist: (playlistId: string) => void;
-  onCreatePlaylist: (name: string) => void;
   onTriggerImportAudio: () => void;
 }
 
@@ -85,8 +78,6 @@ export const EchoVaultMark: React.FC<{ className?: string }> = ({ className = 'h
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(({
   activeSection,
-  selectedPlaylistId,
-  playlists,
   trackCount,
   favoriteCount,
   trashCount,
@@ -101,22 +92,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   isOpenMobile,
   onCloseMobile,
   onSelectSection,
-  onSelectPlaylist,
-  onCreatePlaylist,
   onTriggerImportAudio,
 }) => {
-  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
-  const [newPlaylistName, setNewPlaylistName] = useState('');
-
-  const handleSubmitPlaylist = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newPlaylistName.trim();
-    if (!trimmed) return;
-    onCreatePlaylist(trimmed);
-    setNewPlaylistName('');
-    setCreatingPlaylist(false);
-  };
-
   const navItems: Array<{
     id: NavSection;
     label: string;
@@ -181,7 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <ul className="space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = activeSection === item.id && !selectedPlaylistId;
+            const isActive = activeSection === item.id;
             return (
               <li key={item.id}>
                 <button
@@ -221,114 +198,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </li>
             );
           })}
-        </ul>
-
-        {/* Playlists Section */}
-        <div className="mt-6 flex items-center justify-between px-2.5 pb-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectSection('playlists');
-              onCloseMobile();
-            }}
-            className="text-xs font-medium text-ev-muted hover:text-ev-text"
-          >
-            Playlists
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreatingPlaylist((v) => !v)}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text"
-            aria-label="Create playlist"
-            title="New playlist"
-          >
-            <Plus className={`h-4 w-4 transition-transform duration-200 ${creatingPlaylist ? 'rotate-45' : ''}`} />
-          </button>
-        </div>
-
-        <AnimatePresence initial={false}>
-          {creatingPlaylist && (
-            <motion.form
-              initial={{ opacity: 0, height: 0, marginBottom: 0 }}
-              animate={{ opacity: 1, height: 'auto', marginBottom: 8 }}
-              exit={{ opacity: 0, height: 0, marginBottom: 0 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              onSubmit={handleSubmitPlaylist}
-              className="overflow-hidden px-1.5"
-            >
-              <div className="flex items-center gap-1.5 rounded-xl border border-ev-accent/45 bg-ev-elevated p-1.5">
-                <input
-                  type="text"
-                  value={newPlaylistName}
-                  onChange={(e) => setNewPlaylistName(e.target.value)}
-                  placeholder="Playlist name..."
-                  autoFocus
-                  className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs text-ev-text placeholder:text-ev-muted/65 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-ev-accent px-2.5 py-1 text-xs font-semibold text-ev-on-accent transition-transform active:scale-95"
-                >
-                  Add
-                </button>
-              </div>
-            </motion.form>
-          )}
-        </AnimatePresence>
-
-        <ul className="space-y-0.5">
-          {playlists.length === 0 ? (
-            <li>
-              <button
-                type="button"
-                onClick={() => setCreatingPlaylist(true)}
-                className="flex min-h-[42px] w-full items-center gap-3 rounded-xl px-3 py-2 text-xs text-ev-muted hover:bg-ev-hover hover:text-ev-text"
-              >
-                <FolderPlus className="h-4 w-4 shrink-0" />
-                <span>Create first playlist</span>
-              </button>
-            </li>
-          ) : (
-            playlists.map((pl) => {
-              const isSelected = activeSection === 'playlists' && selectedPlaylistId === pl.id;
-              return (
-                <li key={pl.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectPlaylist(pl.id);
-                      onCloseMobile();
-                    }}
-                    className={`relative flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm transition-colors active:scale-[0.99] ${
-                      isSelected
-                        ? 'font-medium text-ev-text'
-                        : 'text-ev-muted hover:bg-ev-hover/60 hover:text-ev-text'
-                    }`}
-                  >
-                    {isSelected && (
-                      <motion.span
-                        layoutId={`sidebar-active-pill-${pillScope}`}
-                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                        className="pointer-events-none absolute inset-0 rounded-xl bg-ev-hover"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className="relative z-10 flex items-center gap-3 truncate">
-                      <ListMusic
-                        className={`h-4 w-4 shrink-0 transition-colors ${
-                          isSelected ? 'text-ev-accent' : 'text-ev-muted/85'
-                        }`}
-                      />
-                      <span className="truncate">{pl.name}</span>
-                    </span>
-                    <span className="relative z-10 font-mono-tabular text-xs text-ev-muted/80">
-                      {pl.trackIds.length}
-                    </span>
-                  </button>
-                </li>
-              );
-            })
-          )}
         </ul>
 
         {/* Storage & Offline Vault */}

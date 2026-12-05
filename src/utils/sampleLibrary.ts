@@ -1,10 +1,9 @@
-import { LyricRecord, PlaylistRecord, TrackRecord } from '../types/music';
+import { LyricRecord, TrackRecord } from '../types/music';
 import { parseLyricsFile } from './lyricsParser';
 import {
   getAllTracks,
   getMetaFlag,
   saveLyric,
-  savePlaylist,
   saveTrackWithBlob,
   setMetaFlag,
 } from '../db/vaultDb';
@@ -250,7 +249,6 @@ Let the velvet oscillator carry us home`;
 export interface DemoBundle {
   tracks: TrackRecord[];
   lyrics: LyricRecord[];
-  playlists: PlaylistRecord[];
 }
 
 export async function seedDemoLibrary(force = false): Promise<boolean> {
@@ -449,29 +447,6 @@ export async function seedDemoLibrary(force = false): Promise<boolean> {
 
     const parsed = parseLyricsFile(def.lyricRaw, def.lyricFileName, fullTrack.id, fullTrack.duration);
     await saveLyric(parsed);
-  }
-
-  const starterPlaylists: PlaylistRecord[] = [
-    {
-      id: 'pl_late_night_acoustics',
-      name: 'Late Night Acoustics',
-      description: 'Warm analog pads and rain-lit nocturnes stored offline.',
-      trackIds: ['demo_amber_solstice', 'demo_midnight_tram', 'demo_glass_harbor'],
-      createdAt: now - 1000 * 60 * 300,
-      updatedAt: now - 1000 * 60 * 30,
-    },
-    {
-      id: 'pl_studio_mastering',
-      name: 'Warm Tape Sessions',
-      description: 'Curated works by Kaelen Voss & studio collaborators.',
-      trackIds: ['demo_velvet_oscillator', 'demo_amber_solstice'],
-      createdAt: now - 1000 * 60 * 500,
-      updatedAt: now - 1000 * 60 * 60,
-    },
-  ];
-
-  for (const pl of starterPlaylists) {
-    await savePlaylist(pl);
   }
 
   await setMetaFlag('demo_seeded_v1', true);
