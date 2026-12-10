@@ -1,4 +1,4 @@
-import type { BeatAnimationTrack, LyricRecord, TrackRecord } from '../types/music';
+import type { BeatAnimationTrack, LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import type { WorkerResponse } from './backgroundWorker';
 
 let workerInstance: Worker | null = null;
@@ -76,11 +76,16 @@ export async function runWorkerBakeWave(
   return response.anim;
 }
 
-export async function runWorkerFetchLyrics(track: TrackRecord): Promise<{
+export async function runWorkerFetchLyrics(
+  track: TrackRecord,
+  options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+): Promise<{
   found: boolean;
   lyric: LyricRecord | null;
   updatedTrack: TrackRecord | null;
   source: string;
+  sourceId: LyricsSourceId;
+  triedSources: LyricsSourceId[];
   instrumental: boolean;
 }> {
   const worker = getWorker();
@@ -95,6 +100,8 @@ export async function runWorkerFetchLyrics(track: TrackRecord): Promise<{
       id,
       type: 'fetch-lyrics',
       track,
+      preferredSource: options?.preferredSource,
+      sourceOnly: options?.sourceOnly,
     });
   });
 
@@ -109,6 +116,8 @@ export async function runWorkerFetchLyrics(track: TrackRecord): Promise<{
     lyric: response.lyric,
     updatedTrack: response.updatedTrack,
     source: response.source,
+    sourceId: response.sourceId,
+    triedSources: response.triedSources,
     instrumental: response.instrumental,
   };
 }

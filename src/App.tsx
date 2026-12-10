@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  FileText,
-  FileUp,
-  ListX,
   Menu,
   Search,
+  Settings,
   Upload,
   WifiOff,
   X,
@@ -13,6 +11,7 @@ import {
 import {
   BeatAnimationTrack,
   LyricRecord,
+  LyricsSourceId,
   NavSection,
   RepeatMode,
   SortDirection,
@@ -54,7 +53,14 @@ import {
   OfflineStatusSnapshot,
   prepareAppForOffline,
 } from './utils/offlineCache';
-import { fetchOnlineLyricsForTrack } from './utils/onlineLyrics';
+import {
+  fetchOnlineLyricsForTrack,
+  getDefaultLyricsSource,
+  getLyricsAutoFallback,
+  getLyricsSourceLabel,
+  saveDefaultLyricsSource,
+  saveLyricsAutoFallback,
+} from './utils/onlineLyrics';
 import { enrichLyricRomanization, needsServerRomanization } from './utils/romanize';
 import {
   computeSpotifyVaultDiff,
@@ -75,9 +81,7 @@ import { QueuePanel } from './components/QueuePanel';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
-import { OfflineReadyButton } from './components/OfflineReadyButton';
-import { LyricsQueueBar } from './components/LyricsQueueBar';
-import { WaveQueueBar } from './components/WaveQueueBar';
+import { SettingsModal } from './components/SettingsModal';
 import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
 import {
   decodeAudioForWorker,
@@ -169,8 +173,18 @@ export default function App() {
   const [isCachingOffline, setIsCachingOffline] = useState(false);
   const [offlineProgress, setOfflineProgress] = useState<OfflinePrepProgress | null>(null);
 
-  // Online Auto-Lyrics & Imported Liked Songs state
+  // Online Auto-Lyrics, Multi-Source Preferences & Imported Liked Songs state
+  const [defaultLyricsSource, setDefaultLyricsSource] = useState<LyricsSourceId>(() =>
+    getDefaultLyricsSource()
+  );
+  const [lyricsAutoFallback, setLyricsAutoFallback] = useState<boolean>(() =>
+    getLyricsAutoFallback()
+  );
   const [fetchingLyricsTrackId, setFetchingLyricsTrackId] = useState<string | null>(null);
+  const [fetchingLyricsSourceLabel, setFetchingLyricsSourceLabel] = useState<string | null>(null);
+  const [failedSourcesByTrack, setFailedSourcesByTrack] = useState<
+    Record<string, LyricsSourceId[]>
+  >({});
   const [lyricsQueuePaused, setLyricsQueuePaused] = useState(false);
   const [lyricsSyncTrigger, setLyricsSyncTrigger] = useState(0);
   // Preloaded 60 FPS beat wave animation state
@@ -181,6 +195,7 @@ export default function App() {
   const [spotifyTracks, setSpotifyTracks] = useState<SpotifyLikedTrack[]>([]);
   const [, setSpotifyMeta] = useState<SpotifySyncMeta | null>(null);
   const [showNotAvailableOnly, setShowNotAvailableOnly] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Navigation & filtering (synced with browser URL via History API — zero reloads or audio interruptions)
   const initialRouteResolution = useMemo(
@@ -326,6 +341,8 @@ export default function App() {
   const tracksRef = useRef<TrackRecord[]>([]);
   const lyricsMapRef = useRef<Record<string, LyricRecord>>({});
   const waveReadyIdsRef = useRef<Record<string, boolean>>({});
+  const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
+  const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
 
   tracksRef.current = tracks;
   lyricsMapRef.current = lyricsMap;
@@ -333,6 +350,8 @@ export default function App() {
   waveQueuePausedRef.current = waveQueuePaused;
   waveReadyIdsRef.current = waveReadyIds;
   visualizerOpenRef.current = visualizerOpen || nowPlayingOpen;
+  defaultLyricsSourceRef.current = defaultLyricsSource;
+  lyricsAutoFallbackRef.current = lyricsAutoFallback;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1062,6 +1081,7 @@ export default function App() {
       } else if (e.code === 'KeyF' && currentTrack) {
         setNowPlayingOpen((v) => !v);
       } else if (e.code === 'Escape') {
+        setSettingsOpen(false);
         setNowPlayingOpen(false);
         setMobileMenuOpen(false);
       }
@@ -1071,12 +1091,44 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleTogglePlay, handleNext, handlePrev, handleSeek, currentTrack, syncEditorTrack]);
 
-  // --- Automatic Song Recognition + Trusted Online Lyrics (LRCLIB) ---
+  const handleSelectDefaultLyricsSource = useCallback(
+    (sourceId: LyricsSourceId) => {
+      setDefaultLyricsSource(sourceId);
+      defaultLyricsSourceRef.current = sourceId;
+      saveDefaultLyricsSource(sourceId);
+      showToast(`Default lyrics source set to ${getLyricsSourceLabel(sourceId)}.`);
+    },
+    [showToast]
+  );
+
+  const handleToggleLyricsAutoFallback = useCallback((enabled: boolean) => {
+    setLyricsAutoFallback(enabled);
+    lyricsAutoFallbackRef.current = enabled;
+    saveLyricsAutoFallback(enabled);
+  }, []);
+
+  // --- Automatic Song Recognition + Multi-Source Online Lyrics (auto-saves working source as default) ---
   const handleFetchOnlineLyrics = useCallback(
-    async (track: TrackRecord, options?: { silent?: boolean }) => {
+    async (
+      track: TrackRecord,
+      options?: {
+        silent?: boolean;
+        preferredSource?: LyricsSourceId;
+        sourceOnly?: boolean;
+      }
+    ) => {
+      const targetSource = options?.preferredSource ?? defaultLyricsSourceRef.current;
+      const strictSingle =
+        typeof options?.sourceOnly === 'boolean'
+          ? options.sourceOnly
+          : !lyricsAutoFallbackRef.current;
+
       if (!navigator.onLine) {
         if (!options?.silent) {
-          showToast('Offline — connect to the internet once to fetch lyrics from LRCLIB.', 'error');
+          showToast(
+            `Offline — connect to the internet once to fetch lyrics from ${getLyricsSourceLabel(targetSource)}.`,
+            'error'
+          );
         }
         return false;
       }
@@ -1086,6 +1138,11 @@ export default function App() {
       autoLyricInFlightRef.current.add(track.id);
       if (!options?.silent) {
         setFetchingLyricsTrackId(track.id);
+        setFetchingLyricsSourceLabel(
+          strictSingle
+            ? getLyricsSourceLabel(targetSource)
+            : `${getLyricsSourceLabel(targetSource)} & backup sources`
+        );
       }
       updateLyricsQueueState((prev) => ({
         ...prev,
@@ -1095,13 +1152,21 @@ export default function App() {
 
       try {
         if (options?.silent) {
-          const wRes = await runWorkerFetchLyrics(track);
+          const wRes = await runWorkerFetchLyrics(track, {
+            preferredSource: targetSource,
+            sourceOnly: strictSingle,
+          });
           if (wRes.updatedTrack) {
             const finalized = wRes.updatedTrack;
             setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
           }
           if (wRes.found && wRes.lyric) {
             setLyricsMap((prev) => ({ ...prev, [track.id]: wRes.lyric! }));
+            if (wRes.sourceId && wRes.sourceId !== defaultLyricsSourceRef.current) {
+              setDefaultLyricsSource(wRes.sourceId);
+              defaultLyricsSourceRef.current = wRes.sourceId;
+              saveDefaultLyricsSource(wRes.sourceId);
+            }
             updateLyricsQueueState((prev) => ({
               ...prev,
               statusMap: { ...prev.statusMap, [track.id]: 'saved' },
@@ -1119,7 +1184,10 @@ export default function App() {
         let lastErr: unknown = null;
         for (let attempt = 1; attempt <= 2; attempt++) {
           try {
-            result = await fetchOnlineLyricsForTrack(track);
+            result = await fetchOnlineLyricsForTrack(track, {
+              preferredSource: targetSource,
+              sourceOnly: strictSingle,
+            });
             lastErr = null;
             break;
           } catch (err) {
@@ -1181,6 +1249,21 @@ export default function App() {
         if (result.found && result.lyric) {
           await saveLyric(result.lyric);
           setLyricsMap((prev) => ({ ...prev, [track.id]: result.lyric! }));
+          setFailedSourcesByTrack((prev) => {
+            if (!prev[track.id]) return prev;
+            const copy = { ...prev };
+            delete copy[track.id];
+            return copy;
+          });
+
+          const switchedDefault =
+            Boolean(result.sourceId) && result.sourceId !== defaultLyricsSourceRef.current;
+          if (switchedDefault) {
+            setDefaultLyricsSource(result.sourceId);
+            defaultLyricsSourceRef.current = result.sourceId;
+            saveDefaultLyricsSource(result.sourceId);
+          }
+
           updateLyricsQueueState((prev) => ({
             ...prev,
             statusMap: { ...prev.statusMap, [track.id]: 'saved' },
@@ -1190,10 +1273,13 @@ export default function App() {
             setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
           }
           await refreshLibraryFromDb();
+          const lyricKind = result.lyric.syncMode === 'plain' ? 'lyrics' : 'synced lyrics';
           showToast(
-            `Saved ${result.lyric.syncMode === 'plain' ? 'lyrics' : 'synced lyrics'} offline for "${
-              result.recognized?.title || track.title
-            }" (${result.source}).`
+            switchedDefault
+              ? `Saved ${lyricKind} via ${result.source} — set ${result.source} as your default source.`
+              : `Saved ${lyricKind} offline for "${
+                  result.recognized?.title || track.title
+                }" (${result.source}).`
           );
           return true;
         }
@@ -1203,6 +1289,11 @@ export default function App() {
           setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
           await refreshLibraryFromDb();
         }
+        setFailedSourcesByTrack((prev) => {
+          const existing = prev[track.id] || [];
+          const merged = Array.from(new Set([...existing, ...(result?.triedSources ?? [targetSource])]));
+          return { ...prev, [track.id]: merged };
+        });
         updateLyricsQueueState((prev) => ({
           ...prev,
           statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
@@ -1210,7 +1301,9 @@ export default function App() {
         showToast(
           result.instrumental
             ? `"${track.title}" is marked as instrumental.`
-            : `No lyrics found online for "${track.title}".`
+            : strictSingle
+              ? `No lyrics on ${getLyricsSourceLabel(targetSource)} for "${track.title}" — try another source.`
+              : `No lyrics found online for "${track.title}" — try another source or import a file.`
         );
         return false;
       } catch (err) {
@@ -1230,6 +1323,7 @@ export default function App() {
         );
         if (!options?.silent) {
           setFetchingLyricsTrackId((prev) => (prev === track.id ? null : prev));
+          setFetchingLyricsSourceLabel(null);
         }
       }
     },
@@ -2042,9 +2136,9 @@ export default function App() {
 
         {/* Center Library Workspace */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-ev-bg">
-          {/* Spacious Top Search & Action Toolbar */}
-          <header className="pt-safe relative z-30 flex shrink-0 flex-wrap items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/90 px-5 py-4 backdrop-blur-md sm:px-8">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          {/* Clean, Uncluttered Top Bar: Search + Settings */}
+          <header className="pt-safe relative z-30 flex shrink-0 items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/90 px-5 py-3.5 backdrop-blur-md sm:px-8">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -2054,7 +2148,7 @@ export default function App() {
                 <Menu className="h-5 w-5" />
               </button>
 
-              <div className="relative min-w-[200px] flex-1 max-w-sm">
+              <div className="relative min-w-0 flex-1 max-w-md">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ev-muted" />
                 <input
                   type="search"
@@ -2075,90 +2169,25 @@ export default function App() {
                   </button>
                 )}
               </div>
-
-              <button
-                type="button"
-                onClick={() => batchLyricInputRef.current?.click()}
-                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2 text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover whitespace-nowrap shrink-0"
-                title="Import .ttml, .lrc, .srt, or .txt lyric files"
-              >
-                <FileText className="h-4 w-4 text-ev-accent" />
-                <span>Import Lyrics</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => likedSongsInputRef.current?.click()}
-                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2 text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover whitespace-nowrap shrink-0"
-                title="Import Liked Songs file (.csv, .json, .txt)"
-              >
-                <FileUp className="h-4 w-4 text-ev-accent" />
-                <span>Import Liked</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeSection !== 'songs') {
-                    navigateTo({ section: 'songs', album: null, artist: null });
-                    setShowNotAvailableOnly(true);
-                  } else {
-                    setShowNotAvailableOnly((v) => !v);
-                  }
-                }}
-                className={`flex min-h-[42px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  showNotAvailableOnly && activeSection === 'songs'
-                    ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
-                    : 'border-ev-border bg-ev-surface text-ev-text hover:bg-ev-hover'
-                }`}
-                title="Sort or show songs from your liked list that are not available locally"
-              >
-                <ListX className="h-4 w-4 text-amber-400" />
-                <span>
-                  Not Available{spotifyTracks.length > 0 ? ` (${spotifyDiff.missingTracks.length})` : ''}
-                </span>
-              </button>
             </div>
 
             <div className="flex shrink-0 items-center gap-3">
               {!isOnline && (
-                <div className="hidden items-center gap-1.5 text-xs font-medium text-ev-accent md:flex">
+                <div className="hidden items-center gap-1.5 text-xs font-medium text-ev-accent sm:flex">
                   <WifiOff className="h-3.5 w-3.5" />
                   <span>Offline</span>
                 </div>
               )}
 
-              <LyricsQueueBar
-                tracks={activeTracks}
-                hasLyricsMap={hasLyricsMap}
-                isOnline={isOnline}
-                onTogglePause={handleToggleLyricsQueuePause}
-                onRetryMissing={handleRetryMissingLyrics}
-              />
-
-              <WaveQueueBar
-                tracks={activeTracks}
-                onTogglePause={handleToggleWaveQueuePause}
-                onRetryAll={handleRetryMissingWaves}
-              />
-
-              {/* One-tap Load Offline / Offline Ready Button */}
-              <OfflineReadyButton
-                status={offlineStatus}
-                isCaching={isCachingOffline}
-                progress={offlineProgress}
-                isOnline={isOnline}
-                onLoadOffline={handleLoadOffline}
-                variant="toolbar"
-              />
-
               <button
                 type="button"
-                onClick={() => audioInputRef.current?.click()}
-                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2 text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover lg:hidden whitespace-nowrap shrink-0"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Open Settings"
+                title="Settings — lyrics sources, imports, sync queues & offline mode"
+                className="flex min-h-[42px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2 text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover whitespace-nowrap shrink-0"
               >
-                <Upload className="h-4 w-4 text-ev-accent" />
-                <span>Import</span>
+                <Settings className="h-4 w-4 text-ev-accent" />
+                <span className="hidden sm:inline">Settings</span>
               </button>
             </div>
           </header>
@@ -2310,6 +2339,9 @@ export default function App() {
               isFetchingOnlineLyrics={Boolean(
                 currentTrack && fetchingLyricsTrackId === currentTrack.id
               )}
+              fetchingSourceLabel={fetchingLyricsSourceLabel}
+              defaultLyricsSource={defaultLyricsSource}
+              failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
               onJumpToQueueIndex={(idx) => {
                 userPausedRef.current = false;
                 shouldAutoPlayRef.current = true;
@@ -2343,8 +2375,8 @@ export default function App() {
               }}
               onSeek={handleSeek}
               onImportLyricFile={handleImportSingleLyricFile}
-              onFetchOnlineLyrics={(track) => {
-                void handleFetchOnlineLyrics(track);
+              onFetchOnlineLyrics={(track, opts) => {
+                void handleFetchOnlineLyrics(track, opts);
               }}
               onUpdateOffset={handleUpdateLyricOffset}
               onRemoveLyrics={handleRemoveLyrics}
@@ -2444,6 +2476,9 @@ export default function App() {
         isFetchingOnlineLyrics={Boolean(
           currentTrack && fetchingLyricsTrackId === currentTrack.id
         )}
+        fetchingSourceLabel={fetchingLyricsSourceLabel}
+        defaultLyricsSource={defaultLyricsSource}
+        failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
         duration={duration}
         volume={volume}
         isMuted={isMuted}
@@ -2476,8 +2511,8 @@ export default function App() {
           setCurrentIndex(idx);
         }}
         onImportLyricFile={handleImportSingleLyricFile}
-        onFetchOnlineLyrics={(track) => {
-          void handleFetchOnlineLyrics(track);
+        onFetchOnlineLyrics={(track, opts) => {
+          void handleFetchOnlineLyrics(track, opts);
         }}
         onUpdateOffset={handleUpdateLyricOffset}
         onRemoveLyrics={handleRemoveLyrics}
@@ -2485,6 +2520,51 @@ export default function App() {
           if (currentTrack) setSyncEditorTrack(currentTrack);
         }}
       />
+
+      {/* Settings Modal (Lyrics sources, imports, queues, offline cache & theme) */}
+      <AnimatePresence>
+        {settingsOpen && (
+          <SettingsModal
+            isOpen={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            defaultLyricsSource={defaultLyricsSource}
+            onSelectDefaultLyricsSource={handleSelectDefaultLyricsSource}
+            lyricsAutoFallback={lyricsAutoFallback}
+            onToggleLyricsAutoFallback={handleToggleLyricsAutoFallback}
+            onTriggerImportAudio={() => audioInputRef.current?.click()}
+            onTriggerImportLyrics={() => batchLyricInputRef.current?.click()}
+            onTriggerImportLiked={() => likedSongsInputRef.current?.click()}
+            onOpenNotAvailableSongs={() => {
+              if (activeSection !== 'songs') {
+                navigateTo({ section: 'songs', album: null, artist: null });
+                setShowNotAvailableOnly(true);
+              } else {
+                setShowNotAvailableOnly((v) => !v);
+              }
+            }}
+            spotifyTotalCount={spotifyTracks.length}
+            missingSpotifyCount={spotifyDiff.missingTracks.length}
+            showNotAvailableOnly={showNotAvailableOnly && activeSection === 'songs'}
+            tracks={activeTracks}
+            hasLyricsMap={hasLyricsMap}
+            isOnline={isOnline}
+            onToggleLyricsQueuePause={handleToggleLyricsQueuePause}
+            onRetryMissingLyrics={handleRetryMissingLyrics}
+            onToggleWaveQueuePause={handleToggleWaveQueuePause}
+            onRetryMissingWaves={handleRetryMissingWaves}
+            offlineStatus={offlineStatus}
+            isCachingOffline={isCachingOffline}
+            offlineProgress={offlineProgress}
+            onLoadOffline={handleLoadOffline}
+            onOpenOfflineStorage={() => {
+              setShowNotAvailableOnly(false);
+              navigateTo({ section: 'storage', album: null, artist: null });
+            }}
+            activeTheme={activeTheme}
+            onSelectTheme={setActiveTheme}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Manual Sync Lyrics Editor Studio */}
       <AnimatePresence>

@@ -15,7 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { LyricRecord, RepeatMode, TrackRecord } from '../types/music';
+import { LyricRecord, LyricsSourceId, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
 import { ArtworkTile } from './ArtworkTile';
@@ -30,6 +30,9 @@ interface NowPlayingOverlayProps {
   isPlaying: boolean;
   audioRef?: React.RefObject<HTMLAudioElement | null>;
   isFetchingOnlineLyrics?: boolean;
+  fetchingSourceLabel?: string | null;
+  defaultLyricsSource?: LyricsSourceId;
+  failedSources?: LyricsSourceId[];
   duration: number;
   volume: number;
   isMuted: boolean;
@@ -48,7 +51,10 @@ interface NowPlayingOverlayProps {
   onToggleFavorite: (trackId: string) => void;
   onJumpToQueueIndex: (index: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
-  onFetchOnlineLyrics: (track: TrackRecord) => void;
+  onFetchOnlineLyrics: (
+    track: TrackRecord,
+    options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+  ) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
@@ -98,6 +104,9 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   isPlaying,
   audioRef,
   isFetchingOnlineLyrics = false,
+  fetchingSourceLabel = null,
+  defaultLyricsSource = 'lrclib',
+  failedSources = [],
   duration,
   volume,
   isMuted,
@@ -491,6 +500,9 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   audioRef={audioRef}
                   isPlaying={isPlaying}
                   isFetchingOnlineLyrics={isFetchingOnlineLyrics}
+                  fetchingSourceLabel={fetchingSourceLabel}
+                  defaultLyricsSource={defaultLyricsSource}
+                  failedSources={failedSources}
                   onSeek={onSeek}
                   onImportLyricFile={onImportLyricFile}
                   onFetchOnlineLyrics={onFetchOnlineLyrics}

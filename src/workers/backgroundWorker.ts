@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import { saveBeatAnimation, saveLyric, updateTrack } from '../db/vaultDb';
-import type { BeatAnimationTrack, LyricRecord, TrackRecord } from '../types/music';
+import type { BeatAnimationTrack, LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { bakePcmToBeatAnimation } from '../utils/audioVisualizer';
 import { fetchOnlineLyricsForTrack } from '../utils/onlineLyrics';
 
@@ -18,6 +18,8 @@ type WorkerRequest =
       id: number;
       type: 'fetch-lyrics';
       track: TrackRecord;
+      preferredSource?: LyricsSourceId;
+      sourceOnly?: boolean;
     };
 
 export type WorkerResponse =
@@ -36,6 +38,8 @@ export type WorkerResponse =
       lyric: LyricRecord | null;
       updatedTrack: TrackRecord | null;
       source: string;
+      sourceId: LyricsSourceId;
+      triedSources: LyricsSourceId[];
       instrumental: boolean;
       error?: string;
     };
@@ -77,13 +81,17 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (msg.type === 'fetch-lyrics') {
-    const { track } = msg;
+    const { track, preferredSource, sourceOnly } = msg;
+    const fallbackSourceId: LyricsSourceId = preferredSource ?? 'lrclib';
     try {
       let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
       let lastErr: unknown = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          result = await fetchOnlineLyricsForTrack(track);
+          result = await fetchOnlineLyricsForTrack(track, {
+            preferredSource: fallbackSourceId,
+            sourceOnly: Boolean(sourceOnly),
+          });
           lastErr = null;
           break;
         } catch (err) {
@@ -152,6 +160,8 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         lyric: result.lyric,
         updatedTrack,
         source: result.source,
+        sourceId: result.sourceId,
+        triedSources: result.triedSources,
         instrumental: result.instrumental,
       };
       ctx.postMessage(response);
@@ -164,6 +174,8 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         lyric: null,
         updatedTrack: null,
         source: 'LRCLIB',
+        sourceId: fallbackSourceId,
+        triedSources: [fallbackSourceId],
         instrumental: false,
         error: err instanceof Error ? err.message : 'Lyrics worker failed.',
       };

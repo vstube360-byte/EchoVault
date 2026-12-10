@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { LyricRecord, TrackRecord } from '../types/music';
+import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { ArtworkTile } from './ArtworkTile';
 import { LyricsView } from './LyricsView';
@@ -23,13 +23,19 @@ interface QueuePanelProps {
   audioRef?: React.RefObject<HTMLAudioElement | null>;
   isPlaying?: boolean;
   isFetchingOnlineLyrics?: boolean;
+  fetchingSourceLabel?: string | null;
+  defaultLyricsSource?: LyricsSourceId;
+  failedSources?: LyricsSourceId[];
   onJumpToQueueIndex: (index: number) => void;
   onMoveQueueItem: (fromIdx: number, toIdx: number) => void;
   onRemoveQueueItem: (index: number) => void;
   onClearUpNext: () => void;
   onSeek: (time: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
-  onFetchOnlineLyrics: (track: TrackRecord) => void;
+  onFetchOnlineLyrics: (
+    track: TrackRecord,
+    options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+  ) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
@@ -46,6 +52,9 @@ export const QueuePanel: React.FC<QueuePanelProps> = React.memo(({
   audioRef,
   isPlaying = false,
   isFetchingOnlineLyrics = false,
+  fetchingSourceLabel = null,
+  defaultLyricsSource = 'lrclib',
+  failedSources = [],
   onJumpToQueueIndex,
   onMoveQueueItem,
   onRemoveQueueItem,
@@ -136,6 +145,9 @@ export const QueuePanel: React.FC<QueuePanelProps> = React.memo(({
               audioRef={audioRef}
               isPlaying={isPlaying}
               isFetchingOnlineLyrics={isFetchingOnlineLyrics}
+              fetchingSourceLabel={fetchingSourceLabel}
+              defaultLyricsSource={defaultLyricsSource}
+              failedSources={failedSources}
               onSeek={onSeek}
               onImportLyricFile={onImportLyricFile}
               onFetchOnlineLyrics={onFetchOnlineLyrics}

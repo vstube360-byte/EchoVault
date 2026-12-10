@@ -13,6 +13,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 
 export type LyricFormat = 'ttml' | 'lrc' | 'srt' | 'txt' | 'synced';
 export type LyricSyncMode = 'word' | 'line' | 'plain';
+export type LyricsSourceId = 'lrclib' | 'netease' | 'kugou' | 'lyricsovh';
 
 export interface LyricWord {
   text: string;
@@ -38,6 +39,8 @@ export interface LyricRecord {
   fileName: string;
   rawSize: number;
   updatedAt: number;
+  source?: string;
+  sourceId?: LyricsSourceId;
   lines: LyricLine[];
   metadata?: {
     title?: string;

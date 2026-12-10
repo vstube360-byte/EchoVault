@@ -261,8 +261,32 @@ async function recognizeViaDeezer(
   }
 }
 
+const ALLOWED_ARTWORK_HOSTS = [
+  'mzstatic.com',
+  'dzcdn.net',
+  'deezer.com',
+  'is1-ssl.mzstatic.com',
+  'is2-ssl.mzstatic.com',
+  'is3-ssl.mzstatic.com',
+  'is4-ssl.mzstatic.com',
+  'is5-ssl.mzstatic.com',
+];
+
+function isAllowedArtworkUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_ARTWORK_HOSTS.some(
+      (allowed) => host === allowed || host.endsWith(`.${allowed}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function inlineArtworkAsDataUrl(url: string | undefined): Promise<string | undefined> {
-  if (!url || !url.startsWith('https://')) return url;
+  if (!url || !isAllowedArtworkUrl(url)) return undefined;
   try {
     const res = await fetchWithTimeout(url, {}, 3500);
     if (!res.ok) return url;
@@ -558,56 +582,58 @@ export async function romanizeLyricsPayload(
   return { romanized };
 }
 
-export async function fetchOnlineLyricsPayload(input: {
-  title?: unknown;
-  artist?: unknown;
-  album?: unknown;
-  duration?: unknown;
-  fileName?: unknown;
-}): Promise<{ status: number; body: Record<string, unknown> }> {
-  const { title, artist, album, duration, fileName } = input ?? {};
-  const parsed = extractTitleAndArtist(
-    typeof title === 'string' ? title : '',
-    typeof artist === 'string' ? artist : '',
-    typeof fileName === 'string' ? fileName : ''
-  );
+export type ServerLyricsSourceId = 'lrclib' | 'netease' | 'kugou' | 'lyricsovh';
 
-  if (!parsed.title) {
-    return {
-      status: 400,
-      body: { error: 'Track title or filename is required.' },
-    };
-  }
+const ORDERED_LYRICS_SOURCES: readonly ServerLyricsSourceId[] = [
+  'lrclib',
+  'netease',
+  'kugou',
+  'lyricsovh',
+];
 
-  const trackDur =
-    typeof duration === 'number' && Number.isFinite(duration) && duration > 0
-      ? Math.round(duration)
-      : undefined;
-  const cleanAlbum =
-    typeof album === 'string' && album.trim() && !/^local\s*import$/i.test(album.trim())
-      ? album.trim()
-      : '';
+const SOURCE_LABELS: Record<ServerLyricsSourceId, string> = {
+  lrclib: 'LRCLIB',
+  netease: 'NetEase',
+  kugou: 'Kugou',
+  lyricsovh: 'Lyrics.ovh',
+};
 
-  let canonicalMatch: RecognizedTrackInfo | null = null;
-  if (!parsed.artist) {
-    canonicalMatch =
-      (await recognizeViaItunes(parsed.title, '', trackDur)) ||
-      (await recognizeViaDeezer(parsed.title, '', trackDur));
-  }
+function parseValidSourceId(raw: unknown): ServerLyricsSourceId | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase() as ServerLyricsSourceId;
+  return ORDERED_LYRICS_SOURCES.includes(normalized) ? normalized : null;
+}
 
-  let queryTitle = canonicalMatch?.title || parsed.title;
-  let queryArtist = canonicalMatch?.artist || parsed.artist;
+interface SourceLookupResult {
+  sourceId: ServerLyricsSourceId;
+  sourceName: string;
+  syncedLyrics: string | null;
+  plainLyrics: string | null;
+  instrumental: boolean;
+  lrcMatch?: LrcLibRecord | null;
+}
 
+async function runLrcLibLookup(ctx: {
+  parsedTitle: string;
+  parsedArtist: string;
+  queryTitle: string;
+  queryArtist: string;
+  cleanAlbum: string;
+  trackDur?: number;
+  canonicalMatch: RecognizedTrackInfo | null;
+}): Promise<{ result: SourceLookupResult; canonicalMatch: RecognizedTrackInfo | null }> {
+  let { queryTitle, queryArtist, canonicalMatch } = ctx;
   let lrcMatch: LrcLibRecord | null = null;
+
   if (queryTitle && queryArtist) {
     const exactParams: Record<string, string> = {
       track_name: queryTitle,
       artist_name: queryArtist,
     };
-    if (cleanAlbum || canonicalMatch?.album) {
-      exactParams.album_name = cleanAlbum || canonicalMatch?.album || '';
+    if (ctx.cleanAlbum || canonicalMatch?.album) {
+      exactParams.album_name = ctx.cleanAlbum || canonicalMatch?.album || '';
     }
-    if (trackDur) exactParams.duration = String(trackDur);
+    if (ctx.trackDur) exactParams.duration = String(ctx.trackDur);
     lrcMatch = await queryLrcLibGet(exactParams);
 
     if (!lrcMatch) {
@@ -621,14 +647,14 @@ export async function fetchOnlineLyricsPayload(input: {
   if (!lrcMatch && queryTitle && queryArtist) {
     lrcMatch = await queryLrcLibSearch(
       { track_name: queryTitle, artist_name: queryArtist },
-      trackDur
+      ctx.trackDur
     );
   }
 
   if (!lrcMatch && !canonicalMatch) {
     canonicalMatch =
-      (await recognizeViaItunes(parsed.title, parsed.artist, trackDur)) ||
-      (await recognizeViaDeezer(parsed.title, parsed.artist, trackDur));
+      (await recognizeViaItunes(ctx.parsedTitle, ctx.parsedArtist, ctx.trackDur)) ||
+      (await recognizeViaDeezer(ctx.parsedTitle, ctx.parsedArtist, ctx.trackDur));
     if (canonicalMatch) {
       queryTitle = canonicalMatch.title || queryTitle;
       queryArtist = canonicalMatch.artist || queryArtist;
@@ -639,46 +665,172 @@ export async function fetchOnlineLyricsPayload(input: {
         })) ||
         (await queryLrcLibSearch(
           { track_name: queryTitle, artist_name: queryArtist },
-          trackDur
+          ctx.trackDur
         ));
     }
   }
 
   if (!lrcMatch) {
-    const q = [parsed.artist, parsed.title].filter(Boolean).join(' ').trim();
-    lrcMatch = await queryLrcLibSearch({ q }, trackDur);
+    const q = [ctx.parsedArtist, ctx.parsedTitle].filter(Boolean).join(' ').trim();
+    lrcMatch = await queryLrcLibSearch({ q }, ctx.trackDur);
   }
 
-  let sourceName = 'LRCLIB';
-  let syncedLyrics: string | null = lrcMatch?.syncedLyrics || null;
-  let plainLyrics: string | null = lrcMatch?.plainLyrics || null;
+  return {
+    canonicalMatch,
+    result: {
+      sourceId: 'lrclib',
+      sourceName: SOURCE_LABELS.lrclib,
+      syncedLyrics: lrcMatch?.syncedLyrics || null,
+      plainLyrics: lrcMatch?.plainLyrics || null,
+      instrumental: Boolean(lrcMatch?.instrumental),
+      lrcMatch,
+    },
+  };
+}
 
-  if (!syncedLyrics) {
-    const netease = await queryNetEaseLyrics(queryTitle, queryArtist, trackDur);
-    if (netease) {
-      syncedLyrics = netease.syncedLyrics;
-      if (!plainLyrics) plainLyrics = netease.plainLyrics;
-      sourceName = 'NetEase';
+export async function fetchOnlineLyricsPayload(input: {
+  title?: unknown;
+  artist?: unknown;
+  album?: unknown;
+  duration?: unknown;
+  fileName?: unknown;
+  preferredSource?: unknown;
+  sourceOnly?: unknown;
+}): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { title, artist, album, duration, fileName, preferredSource, sourceOnly } = input ?? {};
+  const parsed = extractTitleAndArtist(
+    typeof title === 'string' ? title.slice(0, 300) : '',
+    typeof artist === 'string' ? artist.slice(0, 300) : '',
+    typeof fileName === 'string' ? fileName.slice(0, 300) : ''
+  );
+
+  if (!parsed.title) {
+    return {
+      status: 400,
+      body: { error: 'Track title or filename is required.' },
+    };
+  }
+
+  const validPreferred = parseValidSourceId(preferredSource) ?? 'lrclib';
+  const strictSingleSource = sourceOnly === true;
+
+  const sourcesToTry: ServerLyricsSourceId[] = strictSingleSource
+    ? [validPreferred]
+    : [validPreferred, ...ORDERED_LYRICS_SOURCES.filter((s) => s !== validPreferred)];
+
+  const trackDur =
+    typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+      ? Math.round(duration)
+      : undefined;
+  const cleanAlbum =
+    typeof album === 'string' && album.trim() && !/^local\s*import$/i.test(album.trim())
+      ? album.trim().slice(0, 300)
+      : '';
+
+  let canonicalMatch: RecognizedTrackInfo | null = null;
+  if (!parsed.artist) {
+    canonicalMatch =
+      (await recognizeViaItunes(parsed.title, '', trackDur)) ||
+      (await recognizeViaDeezer(parsed.title, '', trackDur));
+  }
+
+  let queryTitle = canonicalMatch?.title || parsed.title;
+  let queryArtist = canonicalMatch?.artist || parsed.artist;
+
+  const triedSources: ServerLyricsSourceId[] = [];
+  let lrcMatch: LrcLibRecord | null = null;
+  let instrumental = false;
+  let bestSynced: SourceLookupResult | null = null;
+  let bestPlain: SourceLookupResult | null = null;
+
+  for (const sourceId of sourcesToTry) {
+    triedSources.push(sourceId);
+
+    if (sourceId === 'lrclib') {
+      const outcome = await runLrcLibLookup({
+        parsedTitle: parsed.title,
+        parsedArtist: parsed.artist,
+        queryTitle,
+        queryArtist,
+        cleanAlbum,
+        trackDur,
+        canonicalMatch,
+      });
+      if (outcome.canonicalMatch) {
+        canonicalMatch = outcome.canonicalMatch;
+        queryTitle = canonicalMatch.title || queryTitle;
+        queryArtist = canonicalMatch.artist || queryArtist;
+      }
+      if (outcome.result.lrcMatch) lrcMatch = outcome.result.lrcMatch;
+      if (outcome.result.instrumental) instrumental = true;
+
+      if (outcome.result.syncedLyrics) {
+        bestSynced = outcome.result;
+        break;
+      }
+      if (outcome.result.plainLyrics && !bestPlain) {
+        bestPlain = outcome.result;
+      }
+      continue;
+    }
+
+    if (sourceId === 'netease') {
+      const netease = await queryNetEaseLyrics(queryTitle, queryArtist, trackDur);
+      if (netease) {
+        bestSynced = {
+          sourceId: 'netease',
+          sourceName: SOURCE_LABELS.netease,
+          syncedLyrics: netease.syncedLyrics,
+          plainLyrics: netease.plainLyrics,
+          instrumental: false,
+        };
+        break;
+      }
+      continue;
+    }
+
+    if (sourceId === 'kugou') {
+      const kugou = await queryKugouLyrics(queryTitle, queryArtist, trackDur);
+      if (kugou) {
+        bestSynced = {
+          sourceId: 'kugou',
+          sourceName: SOURCE_LABELS.kugou,
+          syncedLyrics: kugou.syncedLyrics,
+          plainLyrics: kugou.plainLyrics,
+          instrumental: false,
+        };
+        break;
+      }
+      continue;
+    }
+
+    if (sourceId === 'lyricsovh') {
+      if (!queryArtist && !canonicalMatch) {
+        canonicalMatch =
+          (await recognizeViaItunes(parsed.title, parsed.artist, trackDur)) ||
+          (await recognizeViaDeezer(parsed.title, parsed.artist, trackDur));
+        if (canonicalMatch) {
+          queryTitle = canonicalMatch.title || queryTitle;
+          queryArtist = canonicalMatch.artist || queryArtist;
+        }
+      }
+      if (queryArtist) {
+        const ovh = await queryLyricsOvh(queryTitle, queryArtist);
+        if (ovh && !bestPlain) {
+          bestPlain = {
+            sourceId: 'lyricsovh',
+            sourceName: SOURCE_LABELS.lyricsovh,
+            syncedLyrics: null,
+            plainLyrics: ovh,
+            instrumental: false,
+          };
+          if (strictSingleSource) break;
+        }
+      }
     }
   }
 
-  if (!syncedLyrics) {
-    const kugou = await queryKugouLyrics(queryTitle, queryArtist, trackDur);
-    if (kugou) {
-      syncedLyrics = kugou.syncedLyrics;
-      if (!plainLyrics) plainLyrics = kugou.plainLyrics;
-      sourceName = 'Kugou';
-    }
-  }
-
-  if (!syncedLyrics && !plainLyrics && queryArtist) {
-    const ovh = await queryLyricsOvh(queryTitle, queryArtist);
-    if (ovh) {
-      plainLyrics = ovh;
-      sourceName = 'Lyrics.ovh';
-    }
-  }
-
+  const winning = bestSynced || bestPlain;
   const offlineArtwork = await inlineArtworkAsDataUrl(canonicalMatch?.artworkUrl);
 
   const recognized: RecognizedTrackInfo = {
@@ -689,13 +841,15 @@ export async function fetchOnlineLyricsPayload(input: {
     artworkUrl: offlineArtwork,
   };
 
-  if (!syncedLyrics && !plainLyrics) {
+  if (!winning || (!winning.syncedLyrics && !winning.plainLyrics)) {
     return {
       status: 200,
       body: {
         found: false,
-        source: 'LRCLIB / NetEase / Kugou / Lyrics.ovh',
-        instrumental: Boolean(lrcMatch?.instrumental),
+        source: triedSources.map((s) => SOURCE_LABELS[s]).join(' / '),
+        sourceId: validPreferred,
+        triedSources,
+        instrumental,
         recognized,
       },
     };
@@ -705,10 +859,12 @@ export async function fetchOnlineLyricsPayload(input: {
     status: 200,
     body: {
       found: true,
-      source: sourceName,
-      syncedLyrics,
-      plainLyrics,
-      instrumental: Boolean(lrcMatch?.instrumental),
+      source: winning.sourceName,
+      sourceId: winning.sourceId,
+      triedSources,
+      syncedLyrics: winning.syncedLyrics,
+      plainLyrics: winning.plainLyrics,
+      instrumental,
       recognized,
     },
   };

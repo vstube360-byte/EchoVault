@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
   Download,
   FileText,
   Globe,
@@ -12,9 +14,10 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { LyricRecord, TrackRecord } from '../types/music';
+import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { downloadLyricsFile, LyricDownloadFormat } from '../utils/lyricsParser';
+import { getLyricsSourceLabel, LYRICS_SOURCES } from '../utils/onlineLyrics';
 import {
   hasJapaneseKana,
   hasNonLatinScript,
@@ -28,9 +31,15 @@ interface LyricsViewProps {
   audioRef?: React.RefObject<HTMLAudioElement | null>;
   isPlaying?: boolean;
   isFetchingOnlineLyrics?: boolean;
+  fetchingSourceLabel?: string | null;
+  defaultLyricsSource?: LyricsSourceId;
+  failedSources?: LyricsSourceId[];
   onSeek: (time: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
-  onFetchOnlineLyrics: (track: TrackRecord) => void;
+  onFetchOnlineLyrics: (
+    track: TrackRecord,
+    options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+  ) => void;
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
@@ -46,6 +55,9 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   audioRef,
   isPlaying = false,
   isFetchingOnlineLyrics = false,
+  fetchingSourceLabel = null,
+  defaultLyricsSource = 'lrclib',
+  failedSources = [],
   onSeek,
   onImportLyricFile,
   onFetchOnlineLyrics,
@@ -63,6 +75,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   const manualScrollTimerRef = useRef<number | null>(null);
 
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [isUserReading, setIsUserReading] = useState(false);
   const [liveTime, setLiveTime] = useState(storeTime);
 
@@ -188,6 +201,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
     userScrollingUntilRef.current = 0;
     setIsUserReading(false);
     setDownloadMenuOpen(false);
+    setSourceMenuOpen(false);
     if (manualScrollTimerRef.current !== null) {
       window.clearTimeout(manualScrollTimerRef.current);
       manualScrollTimerRef.current = null;
@@ -302,11 +316,17 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       {/* Top Lyric Utility Bar */}
       <div className={`flex flex-wrap items-center justify-between gap-2.5 border-b pb-3.5 ${borderClass}`}>
         <div className="min-w-0">
-          <div className={`flex items-center gap-2 text-xs ${textMuted}`}>
+          <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMuted}`}>
             <span className={`font-medium ${textPrimary}`}>Lyrics</span>
             <span aria-hidden="true">·</span>
             <span>{syncLabel}</span>
-            {lyric && (
+            {lyric?.source && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{lyric.source}</span>
+              </>
+            )}
+            {lyric && !lyric.source && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="uppercase">{lyric.format}</span>
@@ -338,20 +358,113 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={isFetchingOnlineLyrics}
-            onClick={() => onFetchOnlineLyrics(track)}
-            className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-ev-accent px-3 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
-            title="Recognize song & fetch synced lyrics from LRCLIB"
-          >
-            {isFetchingOnlineLyrics ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Globe className="h-3.5 w-3.5" />
+          {/* Split Find Lyrics + Try Source Picker */}
+          <div className="relative flex items-center">
+            <button
+              type="button"
+              disabled={isFetchingOnlineLyrics}
+              onClick={() => onFetchOnlineLyrics(track)}
+              className="flex min-h-[38px] items-center gap-1.5 rounded-l-lg bg-ev-accent px-3 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
+              title={`Find lyrics using default source (${getLyricsSourceLabel(defaultLyricsSource)})`}
+            >
+              {isFetchingOnlineLyrics ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Globe className="h-3.5 w-3.5" />
+              )}
+              <span>{isFetchingOnlineLyrics ? 'Finding...' : 'Find Lyrics'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isFetchingOnlineLyrics}
+              onClick={() => {
+                setDownloadMenuOpen(false);
+                setSourceMenuOpen((v) => !v);
+              }}
+              aria-label="Choose online lyrics source"
+              aria-expanded={sourceMenuOpen}
+              title="Try a different online lyrics source"
+              className="flex min-h-[38px] items-center justify-center rounded-r-lg border-l border-black/15 bg-ev-accent px-2 text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60 shrink-0"
+            >
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${sourceMenuOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {sourceMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setSourceMenuOpen(false)}
+                  aria-hidden="true"
+                />
+                <div className="absolute right-0 top-11 z-40 w-64 rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl">
+                  <div className="px-2.5 py-1.5">
+                    <div className="text-xs font-semibold text-ev-text">Try Lyrics Source</div>
+                    <div className="mt-0.5 text-[11px] text-ev-muted">
+                      Working source is automatically saved as default
+                    </div>
+                  </div>
+                  <div className="my-1 border-t border-ev-border" />
+                  {LYRICS_SOURCES.map((src) => {
+                    const isDefault = src.id === defaultLyricsSource;
+                    const didFail = failedSources.includes(src.id);
+                    const isCurrentLyricSource = lyric?.sourceId === src.id;
+                    return (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => {
+                          setSourceMenuOpen(false);
+                          onFetchOnlineLyrics(track, {
+                            preferredSource: src.id,
+                            sourceOnly: true,
+                          });
+                        }}
+                        className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-ev-hover"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-ev-text">
+                            <span>{src.label}</span>
+                            {isDefault && (
+                              <span className="text-[11px] font-normal text-ev-accent">
+                                · Default
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-ev-muted">
+                            {didFail
+                              ? 'No match on last try · Retry'
+                              : isCurrentLyricSource
+                                ? 'Currently loaded'
+                                : src.description}
+                          </div>
+                        </div>
+                        {isCurrentLyricSource && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-ev-accent" />
+                        )}
+                      </button>
+                    );
+                  })}
+                  <div className="my-1 border-t border-ev-border" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceMenuOpen(false);
+                      onFetchOnlineLyrics(track, {
+                        preferredSource: defaultLyricsSource,
+                        sourceOnly: false,
+                      });
+                    }}
+                    className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-accent transition-colors hover:bg-ev-hover"
+                  >
+                    <span>Try All Sources (Auto)</span>
+                    <Globe className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </>
             )}
-            <span>{isFetchingOnlineLyrics ? 'Finding...' : 'Find Lyrics'}</span>
-          </button>
+          </div>
 
           <button
             type="button"
@@ -488,21 +601,27 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       {isFetchingOnlineLyrics && (
         <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3.5 py-2.5 text-xs font-medium text-ev-accent">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-          <span>Recognizing song and fetching lyrics across LRCLIB, NetEase, Kugou & Lyrics.ovh...</span>
+          <span>
+            {fetchingSourceLabel
+              ? `Searching ${fetchingSourceLabel} for lyrics...`
+              : `Searching ${getLyricsSourceLabel(defaultLyricsSource)} and backup sources...`}
+          </span>
         </div>
       )}
 
       {/* Lyrics Body */}
       {!lyric || lyric.lines.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+        <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center">
           <div className={`mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border ${borderClass} ${cinemaMode ? 'bg-white/[0.05]' : 'bg-ev-elevated'}`}>
             <FileText className="h-5 w-5 text-ev-accent" />
           </div>
           <h4 className={`font-display text-lg font-semibold ${textPrimary}`}>
             No lyrics stored for this track
           </h4>
-          <p className={`mt-1.5 max-w-xs text-sm ${textMuted}`}>
-            Fetch synchronized lyrics automatically from LRCLIB, NetEase, Kugou & Lyrics.ovh, or import a .lrc, .ttml, .srt, or .txt file.
+          <p className={`mt-1.5 max-w-sm text-sm ${textMuted}`}>
+            {failedSources.length > 0
+              ? `No match found on ${failedSources.map(getLyricsSourceLabel).join(', ')}. Try another source below — whichever works will be saved as your default.`
+              : `Fetch lyrics using your default source (${getLyricsSourceLabel(defaultLyricsSource)}), try another catalog below, or import a file.`}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -516,7 +635,9 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               ) : (
                 <Globe className="h-4 w-4" />
               )}
-              {isFetchingOnlineLyrics ? 'Finding Lyrics...' : 'Fetch Lyrics Online'}
+              {isFetchingOnlineLyrics
+                ? 'Finding Lyrics...'
+                : `Fetch via ${getLyricsSourceLabel(defaultLyricsSource)}`}
             </button>
             <button
               type="button"
@@ -525,6 +646,47 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             >
               Import File
             </button>
+          </div>
+
+          {/* Direct Source Switcher Buttons */}
+          <div className="mt-6 w-full max-w-sm">
+            <div className={`mb-2 text-xs font-medium ${textMuted}`}>
+              Or try a specific source
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {LYRICS_SOURCES.map((src) => {
+                const isDefault = src.id === defaultLyricsSource;
+                const didFail = failedSources.includes(src.id);
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    disabled={isFetchingOnlineLyrics}
+                    onClick={() =>
+                      onFetchOnlineLyrics(track, {
+                        preferredSource: src.id,
+                        sourceOnly: true,
+                      })
+                    }
+                    className={`flex min-h-[42px] flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-50 ${
+                      isDefault
+                        ? 'border-ev-accent/45 bg-ev-accent/12 hover:bg-ev-accent/18'
+                        : chipBg
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1 text-xs font-semibold">
+                      <span className={textPrimary}>{src.label}</span>
+                      {isDefault && (
+                        <span className="text-[10px] font-medium text-ev-accent">Default</span>
+                      )}
+                    </div>
+                    <span className={`text-[11px] truncate w-full ${textMuted}`}>
+                      {didFail ? 'No match · Retry' : src.supportsSync ? 'Synced' : 'Plain text'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       ) : (
