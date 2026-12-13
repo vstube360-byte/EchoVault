@@ -209,7 +209,7 @@ export const StorageView: React.FC<StorageViewProps> = ({
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              disabled={tracks.length === 0}
+              disabled={tracks.length === 0 && breakdown.totalVaultBytes === 0}
               className="flex min-h-[40px] items-center gap-2 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 disabled:opacity-40 whitespace-nowrap"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -312,8 +312,8 @@ export const StorageView: React.FC<StorageViewProps> = ({
                       type="button"
                       onClick={() => onDeleteTrack(track.id)}
                       className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-red-500/12 hover:text-red-400"
-                      aria-label={`Delete ${track.title}`}
-                      title="Delete offline track"
+                      aria-label={`Move ${track.title} to Recycle Bin`}
+                      title="Move to Recycle Bin"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

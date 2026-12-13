@@ -715,7 +715,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
         {albums.length === 0 ? (
           renderTrackList([])
         ) : (
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
             {albums.map((album, idx) => (
               <motion.button
                 key={album.name}
@@ -826,7 +826,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
         {artists.length === 0 ? (
           renderTrackList([])
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             {artists.map((artist, idx) => (
               <motion.button
                 key={artist.name}

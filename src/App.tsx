@@ -72,20 +72,26 @@ import {
   getDocumentTitleForRoute,
   parseRouteFromPathname,
 } from './utils/router';
-import { applyThemeToDocument, getSavedTheme, ThemeId } from './utils/themes';
+import {
+  applyThemeToDocument,
+  buildPaletteFromHex,
+  DynamicArtworkPalette,
+  extractArtworkPalette,
+  getSavedTheme,
+  ThemeId,
+} from './utils/themes';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, SidebarTab } from './components/Sidebar';
 import { LibraryViews } from './components/LibraryViews';
 import { StorageView } from './components/StorageView';
-import { QueuePanel } from './components/QueuePanel';
 import { MiniPlayer } from './components/MiniPlayer';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
+import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import {
   decodeAudioForWorker,
-  ensureAudioAnalyser,
   precomputeBeatAnimation,
 } from './utils/audioVisualizer';
 import {
@@ -99,6 +105,7 @@ import {
 } from './utils/backgroundStore';
 import {
   cleanupMediaSessionArtwork,
+  ensurePlaybackAudioSession,
   setMediaSessionPlaybackState,
   syncMediaSessionPositionState,
   updateMediaSessionMetadata,
@@ -109,6 +116,7 @@ const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.ogg,.flac,.aac,.opus,.webm,audio/*';
 const LYRIC_ACCEPT = '.ttml,.lrc,.srt,.txt,.xml';
 
 const SESSION_STORAGE_KEY = 'echovault_session_v1';
+const COMBINE_CIRCLE_LYRICS_STORAGE_KEY = 'echovault_combine_circle_lyrics_v1';
 
 interface SavedSession {
   queueIds: string[];
@@ -120,8 +128,10 @@ interface SavedSession {
   shuffle: boolean;
   repeatMode: RepeatMode;
   activeSection: NavSection;
-  inspectorOpen: boolean;
-  inspectorMode: 'queue' | 'lyrics';
+  sidebarOpen?: boolean;
+  sidebarTab?: SidebarTab;
+  inspectorOpen?: boolean;
+  inspectorMode?: 'queue' | 'lyrics';
 }
 
 function readSavedSession(): SavedSession | null {
@@ -138,12 +148,29 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const initialSession = useMemo(() => readSavedSession(), []);
 
-  // Theme state (6 curated themes persisted locally)
+  // Theme state (defaults to live Song Artwork extraction, with optional manual presets)
   const [activeTheme, setActiveTheme] = useState<ThemeId>(() => getSavedTheme());
-
-  useEffect(() => {
-    applyThemeToDocument(activeTheme);
-  }, [activeTheme]);
+  const [dynamicPalette, setDynamicPalette] = useState<DynamicArtworkPalette>(() =>
+    buildPaletteFromHex(null)
+  );
+  const [combineCircleAndLyrics, setCombineCircleAndLyrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(COMBINE_CIRCLE_LYRICS_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleCombineCircleAndLyrics = useCallback(() => {
+    setCombineCircleAndLyrics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(COMBINE_CIRCLE_LYRICS_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore private browsing storage restrictions
+      }
+      return next;
+    });
+  }, []);
 
   // Vault state
   const [tracks, setTracks] = useState<TrackRecord[]>([]);
@@ -278,19 +305,20 @@ export default function App() {
     });
   }, [activeSection, selectedAlbum, selectedArtist]);
 
-  // Right inspector (Lyrics / Queue split pane on landscape iPad)
-  const [inspectorOpen, setInspectorOpen] = useState(initialSession?.inspectorOpen ?? true);
-  const [inspectorMode, setInspectorMode] = useState<'queue' | 'lyrics'>(
-    initialSession?.inspectorMode ?? 'lyrics'
+  // Unified Left Sidebar state (Library | Lyrics | Queue in one collapsible studio rail)
+  const [sidebarOpen, setSidebarOpen] = useState(initialSession?.sidebarOpen ?? true);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(
+    initialSession?.sidebarTab ?? 'library'
   );
 
-  // Now Playing, Visualizer & Sync Editor modals
+  // Now Playing, Visualizer, Fullscreen Lyrics & Sync Editor modals
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [requestedNowPlayingPane, setRequestedNowPlayingPane] = useState<{
     pane: 'lyrics' | 'queue';
     seq: number;
   } | null>(null);
   const [visualizerOpen, setVisualizerOpen] = useState(false);
+  const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
 
   // Playback engine state
@@ -316,6 +344,8 @@ export default function App() {
   // Refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const preloadedNextRef = useRef<{ trackId: string; url: string } | null>(null);
+  const plannedNextIndexRef = useRef<number>(-1);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const batchLyricInputRef = useRef<HTMLInputElement>(null);
   const singleLyricInputRef = useRef<HTMLInputElement>(null);
@@ -330,6 +360,8 @@ export default function App() {
   const hasRestoredSessionRef = useRef(false);
   const autoLyricAttemptedRef = useRef<Set<string>>(new Set());
   const autoLyricInFlightRef = useRef<Set<string>>(new Set());
+  const manualLyricInFlightRef = useRef<Set<string>>(new Set());
+  const lyricFetchSeqRef = useRef<Record<string, number>>({});
   const romanizeCheckedRef = useRef<Set<string>>(new Set());
   const batchAutoSyncRunningRef = useRef(false);
   const lyricsQueuePausedRef = useRef(false);
@@ -339,17 +371,21 @@ export default function App() {
   const visualizerOpenRef = useRef(false);
   const isMountedRef = useRef(true);
   const tracksRef = useRef<TrackRecord[]>([]);
+  const queueRef = useRef<TrackRecord[]>([]);
+  const currentIndexRef = useRef<number>(-1);
   const lyricsMapRef = useRef<Record<string, LyricRecord>>({});
   const waveReadyIdsRef = useRef<Record<string, boolean>>({});
   const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
   const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
 
   tracksRef.current = tracks;
+  queueRef.current = queue;
+  currentIndexRef.current = currentIndex;
   lyricsMapRef.current = lyricsMap;
   lyricsQueuePausedRef.current = lyricsQueuePaused;
   waveQueuePausedRef.current = waveQueuePaused;
   waveReadyIdsRef.current = waveReadyIds;
-  visualizerOpenRef.current = visualizerOpen || nowPlayingOpen;
+  visualizerOpenRef.current = visualizerOpen || nowPlayingOpen || fullscreenLyricsOpen;
   defaultLyricsSourceRef.current = defaultLyricsSource;
   lyricsAutoFallbackRef.current = lyricsAutoFallback;
 
@@ -364,6 +400,36 @@ export default function App() {
   const currentTrackIdRef = useRef<string | null>(null);
   currentTrackIdRef.current = currentTrack?.id ?? null;
   const currentLyric = currentTrack ? lyricsMap[currentTrack.id] ?? null : null;
+
+  // Live album-artwork color extraction whenever the playing song or its cover image changes
+  useEffect(() => {
+    let cancelled = false;
+    const immediate = buildPaletteFromHex(currentTrack?.dominantColor);
+    setDynamicPalette(immediate);
+
+    if (!currentTrack?.artworkUrl) {
+      return;
+    }
+
+    extractArtworkPalette(currentTrack.artworkUrl, currentTrack.dominantColor)
+      .then((extracted) => {
+        if (!cancelled) {
+          setDynamicPalette(extracted);
+        }
+      })
+      .catch(() => {
+        // Fallback already applied above
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, currentTrack?.artworkUrl, currentTrack?.dominantColor]);
+
+  // Apply either live Song Artwork palette or chosen manual template across the whole app
+  useEffect(() => {
+    applyThemeToDocument(activeTheme, dynamicPalette);
+  }, [activeTheme, dynamicPalette]);
 
   const activeTracks = useMemo(() => tracks.filter((t) => !t.deletedAt), [tracks]);
   const trashedTracks = useMemo(
@@ -457,7 +523,7 @@ export default function App() {
         await setMetaFlag('spotify_sync_meta', JSON.stringify(meta));
         setSpotifyTracks(parsed);
         setSpotifyMeta(meta);
-        const diff = computeSpotifyVaultDiff(parsed, tracks);
+        const diff = computeSpotifyVaultDiff(parsed, activeTracks);
         showToast(
           `Imported ${parsed.length} liked songs (${diff.missingTracks.length} not available locally).`
         );
@@ -466,7 +532,7 @@ export default function App() {
         showToast(msg, 'error');
       }
     },
-    [showToast, tracks]
+    [showToast, activeTracks]
   );
 
   // Inspect offline readiness whenever tracks load or SW registers
@@ -479,18 +545,18 @@ export default function App() {
   );
 
   useEffect(() => {
-    refreshOfflineStatus(tracks);
-  }, [tracks, refreshOfflineStatus]);
+    refreshOfflineStatus(activeTracks);
+  }, [activeTracks, refreshOfflineStatus]);
 
   useEffect(() => {
-    const onSwUpdate = () => refreshOfflineStatus(tracks);
+    const onSwUpdate = () => refreshOfflineStatus(activeTracks);
     window.addEventListener('echovault:sw-offline-ready', onSwUpdate);
     window.addEventListener('echovault:sw-registered', onSwUpdate);
     return () => {
       window.removeEventListener('echovault:sw-offline-ready', onSwUpdate);
       window.removeEventListener('echovault:sw-registered', onSwUpdate);
     };
-  }, [tracks, refreshOfflineStatus]);
+  }, [activeTracks, refreshOfflineStatus]);
 
   // One-tap "Load Offline" handler (caches app shell, scripts, icons, artwork + verifies all songs)
   const handleLoadOffline = useCallback(async () => {
@@ -508,7 +574,7 @@ export default function App() {
     });
 
     try {
-      const snapshot = await prepareAppForOffline(tracks, setOfflineProgress);
+      const snapshot = await prepareAppForOffline(activeTracks, setOfflineProgress);
       setOfflineStatus(snapshot);
       await refreshLibraryFromDb();
       showToast(
@@ -520,7 +586,7 @@ export default function App() {
     } finally {
       setIsCachingOffline(false);
     }
-  }, [isCachingOffline, tracks, refreshLibraryFromDb, showToast]);
+  }, [isCachingOffline, activeTracks, refreshLibraryFromDb, showToast]);
 
   // Initial load & session restoration
   useEffect(() => {
@@ -602,8 +668,8 @@ export default function App() {
           shuffle,
           repeatMode,
           activeSection,
-          inspectorOpen,
-          inspectorMode,
+          sidebarOpen,
+          sidebarTab,
         };
         localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
       } catch {
@@ -618,8 +684,8 @@ export default function App() {
       shuffle,
       repeatMode,
       activeSection,
-      inspectorOpen,
-      inspectorMode,
+      sidebarOpen,
+      sidebarTab,
     ]
   );
 
@@ -627,22 +693,110 @@ export default function App() {
     persistSessionSnapshot();
   }, [persistSessionSnapshot]);
 
-  // Save exact second frequently while playing and immediately on refresh/hide
+  // Configure iPadOS / iOS native playback audio session & webkit-playsinline on mount
+  useEffect(() => {
+    ensurePlaybackAudioSession();
+    const audio = audioRef.current;
+    if (audio) {
+      audio.setAttribute('webkit-playsinline', 'true');
+      audio.setAttribute('playsinline', 'true');
+      audio.setAttribute('x-webkit-airplay', 'allow');
+    }
+  }, []);
+
+  // Save playback snapshot periodically only when visible, and flush immediately on hide/unload;
+  // resync UI & MediaSession accurately when returning to foreground on iPadOS.
   useEffect(() => {
     const interval = window.setInterval(() => {
-      if (isPlaying) persistSessionSnapshot();
-    }, 500);
+      if (isPlaying && !document.hidden) persistSessionSnapshot();
+    }, 4000);
     const onFlush = () => persistSessionSnapshot();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        persistSessionSnapshot();
+        return;
+      }
+      const audio = audioRef.current;
+      if (audio && audio.src) {
+        const actuallyPlaying = !audio.paused && !audio.ended;
+        setIsPlaying(actuallyPlaying);
+        setPlaybackTimeStore(audio.currentTime || 0);
+        setMediaSessionPlaybackState(actuallyPlaying ? 'playing' : 'paused');
+        const effectiveDur =
+          Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+        syncMediaSessionPositionState(effectiveDur, audio.currentTime || 0, audio.playbackRate || 1);
+        lastMediaPositionSyncRef.current = performance.now();
+      }
+    };
     window.addEventListener('beforeunload', onFlush);
     window.addEventListener('pagehide', onFlush);
-    document.addEventListener('visibilitychange', onFlush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('beforeunload', onFlush);
       window.removeEventListener('pagehide', onFlush);
-      document.removeEventListener('visibilitychange', onFlush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [isPlaying, persistSessionSnapshot]);
+  }, [isPlaying, duration, persistSessionSnapshot]);
+
+  // Pre-resolve the upcoming track's IndexedDB Blob URL so iPadOS background track transitions
+  // happen synchronously inside `onEnded` / Lock Screen `nexttrack` with zero async audio-session gap.
+  useEffect(() => {
+    let cancelled = false;
+
+    const releasePreloaded = () => {
+      if (preloadedNextRef.current) {
+        if (preloadedNextRef.current.url !== activeObjectUrlRef.current) {
+          URL.revokeObjectURL(preloadedNextRef.current.url);
+        }
+        preloadedNextRef.current = null;
+      }
+    };
+
+    if (queue.length <= 1 || currentIndex < 0) {
+      plannedNextIndexRef.current = -1;
+      releasePreloaded();
+      return;
+    }
+
+    let nextIdx = -1;
+    if (shuffle) {
+      let candidate = currentIndex;
+      while (candidate === currentIndex) {
+        candidate = Math.floor(Math.random() * queue.length);
+      }
+      nextIdx = candidate;
+    } else {
+      nextIdx = currentIndex < queue.length - 1 ? currentIndex + 1 : 0;
+    }
+
+    plannedNextIndexRef.current = nextIdx;
+    const nextTrack = queue[nextIdx];
+    if (!nextTrack) {
+      releasePreloaded();
+      return;
+    }
+
+    if (preloadedNextRef.current?.trackId === nextTrack.id) {
+      return;
+    }
+
+    (async () => {
+      try {
+        const blob = await getAudioBlob(nextTrack.id);
+        if (cancelled || !blob) return;
+        releasePreloaded();
+        const url = URL.createObjectURL(blob);
+        preloadedNextRef.current = { trackId: nextTrack.id, url };
+      } catch {
+        // Fallback loader handles it if preload fails
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [queue, currentIndex, shuffle]);
 
   // Sync isolated scrubber clock smoothly without re-rendering root <App>
   useEffect(() => {
@@ -650,10 +804,12 @@ export default function App() {
     let rafId = 0;
     let lastEmit = 0;
     const tick = (now: number) => {
-      const audio = audioRef.current;
-      if (audio && !audio.paused && Number.isFinite(audio.currentTime) && now - lastEmit >= 120) {
-        lastEmit = now;
-        setPlaybackTimeStore(audio.currentTime);
+      if (!document.hidden) {
+        const audio = audioRef.current;
+        if (audio && !audio.paused && Number.isFinite(audio.currentTime) && now - lastEmit >= 120) {
+          lastEmit = now;
+          setPlaybackTimeStore(audio.currentTime);
+        }
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -675,59 +831,71 @@ export default function App() {
     }
 
     (async () => {
-      const blob = await getAudioBlob(currentTrack.id);
-      if (cancelled) return;
-
-      if (!blob) {
-        showToast(`Audio data missing for "${currentTrack.title}".`, 'error');
-        setIsPlaying(false);
-        return;
+      let url: string | null = null;
+      if (preloadedNextRef.current?.trackId === currentTrack.id) {
+        url = preloadedNextRef.current.url;
+        preloadedNextRef.current = null;
+      } else {
+        const blob = await getAudioBlob(currentTrack.id);
+        if (cancelled) return;
+        if (!blob) {
+          showToast(`Audio data missing for "${currentTrack.title}".`, 'error');
+          setIsPlaying(false);
+          return;
+        }
+        url = URL.createObjectURL(blob);
       }
+      if (cancelled || !url) return;
 
       isTrackSwitchingRef.current = true;
       loadedTrackIdRef.current = currentTrack.id;
 
-      if (activeObjectUrlRef.current) {
-        URL.revokeObjectURL(activeObjectUrlRef.current);
-      }
-      const url = URL.createObjectURL(blob);
+      const prevUrl = activeObjectUrlRef.current;
       activeObjectUrlRef.current = url;
 
       const restoreTarget = pendingRestoreTimeRef.current;
       pendingRestoreTimeRef.current = null;
 
+      ensurePlaybackAudioSession();
       audio.src = url;
-      audio.load();
+      if (prevUrl && prevUrl !== url) {
+        window.setTimeout(() => URL.revokeObjectURL(prevUrl), 250);
+      }
+
       resetPlaybackTimeStore(restoreTarget ?? 0);
       setDuration(currentTrack.duration || 0);
 
-      if (audio.readyState < 1) {
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            audio.removeEventListener('loadedmetadata', done);
-            audio.removeEventListener('error', done);
-            resolve();
-          };
-          audio.addEventListener('loadedmetadata', done, { once: true });
-          audio.addEventListener('error', done, { once: true });
-        });
-      }
-      if (cancelled) return;
-
-      const actualDur =
-        Number.isFinite(audio.duration) && audio.duration > 0
-          ? audio.duration
-          : currentTrack.duration;
-      if (actualDur > 0) setDuration(actualDur);
-
       if (restoreTarget !== null && restoreTarget > 0) {
+        if (audio.readyState < 1) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              audio.removeEventListener('loadedmetadata', done);
+              audio.removeEventListener('error', done);
+              resolve();
+            };
+            audio.addEventListener('loadedmetadata', done, { once: true });
+            audio.addEventListener('error', done, { once: true });
+          });
+        }
+        if (cancelled) return;
+
+        const actualDur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : currentTrack.duration;
+        if (actualDur > 0) setDuration(actualDur);
+
         const clamped = Math.min(restoreTarget, Math.max(0, actualDur - 0.35));
         audio.currentTime = clamped;
         resetPlaybackTimeStore(clamped);
       }
 
+      const effectiveDur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : currentTrack.duration || 0;
       syncMediaSessionPositionState(
-        actualDur,
+        effectiveDur,
         audio.currentTime || 0,
         audio.playbackRate || 1
       );
@@ -738,8 +906,10 @@ export default function App() {
       if (shouldAutoPlayRef.current && !userPausedRef.current) {
         const startPlayback = async () => {
           try {
+            ensurePlaybackAudioSession();
             await audio.play();
             setIsPlaying(true);
+            setMediaSessionPlaybackState('playing');
             const updated: TrackRecord = {
               ...currentTrack,
               playCount: (currentTrack.playCount || 0) + 1,
@@ -760,6 +930,7 @@ export default function App() {
               removeUnlockListeners = null;
             }
             if (!userPausedRef.current && audio.paused) {
+              ensurePlaybackAudioSession();
               audio.play().then(() => setIsPlaying(true)).catch(() => {});
             }
           };
@@ -794,6 +965,9 @@ export default function App() {
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
       }
+      if (preloadedNextRef.current) {
+        URL.revokeObjectURL(preloadedNextRef.current.url);
+      }
       cleanupMediaSessionArtwork();
     };
   }, []);
@@ -819,10 +993,12 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio) return;
 
-    if (!currentTrack && tracks.length > 0) {
+    ensurePlaybackAudioSession();
+
+    if (!currentTrack && activeTracks.length > 0) {
       userPausedRef.current = false;
       shouldAutoPlayRef.current = true;
-      setQueue(tracks);
+      setQueue(activeTracks);
       setCurrentIndex(0);
       return;
     }
@@ -847,7 +1023,7 @@ export default function App() {
         showToast('Playback blocked by browser. Tap Play again.', 'error');
       }
     }
-  }, [currentTrack, tracks, duration, showToast, persistSessionSnapshot]);
+  }, [currentTrack, activeTracks, duration, showToast, persistSessionSnapshot]);
 
   const handlePauseAction = useCallback(() => {
     const audio = audioRef.current;
@@ -874,10 +1050,10 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio) return;
 
-    if (!currentTrack && tracks.length > 0) {
+    if (!currentTrack && activeTracks.length > 0) {
       userPausedRef.current = false;
       shouldAutoPlayRef.current = true;
-      setQueue(tracks);
+      setQueue(activeTracks);
       setCurrentIndex(0);
       return;
     }
@@ -887,7 +1063,7 @@ export default function App() {
     } else {
       handlePauseAction();
     }
-  }, [currentTrack, tracks, handlePlayAction, handlePauseAction]);
+  }, [currentTrack, activeTracks, handlePlayAction, handlePauseAction]);
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
@@ -897,6 +1073,7 @@ export default function App() {
     if (queue.length === 1) {
       const audio = audioRef.current;
       if (audio) {
+        ensurePlaybackAudioSession();
         audio.currentTime = 0;
         resetPlaybackTimeStore(0);
         audio.play().then(() => setIsPlaying(true)).catch(() => {});
@@ -904,21 +1081,75 @@ export default function App() {
       return;
     }
 
-    if (shuffle) {
-      let nextIdx = currentIndex;
+    let nextIdx: number;
+    if (
+      plannedNextIndexRef.current >= 0 &&
+      plannedNextIndexRef.current < queue.length &&
+      plannedNextIndexRef.current !== currentIndex
+    ) {
+      nextIdx = plannedNextIndexRef.current;
+    } else if (shuffle) {
+      nextIdx = currentIndex;
       while (nextIdx === currentIndex) {
         nextIdx = Math.floor(Math.random() * queue.length);
       }
+    } else if (currentIndex < queue.length - 1) {
+      nextIdx = currentIndex + 1;
+    } else {
+      nextIdx = 0;
+    }
+
+    const nextTrack = queue[nextIdx];
+    const audio = audioRef.current;
+
+    // Synchronous zero-gap handoff when preloaded URL is ready (essential for iPadOS background playback)
+    if (audio && nextTrack && preloadedNextRef.current?.trackId === nextTrack.id) {
+      const nextUrl = preloadedNextRef.current.url;
+      preloadedNextRef.current = null;
+      const prevUrl = activeObjectUrlRef.current;
+
+      isTrackSwitchingRef.current = true;
+      loadedTrackIdRef.current = nextTrack.id;
+      activeObjectUrlRef.current = nextUrl;
+
+      ensurePlaybackAudioSession();
+      audio.src = nextUrl;
+      resetPlaybackTimeStore(0);
+      setDuration(nextTrack.duration || 0);
+      updateMediaSessionMetadata(nextTrack);
+      setMediaSessionPlaybackState('playing');
+      syncMediaSessionPositionState(nextTrack.duration || 0, 0, audio.playbackRate || 1);
+      lastMediaPositionSyncRef.current = performance.now();
+
+      audio
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          const updated: TrackRecord = {
+            ...nextTrack,
+            playCount: (nextTrack.playCount || 0) + 1,
+            lastPlayedAt: Date.now(),
+          };
+          updateTrack(updated).catch(() => {});
+        })
+        .catch(() => {
+          setIsPlaying(false);
+          setMediaSessionPlaybackState('paused');
+        })
+        .finally(() => {
+          isTrackSwitchingRef.current = false;
+        });
+
+      if (prevUrl && prevUrl !== nextUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(prevUrl), 350);
+      }
+
       setCurrentIndex(nextIdx);
       return;
     }
 
-    if (currentIndex < queue.length - 1) {
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      setCurrentIndex(0);
-    }
-  }, [queue.length, shuffle, currentIndex]);
+    setCurrentIndex(nextIdx);
+  }, [queue, shuffle, currentIndex]);
 
   const handlePrev = useCallback(() => {
     const audio = audioRef.current;
@@ -932,6 +1163,7 @@ export default function App() {
     userPausedRef.current = false;
     shouldAutoPlayRef.current = true;
     if (queue.length === 1 && audio) {
+      ensurePlaybackAudioSession();
       audio.currentTime = 0;
       resetPlaybackTimeStore(0);
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
@@ -976,6 +1208,7 @@ export default function App() {
     const audio = audioRef.current;
     if (repeatMode === 'one' && audio) {
       userPausedRef.current = false;
+      ensurePlaybackAudioSession();
       audio.currentTime = 0;
       resetPlaybackTimeStore(0);
       syncMediaSessionPositionState(
@@ -987,8 +1220,16 @@ export default function App() {
       audio.play().then(() => setIsPlaying(true)).catch(() => {});
       return;
     }
+    if (repeatMode === 'off' && !shuffle && currentIndex >= queue.length - 1) {
+      userPausedRef.current = true;
+      shouldAutoPlayRef.current = false;
+      setIsPlaying(false);
+      setMediaSessionPlaybackState('paused');
+      persistSessionSnapshot({ currentTime: 0, wasPlaying: false });
+      return;
+    }
     handleNext();
-  }, [repeatMode, duration, handleNext]);
+  }, [repeatMode, shuffle, currentIndex, queue.length, duration, handleNext, persistSessionSnapshot]);
 
   // Media Session Hardware/Lockscreen & iPad Notification Center Controls
   useEffect(() => {
@@ -1076,12 +1317,17 @@ export default function App() {
       } else if (e.code === 'KeyM') {
         setIsMuted((m) => !m);
       } else if (e.code === 'KeyL') {
-        setInspectorMode('lyrics');
-        setInspectorOpen((v) => !v);
+        if (e.shiftKey && currentTrack) {
+          setFullscreenLyricsOpen((v) => !v);
+        } else {
+          setSidebarOpen(true);
+          setSidebarTab((prev) => (prev === 'lyrics' ? 'library' : 'lyrics'));
+        }
       } else if (e.code === 'KeyF' && currentTrack) {
         setNowPlayingOpen((v) => !v);
       } else if (e.code === 'Escape') {
         setSettingsOpen(false);
+        setFullscreenLyricsOpen(false);
         setNowPlayingOpen(false);
         setMobileMenuOpen(false);
       }
@@ -1132,11 +1378,22 @@ export default function App() {
         }
         return false;
       }
-      if (autoLyricInFlightRef.current.has(track.id)) return false;
+      if (options?.silent) {
+        if (autoLyricInFlightRef.current.has(track.id) || manualLyricInFlightRef.current.has(track.id)) {
+          return false;
+        }
+      } else if (manualLyricInFlightRef.current.has(track.id)) {
+        return false;
+      }
+
+      const fetchSeq = (lyricFetchSeqRef.current[track.id] ?? 0) + 1;
+      lyricFetchSeqRef.current[track.id] = fetchSeq;
 
       autoLyricAttemptedRef.current.add(track.id);
-      autoLyricInFlightRef.current.add(track.id);
-      if (!options?.silent) {
+      if (options?.silent) {
+        autoLyricInFlightRef.current.add(track.id);
+      } else {
+        manualLyricInFlightRef.current.add(track.id);
         setFetchingLyricsTrackId(track.id);
         setFetchingLyricsSourceLabel(
           strictSingle
@@ -1156,6 +1413,9 @@ export default function App() {
             preferredSource: targetSource,
             sourceOnly: strictSingle,
           });
+          if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
+            return false;
+          }
           if (wRes.updatedTrack) {
             const finalized = wRes.updatedTrack;
             setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
@@ -1317,13 +1577,20 @@ export default function App() {
         }
         return false;
       } finally {
-        autoLyricInFlightRef.current.delete(track.id);
-        updateLyricsQueueState((prev) =>
-          prev.activeTrackId === track.id ? { ...prev, activeTrackId: null } : prev
-        );
-        if (!options?.silent) {
+        if (options?.silent) {
+          autoLyricInFlightRef.current.delete(track.id);
+        } else {
+          manualLyricInFlightRef.current.delete(track.id);
           setFetchingLyricsTrackId((prev) => (prev === track.id ? null : prev));
           setFetchingLyricsSourceLabel(null);
+        }
+        if (
+          !autoLyricInFlightRef.current.has(track.id) &&
+          !manualLyricInFlightRef.current.has(track.id)
+        ) {
+          updateLyricsQueueState((prev) =>
+            prev.activeTrackId === track.id ? { ...prev, activeTrackId: null } : prev
+          );
         }
       }
     },
@@ -1349,7 +1616,7 @@ export default function App() {
   const handleRetryMissingLyrics = useCallback(() => {
     const missingIds: string[] = [];
     for (const t of tracksRef.current) {
-      if (!t.isSample && !lyricsMapRef.current[t.id]) {
+      if (!t.isSample && !t.deletedAt && !lyricsMapRef.current[t.id]) {
         autoLyricAttemptedRef.current.delete(t.id);
         missingIds.push(t.id);
       }
@@ -1399,7 +1666,7 @@ export default function App() {
   const handleRetryMissingWaves = useCallback(() => {
     const missingIds: string[] = [];
     for (const t of tracksRef.current) {
-      if (!t.isSample && !waveReadyIdsRef.current[t.id]) {
+      if (!t.isSample && !t.deletedAt && !waveReadyIdsRef.current[t.id]) {
         waveAttemptedRef.current.delete(t.id);
         missingIds.push(t.id);
       }
@@ -1418,11 +1685,11 @@ export default function App() {
 
   // Automatically preload 60 FPS beat wave animations in Web Worker (yielding to UI scroll/gestures)
   useEffect(() => {
-    if (isLoadingLibrary || tracks.length === 0) return;
+    if (isLoadingLibrary || activeTracks.length === 0) return;
     if (waveQueuePaused) return;
     if (waveBatchRunningRef.current) return;
 
-    const hasPending = tracks.some(
+    const hasPending = activeTracks.some(
       (t) =>
         !t.isSample &&
         !waveReadyIdsRef.current[t.id] &&
@@ -1436,6 +1703,17 @@ export default function App() {
     (async () => {
       try {
         while (isMountedRef.current && !waveQueuePausedRef.current) {
+          if (document.hidden) {
+            await new Promise<void>((resolve) => {
+              const onVis = () => {
+                if (!document.hidden) {
+                  document.removeEventListener('visibilitychange', onVis);
+                  resolve();
+                }
+              };
+              document.addEventListener('visibilitychange', onVis);
+            });
+          }
           await waitForUiIdle();
           if (!isMountedRef.current || waveQueuePausedRef.current) break;
 
@@ -1445,6 +1723,7 @@ export default function App() {
                 (t) =>
                   t.id === activeId &&
                   !t.isSample &&
+                  !t.deletedAt &&
                   !waveReadyIdsRef.current[t.id] &&
                   !waveAttemptedRef.current.has(t.id)
               )
@@ -1529,15 +1808,15 @@ export default function App() {
         updateWaveQueueState({ isPreloading: false, activeTrackId: null });
       }
     })();
-  }, [isLoadingLibrary, tracks, waveQueuePaused, wavePreloadTrigger, currentTrack?.id, visualizerOpen, nowPlayingOpen]);
+  }, [isLoadingLibrary, activeTracks, waveQueuePaused, wavePreloadTrigger, currentTrack?.id, visualizerOpen, nowPlayingOpen]);
 
   // Automatically search and save lyrics offline in background worker (never blocks UI scroll/animations)
   useEffect(() => {
-    if (isLoadingLibrary || !isOnline || tracks.length === 0) return;
+    if (isLoadingLibrary || !isOnline || activeTracks.length === 0) return;
     if (lyricsQueuePaused) return;
     if (batchAutoSyncRunningRef.current) return;
 
-    const hasPending = tracks.some(
+    const hasPending = activeTracks.some(
       (t) =>
         !t.isSample &&
         !lyricsMapRef.current[t.id] &&
@@ -1552,6 +1831,17 @@ export default function App() {
       let savedCount = 0;
       try {
         while (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
+          if (document.hidden) {
+            await new Promise<void>((resolve) => {
+              const onVis = () => {
+                if (!document.hidden) {
+                  document.removeEventListener('visibilitychange', onVis);
+                  resolve();
+                }
+              };
+              document.addEventListener('visibilitychange', onVis);
+            });
+          }
           await waitForUiIdle();
           if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
 
@@ -1589,7 +1879,7 @@ export default function App() {
   }, [
     isLoadingLibrary,
     isOnline,
-    tracks,
+    activeTracks,
     lyricsQueuePaused,
     lyricsSyncTrigger,
     handleFetchOnlineLyrics,
@@ -1667,7 +1957,7 @@ export default function App() {
         try {
           const rawText = await file.text();
           const probe = parseLyricsFile(rawText, file.name, '__probe__', 180);
-          const matchedTrack = matchLyricToTrack(file.name, probe.metadata, tracks);
+          const matchedTrack = matchLyricToTrack(file.name, probe.metadata, activeTracks);
           if (matchedTrack) {
             const finalRec = parseLyricsFile(
               rawText,
@@ -1696,7 +1986,7 @@ export default function App() {
         );
       }
     },
-    [tracks, refreshLibraryFromDb, showToast]
+    [activeTracks, refreshLibraryFromDb, showToast]
   );
 
   const handleUpdateLyricOffset = useCallback(
@@ -1818,83 +2108,166 @@ export default function App() {
     [currentIndex, showToast]
   );
 
+  const removeTrackFromActiveQueue = useCallback((trackId: string) => {
+    const prevQueue = queueRef.current;
+    const prevIndex = currentIndexRef.current;
+    if (!prevQueue.some((t) => t.id === trackId)) return;
+
+    const activeTrack = prevIndex >= 0 && prevIndex < prevQueue.length ? prevQueue[prevIndex] : null;
+    const filtered = prevQueue.filter((t) => t.id !== trackId);
+
+    setQueue(filtered);
+
+    if (activeTrack?.id === trackId) {
+      loadedTrackIdRef.current = null;
+      if (filtered.length === 0) {
+        userPausedRef.current = true;
+        shouldAutoPlayRef.current = false;
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
+        resetPlaybackTimeStore(0);
+        setIsPlaying(false);
+        setDuration(0);
+        setCurrentIndex(-1);
+        setMediaSessionPlaybackState('none');
+      } else {
+        setCurrentIndex(Math.min(Math.max(0, prevIndex), filtered.length - 1));
+      }
+    } else if (activeTrack) {
+      const newIdx = filtered.findIndex((t) => t.id === activeTrack.id);
+      setCurrentIndex(newIdx);
+    }
+  }, []);
+
   const handleRestoreTrack = useCallback(
     async (trackId: string) => {
-      const target = tracksRef.current.find((t) => t.id === trackId);
-      await restoreTrack(trackId);
-      await refreshLibraryFromDb();
-      showToast(target ? `Restored "${target.title}" to your library.` : 'Song restored from Recycle Bin.');
+      try {
+        const target = tracksRef.current.find((t) => t.id === trackId);
+        const restored = await restoreTrack(trackId);
+        await refreshLibraryFromDb();
+        if (restored) {
+          showToast(
+            target ? `Restored "${target.title}" to your library.` : 'Song restored from Recycle Bin.'
+          );
+        }
+      } catch (err) {
+        console.error('Restore track error:', err);
+        showToast('Could not restore song from Recycle Bin.', 'error');
+      }
     },
     [refreshLibraryFromDb, showToast]
   );
 
   const handleDeleteTrack = useCallback(
     async (trackId: string) => {
-      const target = tracksRef.current.find((t) => t.id === trackId);
-      await softDeleteTrack(trackId);
-      setQueue((prev) => {
-        const filtered = prev.filter((t) => t.id !== trackId);
-        if (currentTrack?.id === trackId) {
-          loadedTrackIdRef.current = null;
-          if (filtered.length === 0) {
-            userPausedRef.current = true;
-            shouldAutoPlayRef.current = false;
-            if (audioRef.current) audioRef.current.pause();
-            setIsPlaying(false);
-            setCurrentIndex(-1);
-          } else {
-            setCurrentIndex(0);
+      try {
+        const target = tracksRef.current.find((t) => t.id === trackId);
+        const trashed = await softDeleteTrack(trackId);
+        if (!trashed) {
+          showToast('Track could not be moved to Recycle Bin.', 'error');
+          return;
+        }
+        removeTrackFromActiveQueue(trackId);
+        setSyncEditorTrack((prev) => (prev?.id === trackId ? null : prev));
+        await refreshLibraryFromDb();
+        showToast(
+          target ? `Moved "${target.title}" to Recycle Bin.` : 'Moved song to Recycle Bin.',
+          'info',
+          {
+            label: 'Undo',
+            onAction: () => {
+              void handleRestoreTrack(trackId);
+            },
           }
-        } else if (currentTrack) {
-          const newIdx = filtered.findIndex((t) => t.id === currentTrack.id);
-          setCurrentIndex(newIdx);
-        }
-        return filtered;
-      });
-      await refreshLibraryFromDb();
-      showToast(
-        target ? `Moved "${target.title}" to Recycle Bin.` : 'Moved song to Recycle Bin.',
-        'info',
-        {
-          label: 'Undo',
-          onAction: () => {
-            void handleRestoreTrack(trackId);
-          },
-        }
-      );
+        );
+      } catch (err) {
+        console.error('Soft delete track error:', err);
+        showToast('Could not move song to Recycle Bin.', 'error');
+      }
     },
-    [currentTrack, handleRestoreTrack, refreshLibraryFromDb, showToast]
+    [handleRestoreTrack, refreshLibraryFromDb, removeTrackFromActiveQueue, showToast]
   );
 
   const handlePermanentDeleteTrack = useCallback(
     async (trackId: string) => {
-      const target = tracksRef.current.find((t) => t.id === trackId);
-      await deleteTrack(trackId);
-      await refreshLibraryFromDb();
-      showToast(
-        target
-          ? `Permanently deleted "${target.title}".`
-          : 'Track permanently deleted from offline storage.'
-      );
+      try {
+        const target = tracksRef.current.find((t) => t.id === trackId);
+        await deleteTrack(trackId);
+        removeTrackFromActiveQueue(trackId);
+        autoLyricAttemptedRef.current.delete(trackId);
+        waveAttemptedRef.current.delete(trackId);
+        setFailedSourcesByTrack((prev) => {
+          if (!(trackId in prev)) return prev;
+          const next = { ...prev };
+          delete next[trackId];
+          return next;
+        });
+        await refreshLibraryFromDb();
+        showToast(
+          target
+            ? `Permanently deleted "${target.title}".`
+            : 'Track permanently deleted from offline storage.'
+        );
+      } catch (err) {
+        console.error('Permanent delete track error:', err);
+        showToast('Could not permanently delete song.', 'error');
+      }
     },
-    [refreshLibraryFromDb, showToast]
+    [refreshLibraryFromDb, removeTrackFromActiveQueue, showToast]
   );
 
   const handleRestoreAllTrashed = useCallback(async () => {
-    const count = await restoreAllTrashedTracks();
-    await refreshLibraryFromDb();
-    if (count > 0) {
-      showToast(`Restored ${count} ${count === 1 ? 'song' : 'songs'} from Recycle Bin.`);
+    try {
+      const count = await restoreAllTrashedTracks();
+      await refreshLibraryFromDb();
+      if (count > 0) {
+        showToast(`Restored ${count} ${count === 1 ? 'song' : 'songs'} from Recycle Bin.`);
+      } else {
+        showToast('Recycle Bin is already empty.');
+      }
+    } catch (err) {
+      console.error('Restore all trashed error:', err);
+      showToast('Could not restore songs from Recycle Bin.', 'error');
     }
   }, [refreshLibraryFromDb, showToast]);
 
   const handleEmptyRecycleBin = useCallback(async () => {
-    const count = await emptyRecycleBin();
-    await refreshLibraryFromDb();
-    if (count > 0) {
-      showToast(`Permanently deleted ${count} ${count === 1 ? 'song' : 'songs'} from Recycle Bin.`);
+    try {
+      const deletedIds = await emptyRecycleBin();
+      for (const id of deletedIds) {
+        removeTrackFromActiveQueue(id);
+        autoLyricAttemptedRef.current.delete(id);
+        waveAttemptedRef.current.delete(id);
+      }
+      if (deletedIds.length > 0) {
+        setFailedSourcesByTrack((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const id of deletedIds) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      await refreshLibraryFromDb();
+      if (deletedIds.length > 0) {
+        showToast(
+          `Permanently deleted ${deletedIds.length} ${deletedIds.length === 1 ? 'song' : 'songs'} from Recycle Bin.`
+        );
+      } else {
+        showToast('Recycle Bin is already empty.');
+      }
+    } catch (err) {
+      console.error('Empty recycle bin error:', err);
+      showToast('Could not empty Recycle Bin.', 'error');
     }
-  }, [refreshLibraryFromDb, showToast]);
+  }, [refreshLibraryFromDb, removeTrackFromActiveQueue, showToast]);
 
   const handleDownloadTrack = useCallback(
     async (track: TrackRecord) => {
@@ -2074,9 +2447,7 @@ export default function App() {
         onEnded={handleAudioEnded}
         onPlay={(e) => {
           const audioEl = e.currentTarget;
-          if (!currentWaveAnimation) {
-            ensureAudioAnalyser(audioRef.current);
-          }
+          ensurePlaybackAudioSession();
           setIsPlaying(true);
           setMediaSessionPlaybackState('playing');
           const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
@@ -2086,9 +2457,26 @@ export default function App() {
         }}
         onPause={(e) => {
           const audioEl = e.currentTarget;
-          if (!userPausedRef.current && !audioEl.ended && !isTrackSwitchingRef.current && audioEl.src) {
+          if (isTrackSwitchingRef.current) {
+            return;
+          }
+          // When visible on screen, recover from transient Safari decode pauses unless user paused.
+          // When hidden/minimized on iPadOS, respect OS/Lock Screen/interruption pauses cleanly.
+          if (
+            !document.hidden &&
+            !userPausedRef.current &&
+            !audioEl.ended &&
+            audioEl.src
+          ) {
             window.setTimeout(() => {
-              if (!userPausedRef.current && audioEl.paused && !audioEl.ended && !isTrackSwitchingRef.current) {
+              if (
+                !document.hidden &&
+                !userPausedRef.current &&
+                audioEl.paused &&
+                !audioEl.ended &&
+                !isTrackSwitchingRef.current
+              ) {
+                ensurePlaybackAudioSession();
                 audioEl.play().catch(() => {
                   setIsPlaying(false);
                   setMediaSessionPlaybackState('paused');
@@ -2102,23 +2490,31 @@ export default function App() {
           const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
           syncMediaSessionPositionState(d, audioEl.currentTime || 0, audioEl.playbackRate || 1);
           lastMediaPositionSyncRef.current = performance.now();
-          persistSessionSnapshot();
+          persistSessionSnapshot({ currentTime: audioEl.currentTime, wasPlaying: false });
         }}
       />
 
       {/* Main iPad Split-View Shell */}
       <div
         className={`flex min-h-0 flex-1 overflow-hidden ${
-          visualizerOpen || nowPlayingOpen ? 'invisible pointer-events-none' : ''
+          visualizerOpen || nowPlayingOpen || fullscreenLyricsOpen
+            ? 'invisible pointer-events-none'
+            : ''
         }`}
       >
         <Sidebar
+          activeTab={sidebarTab}
+          onChangeTab={setSidebarTab}
+          isDesktopOpen={sidebarOpen}
+          onExpandDesktop={() => setSidebarOpen(true)}
+          onCollapseDesktop={() => setSidebarOpen(false)}
           activeSection={activeSection}
           trackCount={activeTracks.length}
           favoriteCount={favoriteCount}
           trashCount={trashedTracks.length}
           totalVaultBytes={storageBreakdown.totalVaultBytes}
           activeTheme={activeTheme}
+          dynamicPalette={dynamicPalette}
           onSelectTheme={setActiveTheme}
           offlineStatus={offlineStatus}
           isCachingOffline={isCachingOffline}
@@ -2132,18 +2528,83 @@ export default function App() {
             navigateTo({ section: sec, album: null, artist: null });
           }}
           onTriggerImportAudio={() => audioInputRef.current?.click()}
+          queue={queue}
+          currentIndex={currentIndex}
+          currentTrack={currentTrack}
+          currentLyric={currentLyric}
+          preloadedAnimation={currentWaveAnimation}
+          audioRef={audioRef}
+          isPlaying={isPlaying}
+          combineCircleAndLyrics={combineCircleAndLyrics}
+          onToggleCombineCircleAndLyrics={handleToggleCombineCircleAndLyrics}
+          onTogglePlay={handleTogglePlay}
+          isFetchingOnlineLyrics={Boolean(
+            currentTrack && fetchingLyricsTrackId === currentTrack.id
+          )}
+          fetchingSourceLabel={fetchingLyricsSourceLabel}
+          defaultLyricsSource={defaultLyricsSource}
+          failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
+          onJumpToQueueIndex={(idx) => {
+            userPausedRef.current = false;
+            shouldAutoPlayRef.current = true;
+            if (idx === currentIndex && audioRef.current) {
+              ensurePlaybackAudioSession();
+              audioRef.current.currentTime = 0;
+              audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+              return;
+            }
+            setCurrentIndex(idx);
+          }}
+          onMoveQueueItem={(from, to) => {
+            setQueue((prev) => {
+              const copy = [...prev];
+              const [item] = copy.splice(from, 1);
+              copy.splice(to, 0, item);
+              if (currentIndex === from) setCurrentIndex(to);
+              else if (from < currentIndex && to >= currentIndex) setCurrentIndex(currentIndex - 1);
+              else if (from > currentIndex && to <= currentIndex) setCurrentIndex(currentIndex + 1);
+              return copy;
+            });
+          }}
+          onRemoveQueueItem={(idx) => {
+            setQueue((prev) => prev.filter((_, i) => i !== idx));
+            if (idx < currentIndex) setCurrentIndex((c) => c - 1);
+          }}
+          onClearUpNext={() => {
+            if (currentTrack) {
+              setQueue([currentTrack]);
+              setCurrentIndex(0);
+            }
+          }}
+          onSeek={handleSeek}
+          onImportLyricFile={handleImportSingleLyricFile}
+          onFetchOnlineLyrics={(track, opts) => {
+            void handleFetchOnlineLyrics(track, opts);
+          }}
+          onUpdateOffset={handleUpdateLyricOffset}
+          onRemoveLyrics={handleRemoveLyrics}
+          onOpenSyncEditor={() => {
+            if (currentTrack) setSyncEditorTrack(currentTrack);
+          }}
+          onOpenNowPlaying={() => {
+            setRequestedNowPlayingPane({ pane: 'lyrics', seq: Date.now() });
+            setNowPlayingOpen(true);
+          }}
+          onOpenFullscreenLyrics={() => {
+            if (currentTrack) setFullscreenLyricsOpen(true);
+          }}
         />
 
-        {/* Center Library Workspace */}
+        {/* Spacious Main Library Workspace */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-ev-bg">
           {/* Clean, Uncluttered Top Bar: Search + Settings */}
-          <header className="pt-safe relative z-30 flex shrink-0 items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/90 px-5 py-3.5 backdrop-blur-md sm:px-8">
+          <header className="pt-safe relative z-30 flex shrink-0 items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/90 px-5 pb-3.5 backdrop-blur-md sm:px-8">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-ev-border bg-ev-surface text-ev-text hover:bg-ev-hover lg:hidden"
-                aria-label="Open navigation sidebar"
+                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-ev-border bg-ev-surface text-ev-text hover:bg-ev-hover lg:hidden"
+                aria-label="Open sidebar"
               >
                 <Menu className="h-5 w-5" />
               </button>
@@ -2198,9 +2659,9 @@ export default function App() {
             onScrollCapture={() => markUiInteraction(380)}
             onWheelCapture={() => markUiInteraction(380)}
             onTouchMoveCapture={() => markUiInteraction(420)}
-            className="ev-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-7"
+            className="ev-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-8"
           >
-            <div className="mx-auto max-w-5xl pb-8">
+            <div className="mx-auto max-w-6xl pb-8">
               {isLoadingLibrary ? (
                 <div className="space-y-4">
                   <div className="h-36 animate-pulse rounded-2xl bg-ev-surface" />
@@ -2284,7 +2745,7 @@ export default function App() {
                         }}
                         onOpenSyncEditorForTrack={(track) => {
                           if (currentTrack?.id !== track.id) {
-                            handlePlayTrack(track, tracks);
+                            handlePlayTrack(track, activeTracks);
                           }
                           setSyncEditorTrack(track);
                         }}
@@ -2316,78 +2777,6 @@ export default function App() {
           </main>
         </div>
 
-        {/* Right Split-View Inspector (Live Lyrics / Queue) on iPad Landscape 1024px+ & Desktop */}
-        <AnimatePresence initial={false}>
-          {inspectorOpen && (
-            <motion.div
-              key="right-inspector"
-              initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 'auto', opacity: 1 }}
-              exit={{ width: 0, opacity: 0 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 36 }}
-              className="hidden lg:flex h-full overflow-hidden shrink-0"
-            >
-              <QueuePanel
-              mode={inspectorMode}
-              onChangeMode={setInspectorMode}
-              queue={queue}
-              currentIndex={currentIndex}
-              currentTrack={currentTrack}
-              currentLyric={currentLyric}
-              audioRef={audioRef}
-              isPlaying={isPlaying}
-              isFetchingOnlineLyrics={Boolean(
-                currentTrack && fetchingLyricsTrackId === currentTrack.id
-              )}
-              fetchingSourceLabel={fetchingLyricsSourceLabel}
-              defaultLyricsSource={defaultLyricsSource}
-              failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
-              onJumpToQueueIndex={(idx) => {
-                userPausedRef.current = false;
-                shouldAutoPlayRef.current = true;
-                if (idx === currentIndex && audioRef.current) {
-                  audioRef.current.currentTime = 0;
-                  audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-                  return;
-                }
-                setCurrentIndex(idx);
-              }}
-              onMoveQueueItem={(from, to) => {
-                setQueue((prev) => {
-                  const copy = [...prev];
-                  const [item] = copy.splice(from, 1);
-                  copy.splice(to, 0, item);
-                  if (currentIndex === from) setCurrentIndex(to);
-                  else if (from < currentIndex && to >= currentIndex) setCurrentIndex(currentIndex - 1);
-                  else if (from > currentIndex && to <= currentIndex) setCurrentIndex(currentIndex + 1);
-                  return copy;
-                });
-              }}
-              onRemoveQueueItem={(idx) => {
-                setQueue((prev) => prev.filter((_, i) => i !== idx));
-                if (idx < currentIndex) setCurrentIndex((c) => c - 1);
-              }}
-              onClearUpNext={() => {
-                if (currentTrack) {
-                  setQueue([currentTrack]);
-                  setCurrentIndex(0);
-                }
-              }}
-              onSeek={handleSeek}
-              onImportLyricFile={handleImportSingleLyricFile}
-              onFetchOnlineLyrics={(track, opts) => {
-                void handleFetchOnlineLyrics(track, opts);
-              }}
-              onUpdateOffset={handleUpdateLyricOffset}
-              onRemoveLyrics={handleRemoveLyrics}
-              onOpenSyncEditor={() => {
-                if (currentTrack) setSyncEditorTrack(currentTrack);
-              }}
-              onClose={() => setInspectorOpen(false)}
-            />
-            </motion.div>
-          )}
-        </AnimatePresence>
       </div>
 
       {/* Persistent Dock Mini-Player */}
@@ -2402,8 +2791,8 @@ export default function App() {
         isMuted={isMuted}
         shuffle={shuffle}
         repeatMode={repeatMode}
-        inspectorOpen={inspectorOpen}
-        inspectorMode={inspectorMode}
+        inspectorOpen={sidebarOpen}
+        inspectorMode={sidebarTab}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -2423,9 +2812,6 @@ export default function App() {
           setNowPlayingOpen(true);
         }}
         onOpenVisualizer={() => {
-          if (!currentWaveAnimation) {
-            ensureAudioAnalyser(audioRef.current);
-          }
           setVisualizerOpen((prev) => !prev);
         }}
         onToggleInspector={(mode) => {
@@ -2437,38 +2823,96 @@ export default function App() {
             setNowPlayingOpen(true);
             return;
           }
-          if (inspectorOpen && inspectorMode === mode) {
-            setInspectorOpen(false);
+          if (sidebarOpen && sidebarTab === mode) {
+            setSidebarTab('library');
           } else {
-            setInspectorMode(mode);
-            setInspectorOpen(true);
+            setSidebarTab(mode);
+            setSidebarOpen(true);
           }
         }}
       />
 
-      {/* Full-Screen Animated Now Playing Overlay */}
+      {/* Full-Screen Animated Music Circle (optionally combined with synchronized lyrics) */}
       <CircularWaveVisualizer
         isOpen={visualizerOpen}
         track={currentTrack}
+        lyric={currentLyric}
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
+        dynamicPalette={dynamicPalette}
         isPreloadingTrack={Boolean(
           currentTrack && !waveReadyIds[currentTrack.id]
         )}
         isPlaying={isPlaying}
         duration={duration}
+        combineCircleAndLyrics={combineCircleAndLyrics}
+        onToggleCombineCircleAndLyrics={handleToggleCombineCircleAndLyrics}
+        isFetchingOnlineLyrics={Boolean(
+          currentTrack && fetchingLyricsTrackId === currentTrack.id
+        )}
+        fetchingSourceLabel={fetchingLyricsSourceLabel}
+        defaultLyricsSource={defaultLyricsSource}
+        failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
         onClose={() => setVisualizerOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
         onSeek={handleSeek}
         onToggleFavorite={handleToggleFavorite}
+        onImportLyricFile={handleImportSingleLyricFile}
+        onFetchOnlineLyrics={(track, opts) => {
+          void handleFetchOnlineLyrics(track, opts);
+        }}
+        onUpdateOffset={handleUpdateLyricOffset}
+        onRemoveLyrics={handleRemoveLyrics}
+        onOpenSyncEditor={() => {
+          if (currentTrack) setSyncEditorTrack(currentTrack);
+        }}
+        onOpenFullscreenLyrics={() => {
+          if (currentTrack) setFullscreenLyricsOpen(true);
+        }}
+      />
+
+      {/* Edge-to-Edge Fullscreen Lyrics Overlay (with extremely blurred artwork backdrop & optional Music Circle) */}
+      <FullscreenLyricsOverlay
+        isOpen={fullscreenLyricsOpen}
+        track={currentTrack}
+        lyric={currentLyric}
+        audioRef={audioRef}
+        preloadedAnimation={currentWaveAnimation}
+        dynamicPalette={dynamicPalette}
+        isPlaying={isPlaying}
+        duration={duration}
+        combineCircleAndLyrics={combineCircleAndLyrics}
+        onToggleCombineCircleAndLyrics={handleToggleCombineCircleAndLyrics}
+        isFetchingOnlineLyrics={Boolean(
+          currentTrack && fetchingLyricsTrackId === currentTrack.id
+        )}
+        fetchingSourceLabel={fetchingLyricsSourceLabel}
+        defaultLyricsSource={defaultLyricsSource}
+        failedSources={currentTrack ? failedSourcesByTrack[currentTrack.id] ?? [] : []}
+        onClose={() => setFullscreenLyricsOpen(false)}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onSeek={handleSeek}
+        onToggleFavorite={handleToggleFavorite}
+        onImportLyricFile={handleImportSingleLyricFile}
+        onFetchOnlineLyrics={(track, opts) => {
+          void handleFetchOnlineLyrics(track, opts);
+        }}
+        onUpdateOffset={handleUpdateLyricOffset}
+        onRemoveLyrics={handleRemoveLyrics}
+        onOpenSyncEditor={() => {
+          if (currentTrack) setSyncEditorTrack(currentTrack);
+        }}
       />
 
       <NowPlayingOverlay
         isOpen={nowPlayingOpen}
         track={currentTrack}
         lyric={currentLyric}
+        dynamicPalette={dynamicPalette}
         queue={queue}
         currentIndex={currentIndex}
         isPlaying={isPlaying}
@@ -2519,6 +2963,9 @@ export default function App() {
         onOpenSyncEditor={() => {
           if (currentTrack) setSyncEditorTrack(currentTrack);
         }}
+        onOpenFullscreenLyrics={() => {
+          if (currentTrack) setFullscreenLyricsOpen(true);
+        }}
       />
 
       {/* Settings Modal (Lyrics sources, imports, queues, offline cache & theme) */}
@@ -2561,7 +3008,10 @@ export default function App() {
               navigateTo({ section: 'storage', album: null, artist: null });
             }}
             activeTheme={activeTheme}
+            dynamicPalette={dynamicPalette}
             onSelectTheme={setActiveTheme}
+            combineCircleAndLyrics={combineCircleAndLyrics}
+            onToggleCombineCircleAndLyrics={handleToggleCombineCircleAndLyrics}
           />
         )}
       </AnimatePresence>

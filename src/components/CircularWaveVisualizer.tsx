@@ -5,6 +5,8 @@ import {
   Crown,
   Heart,
   Loader2,
+  Maximize2,
+  MicVocal,
   Pause,
   Play,
   Radio,
@@ -14,19 +16,21 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { BeatAnimationTrack, TrackRecord } from '../types/music';
+import { BeatAnimationTrack, LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
 import {
   createSpectrumBuffers,
-  ensureAudioAnalyser,
-  sampleAudioSpectrum,
   samplePreloadedAnimation,
+  sampleSyntheticVisualizerFrame,
 } from '../utils/audioVisualizer';
+import { DynamicArtworkPalette } from '../utils/themes';
 import { ArtworkTile } from './ArtworkTile';
+import { BlurredArtworkBackdrop } from './BlurredArtworkBackdrop';
+import { LyricsView } from './LyricsView';
 
-type VisualMode = 'drift' | 'crown' | 'tunnel';
-type VisualThemeId = 'track' | 'crimson' | 'mono' | 'violet';
+export type VisualMode = 'drift' | 'crown' | 'tunnel';
+export type VisualThemeId = 'track' | 'crimson' | 'mono' | 'violet';
 
 interface CircleThemePalette {
   id: VisualThemeId;
@@ -42,30 +46,36 @@ interface CircleThemePalette {
 }
 
 function readThemeAccent(): string {
-  if (typeof document === 'undefined') return '#10b981';
-  return getComputedStyle(document.documentElement).getPropertyValue('--ev-accent').trim() || '#10b981';
+  if (typeof document === 'undefined') return '#E8A44C';
+  return (
+    getComputedStyle(document.documentElement).getPropertyValue('--ev-accent').trim() || '#E8A44C'
+  );
 }
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();
   if (clean.length === 3) {
     return [
-      parseInt(clean[0] + clean[0], 16) || 16,
-      parseInt(clean[1] + clean[1], 16) || 185,
-      parseInt(clean[2] + clean[2], 16) || 129,
+      parseInt(clean[0] + clean[0], 16) || 232,
+      parseInt(clean[1] + clean[1], 16) || 164,
+      parseInt(clean[2] + clean[2], 16) || 76,
     ];
   }
   if (clean.length >= 6) {
     return [
-      parseInt(clean.slice(0, 2), 16) || 16,
-      parseInt(clean.slice(2, 4), 16) || 185,
-      parseInt(clean.slice(4, 6), 16) || 129,
+      parseInt(clean.slice(0, 2), 16) || 232,
+      parseInt(clean.slice(2, 4), 16) || 164,
+      parseInt(clean.slice(4, 6), 16) || 76,
     ];
   }
-  return [16, 185, 129];
+  return [232, 164, 76];
 }
 
-function buildPalette(themeId: VisualThemeId, trackColor?: string): CircleThemePalette {
+function buildPalette(
+  themeId: VisualThemeId,
+  trackColor?: string,
+  accentOverride?: string
+): CircleThemePalette {
   if (themeId === 'crimson') {
     return {
       id: 'crimson',
@@ -109,18 +119,22 @@ function buildPalette(themeId: VisualThemeId, trackColor?: string): CircleThemeP
     };
   }
 
-  const rawHex = trackColor?.startsWith('#') ? trackColor : readThemeAccent();
+  const rawHex = accentOverride?.startsWith('#')
+    ? accentOverride
+    : trackColor?.startsWith('#')
+      ? trackColor
+      : readThemeAccent();
   const [r, g, b] = hexToRgb(rawHex);
   return {
     id: 'track',
-    label: 'Track',
+    label: 'Artwork',
     rim: '#f4f4f5',
     accent: rawHex,
-    glow: `rgba(${r}, ${g}, ${b}, 0.28)`,
-    shadeOuter: `rgba(${r}, ${g}, ${b}, 0.09)`,
-    shadeMid: `rgba(${r}, ${g}, ${b}, 0.18)`,
-    fillTint: `rgba(${r}, ${g}, ${b}, 0.28)`,
-    splitA: `rgba(${r}, ${g}, ${b}, 0.55)`,
+    glow: `rgba(${r}, ${g}, ${b}, 0.34)`,
+    shadeOuter: `rgba(${r}, ${g}, ${b}, 0.11)`,
+    shadeMid: `rgba(${r}, ${g}, ${b}, 0.22)`,
+    fillTint: `rgba(${r}, ${g}, ${b}, 0.30)`,
+    splitA: `rgba(${r}, ${g}, ${b}, 0.58)`,
     splitB: 'rgba(244, 244, 245, 0.48)',
   };
 }
@@ -157,7 +171,6 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
     canvas.height = Math.round(size * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const accent = readThemeAccent();
     const { bins, wave } = createSpectrumBuffers(20, 32);
     const pts = 24;
     const anglesCos = new Float32Array(pts);
@@ -177,6 +190,7 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
     let beatImpulse = 0;
 
     const renderFrame = () => {
+      const accent = readThemeAccent();
       const preloaded = preloadedRef.current;
       const audioEl = audioRef.current;
 
@@ -189,8 +203,8 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
               bins,
               wave
             )
-          : sampleAudioSpectrum(
-              isPlaying && !preloaded ? ensureAudioAnalyser(audioEl) : null,
+          : sampleSyntheticVisualizerFrame(
+              audioEl ? audioEl.currentTime : 0,
               isPlaying,
               bins,
               wave
@@ -199,8 +213,8 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
       const targetBass = frame.hasLiveSignal
         ? frame.bass
         : isPlaying
-        ? 0.24 + 0.14 * Math.sin(phase * 2.1)
-        : 0;
+          ? 0.24 + 0.14 * Math.sin(phase * 2.1)
+          : 0;
       const targetImpulse = frame.isPreloaded
         ? frame.beatImpulse
         : Math.max(0, targetBass - smoothBass) * 2.6;
@@ -229,7 +243,6 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
         ys[opp] = cy + anglesSin[opp] * r;
       }
 
-      // Closed quadratic spline mirroring react-web-audio-master's silhouette
       ctx.beginPath();
       ctx.moveTo((xs[pts - 1] + xs[0]) * 0.5, (ys[pts - 1] + ys[0]) * 0.5);
       for (let i = 0; i < pts; i++) {
@@ -276,22 +289,6 @@ export const MiniCircularWaveIcon: React.FC<MiniCircularWaveIconProps> = ({
     />
   );
 };
-
-interface CircularWaveVisualizerProps {
-  isOpen: boolean;
-  track: TrackRecord | null;
-  audioRef: React.RefObject<HTMLAudioElement | null>;
-  preloadedAnimation?: BeatAnimationTrack | null;
-  isPreloadingTrack?: boolean;
-  isPlaying: boolean;
-  duration: number;
-  onClose: () => void;
-  onTogglePlay: () => void;
-  onPrev: () => void;
-  onNext: () => void;
-  onSeek: (time: number) => void;
-  onToggleFavorite: (trackId: string) => void;
-}
 
 interface BeatContourWave {
   bins: Float32Array;
@@ -358,56 +355,56 @@ function drawClosedSmoothWave(
   }
 }
 
-export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = React.memo(({
-  isOpen,
+export interface CircularWaveStageProps {
+  isActive: boolean;
+  track: TrackRecord;
+  audioRef?: React.RefObject<HTMLAudioElement | null>;
+  preloadedAnimation?: BeatAnimationTrack | null;
+  isPlaying: boolean;
+  visualMode?: VisualMode;
+  themeId?: VisualThemeId;
+  accentColorOverride?: string;
+  maxStageSize?: number;
+  fpsBadgeRef?: React.RefObject<HTMLSpanElement | null>;
+  className?: string;
+}
+
+/**
+ * Reusable 60 FPS 2D circular wave + reactive album-cover disc stage.
+ * Shared across the Sidebar's combined Circle+Lyrics mode, Fullscreen Lyrics split,
+ * and the dedicated CircularWaveVisualizer overlay.
+ */
+export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
+  isActive,
   track,
   audioRef,
   preloadedAnimation = null,
-  isPreloadingTrack = false,
   isPlaying,
-  duration,
-  onClose,
-  onTogglePlay,
-  onPrev,
-  onNext,
-  onSeek,
-  onToggleFavorite,
+  visualMode = 'drift',
+  themeId = 'track',
+  accentColorOverride,
+  maxStageSize = 680,
+  fpsBadgeRef,
+  className = '',
 }) => {
-  const currentTime = usePlaybackTime();
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const discRef = useRef<HTMLDivElement | null>(null);
   const auraRef = useRef<HTMLDivElement | null>(null);
-  const fpsBadgeRef = useRef<HTMLSpanElement | null>(null);
 
-  const [visualMode, setVisualMode] = useState<VisualMode>('drift');
-  const [themeId, setThemeId] = useState<VisualThemeId>('crimson');
   const modeRef = useRef<VisualMode>(visualMode);
   modeRef.current = visualMode;
 
   const preloadedRef = useRef<BeatAnimationTrack | null>(preloadedAnimation);
   preloadedRef.current = preloadedAnimation;
 
-  useEffect(() => {
-    if (isOpen && !preloadedAnimation && audioRef.current) {
-      ensureAudioAnalyser(audioRef.current);
-    }
-  }, [isOpen, preloadedAnimation, audioRef]);
+  const activePalette = buildPalette(themeId, track.dominantColor, accentColorOverride);
 
   useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
-
-  const activePalette = buildPalette(themeId, track?.dominantColor);
-
-  useEffect(() => {
-    if (!isOpen) return;
+    if (!isActive) return;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
     const ctx =
       canvas.getContext('2d', {
         alpha: true,
@@ -415,15 +412,14 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       } as CanvasRenderingContext2DSettings) || canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    const palette = buildPalette(themeId, track?.dominantColor);
+    const palette = buildPalette(themeId, track.dominantColor, accentColorOverride);
 
     const HALF_BINS = 32;
-    const TOTAL_PTS = HALF_BINS * 2; // 64 mirrored contour points (matching react-web-audio-master)
+    const TOTAL_PTS = HALF_BINS * 2;
     const rawBins = new Float32Array(TOTAL_PTS);
     const smoothedBins = new Float32Array(TOTAL_PTS);
     const { bins: sampledBins, wave: sampledWave } = createSpectrumBuffers(HALF_BINS, 64);
 
-    // Preallocated scratch coordinate arrays for zero-GC spline construction at 60 FPS
     const outerXs = new Float32Array(TOTAL_PTS);
     const outerYs = new Float32Array(TOTAL_PTS);
     const midXs = new Float32Array(TOTAL_PTS);
@@ -438,9 +434,10 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
     const beatWaves: BeatContourWave[] = [];
     const tunnelRings: TunnelRing[] = [];
     const drumStreaks: DrumStreak[] = [];
-    const dust: DustMote[] = Array.from({ length: 36 }, () => ({
+    const dustCount = maxStageSize <= 260 ? 18 : 34;
+    const dust: DustMote[] = Array.from({ length: dustCount }, () => ({
       angle: Math.random() * Math.PI * 2,
-      dist: Math.random() * 140,
+      dist: Math.random() * 110,
       speed: 0.25 + Math.random() * 0.55,
       size: 0.9 + Math.random() * 1.1,
       alpha: 0.14 + Math.random() * 0.26,
@@ -449,15 +446,15 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
     }));
 
     let dpr = 1;
-    let stageSize = 520;
-    let maxSafeRadius = 240;
+    let stageSize = Math.min(maxStageSize, 320);
+    let maxSafeRadius = stageSize * 0.475;
 
     const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-      stageSize = Math.max(260, Math.min(680, Math.floor(Math.min(rect.width, rect.height))));
-      dpr = stageSize > 420 ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+      const rect = container.getBoundingClientRect();
+      const available = Math.floor(Math.min(rect.width, rect.height));
+      if (available <= 0) return;
+      stageSize = Math.max(150, Math.min(maxStageSize, available));
+      dpr = stageSize > 420 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
 
       canvas.style.width = `${stageSize}px`;
       canvas.style.height = `${stageSize}px`;
@@ -465,7 +462,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       canvas.height = Math.floor(stageSize * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      maxSafeRadius = Math.max(82, stageSize * 0.475);
+      maxSafeRadius = Math.max(66, stageSize * 0.475);
 
       if (discRef.current) {
         const coreSize = Math.round(maxSafeRadius * 0.5 * 2);
@@ -475,6 +472,11 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
     };
 
     resize();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(resize);
+      ro.observe(container);
+    }
     window.addEventListener('resize', resize);
 
     let rafId = 0;
@@ -539,7 +541,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       fpsFrames++;
       if (now - fpsStart >= 500) {
         const measured = Math.min(60, Math.round((fpsFrames * 1000) / (now - fpsStart)));
-        if (fpsBadgeRef.current) {
+        if (fpsBadgeRef?.current) {
           fpsBadgeRef.current.textContent = `${measured} FPS`;
         }
         fpsFrames = 0;
@@ -551,7 +553,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       const halfMin = stageSize * 0.5;
 
       const preloaded = preloadedRef.current;
-      const audioEl = audioRef.current;
+      const audioEl = audioRef?.current;
 
       const frame =
         isPlaying && preloaded
@@ -562,8 +564,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
               sampledBins,
               sampledWave
             )
-          : sampleAudioSpectrum(
-              isPlaying && !preloaded ? ensureAudioAnalyser(audioEl) : null,
+          : sampleSyntheticVisualizerFrame(
+              audioEl ? audioEl.currentTime : 0,
               isPlaying,
               sampledBins,
               sampledWave
@@ -572,9 +574,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       const rawBass = frame.hasLiveSignal ? frame.bass : 0;
       const rawMid = frame.hasLiveSignal ? frame.mid : 0;
       const rawHigh = frame.hasLiveSignal ? frame.treble : 0;
-      const rawOverall = frame.hasLiveSignal
-        ? frame.energy
-        : 0;
+      const rawOverall = frame.hasLiveSignal ? frame.energy : 0;
 
       smoothBass += (rawBass - smoothBass) * 0.28 * dtScale;
       smoothMid += (rawMid - smoothMid) * 0.24 * dtScale;
@@ -585,7 +585,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       prevBass = rawBass;
       rollingBass = rollingBass * 0.9 + rawBass * 0.1;
 
-      const isPreloadedDrop = frame.isPreloaded && frame.beatImpulse > 0.72 && now - lastDropAt > 1100;
+      const isPreloadedDrop =
+        frame.isPreloaded && frame.beatImpulse > 0.72 && now - lastDropAt > 1100;
       const isLiveDrop =
         !frame.isPreloaded &&
         rawBass > rollingBass * 1.38 &&
@@ -601,15 +602,15 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
 
       if (isDrop) {
         lastDropAt = now;
-        springVel += 0.032;
         opticalSplit = 1.0;
         drumTickAlpha = 0.9;
-        for (let i = 0; i < 14; i++) {
+        const streakCount = stageSize <= 260 ? 8 : 14;
+        for (let i = 0; i < streakCount; i++) {
           drumStreaks.push({
-            angle: (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.12,
+            angle: (i / streakCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.12,
             dist: 2,
-            length: 28 + Math.random() * 44,
-            speed: 7 + Math.random() * 5,
+            length: (stageSize <= 260 ? 14 : 28) + Math.random() * (stageSize <= 260 ? 22 : 44),
+            speed: 5 + Math.random() * 5,
             alpha: 0.58,
             life: 0,
             maxLife: 28,
@@ -627,27 +628,28 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
         beatWaves.push({
           bins: new Float32Array(smoothedBins),
           dist: 4,
-          speed: isDrop ? 4.8 : 2.9,
-          ampScale: isDrop ? 1.25 : 0.95,
-          alpha: isDrop ? 0.56 : 0.36,
+          speed: isDrop ? 4.4 : 2.6,
+          ampScale: isDrop ? 1.22 : 0.92,
+          alpha: isDrop ? 0.54 : 0.34,
           rotationOffset: rotation,
           color: isDrop ? palette.rim : palette.accent,
         });
         if (beatWaves.length > 5) beatWaves.shift();
 
-        for (let i = 0; i < 4; i++) {
+        const beatStreakCount = stageSize <= 260 ? 2 : 4;
+        for (let i = 0; i < beatStreakCount; i++) {
           drumStreaks.push({
-            angle: (i / 4) * Math.PI * 2 + Math.random() * 0.7,
+            angle: (i / beatStreakCount) * Math.PI * 2 + Math.random() * 0.7,
             dist: 2,
-            length: 16 + Math.random() * 24,
-            speed: 4.5 + Math.random() * 3.5,
-            alpha: 0.36,
+            length: (stageSize <= 260 ? 10 : 16) + Math.random() * 18,
+            speed: 4 + Math.random() * 3.5,
+            alpha: 0.34,
             life: 0,
             maxLife: 20,
           });
         }
-        if (drumStreaks.length > 36) {
-          drumStreaks.splice(0, drumStreaks.length - 36);
+        if (drumStreaks.length > 32) {
+          drumStreaks.splice(0, drumStreaks.length - 32);
         }
 
         if (modeRef.current === 'tunnel') {
@@ -659,7 +661,6 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
         }
       }
 
-      // Damped spring physics from react-web-audio-master
       const targetScale = frame.hasLiveSignal ? Math.min(0.08, smoothOverall * 0.06) : 0;
       const springForce = (targetScale - springScale) * 0.24;
       springVel = (springVel + springForce) * 0.72;
@@ -669,11 +670,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       beatWavePulse *= Math.pow(0.86, dtScale);
       drumTickAlpha *= Math.pow(0.86, dtScale);
       rotation +=
-        (isPlaying
-          ? 0.002 + smoothOverall * 0.007 + smoothHigh * 0.004
-          : 0) * dtScale;
+        (isPlaying ? 0.002 + smoothOverall * 0.007 + smoothHigh * 0.004 : 0) * dtScale;
 
-      // Update mirrored 64-point spectrum (halfBins = 32 mirrored cleanly around circle)
       if (frame.hasLiveSignal) {
         const targetPeak = Math.max(0.24, smoothOverall * 1.15);
         peakEnvelope += (targetPeak - peakEnvelope) * 0.06;
@@ -681,7 +679,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       const autoGain = frame.hasLiveSignal
         ? Math.min(1.45, Math.max(0.85, 0.44 / peakEnvelope))
         : 1;
-      const beatBoost = 1 + beatWavePulse * 0.58 + (frame.isPreloaded ? frame.beatImpulse * 0.35 : 0);
+      const beatBoost =
+        1 + beatWavePulse * 0.58 + (frame.isPreloaded ? frame.beatImpulse * 0.35 : 0);
       const timeSec = now * 0.001;
 
       for (let i = 0; i < HALF_BINS; i++) {
@@ -715,11 +714,12 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
         coreBaseR +
           Math.min(
             halfMin * 0.08,
-            smoothMid * halfMin * 0.035 + smoothOverall * halfMin * 0.055 + springScale * 90
+            smoothMid * halfMin * 0.035 +
+              smoothOverall * halfMin * 0.055 +
+              springScale * (stageSize * 0.17)
           )
       );
 
-      // Sync central cover disc GPU transform smoothly with circle spring
       if (discRef.current) {
         const coreRadius = baseRadius * 0.97;
         const discScale = Math.min(1.22, coreRadius / coreBaseR);
@@ -744,7 +744,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
           d.dist += d.speed * dustSpeedBoost * dtScale;
           d.life += dtScale;
         }
-        const dr = baseRadius + 10 + d.dist;
+        const dr = baseRadius + 8 + d.dist;
         if (d.life >= d.maxLife || dr > maxSafeRadius - 3) {
           spawnDust(i);
           continue;
@@ -781,9 +781,9 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       }
       ctx.globalAlpha = 1;
 
-      // 3. Precision outer rotating ring clamped safely inside screen
+      // 3. Precision outer rotating ring
       const outerRingR = Math.min(maxSafeRadius - 4, baseRadius + halfMin * 0.34);
-      ctx.strokeStyle = `rgba(255, 255, 255, ${0.05 + drumTickAlpha * 0.1})`;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.06 + drumTickAlpha * 0.1})`;
       ctx.lineWidth = 0.85;
       ctx.beginPath();
       ctx.arc(cx, cy, outerRingR, 0, Math.PI * 2);
@@ -814,7 +814,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       }
 
       // 5. Shaded circular wave silhouettes + emitted contour beat waves
-      const maxAmp = Math.max(20, (maxSafeRadius - baseRadius - 6) * 0.68);
+      const maxAmp = Math.max(14, (maxSafeRadius - baseRadius - 6) * 0.68);
 
       for (let i = beatWaves.length - 1; i >= 0; i--) {
         const bw = beatWaves[i];
@@ -839,7 +839,16 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       }
       ctx.globalAlpha = 1;
 
-      buildMirroredContour(cx, cy, baseRadius, smoothedBins, maxAmp * 1.32, 0.05, outerXs, outerYs);
+      buildMirroredContour(
+        cx,
+        cy,
+        baseRadius,
+        smoothedBins,
+        maxAmp * 1.32,
+        0.05,
+        outerXs,
+        outerYs
+      );
       buildMirroredContour(cx, cy, baseRadius, smoothedBins, maxAmp * 1.14, -0.03, midXs, midYs);
       buildMirroredContour(cx, cy, baseRadius, smoothedBins, maxAmp, 0, mainXs, mainYs);
 
@@ -875,9 +884,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
           ctx.globalAlpha = 1;
         }
 
-        // Main smooth silhouette + crisp outer glow + razor rim (zero shadowBlur!)
-        drawClosedSmoothWave(ctx, mainXs, mainYs, TOTAL_PTS, palette.glow, 6.0, palette.fillTint);
-        drawClosedSmoothWave(ctx, mainXs, mainYs, TOTAL_PTS, palette.rim, 1.85, null);
+        drawClosedSmoothWave(ctx, mainXs, mainYs, TOTAL_PTS, palette.glow, 5.5, palette.fillTint);
+        drawClosedSmoothWave(ctx, mainXs, mainYs, TOTAL_PTS, palette.rim, 1.8, null);
       }
 
       // 6. Razor rim wrapping center core artwork disc
@@ -885,13 +893,19 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
       ctx.beginPath();
       ctx.arc(cx, cy, coreRadius, 0, Math.PI * 2);
       ctx.strokeStyle = palette.glow;
-      ctx.lineWidth = 6.5;
+      ctx.lineWidth = 6.0;
       ctx.stroke();
       ctx.strokeStyle = palette.rim;
       ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      if (isPlaying || beatWaves.length > 0 || tunnelRings.length > 0 || drumStreaks.length > 0 || opticalSplit > 0.02) {
+      if (
+        isPlaying ||
+        beatWaves.length > 0 ||
+        tunnelRings.length > 0 ||
+        drumStreaks.length > 0 ||
+        opticalSplit > 0.02
+      ) {
         rafId = window.requestAnimationFrame(drawLoop);
       }
     };
@@ -899,9 +913,139 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
     rafId = window.requestAnimationFrame(drawLoop);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, [isOpen, isPlaying, audioRef, track?.dominantColor, track?.id, themeId, preloadedAnimation]);
+  }, [
+    isActive,
+    isPlaying,
+    audioRef,
+    track.dominantColor,
+    track.id,
+    themeId,
+    accentColorOverride,
+    maxStageSize,
+    preloadedAnimation,
+    fpsBadgeRef,
+  ]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative flex h-full w-full items-center justify-center overflow-hidden ${className}`}
+    >
+      <div
+        ref={auraRef}
+        className="pointer-events-none absolute h-[84%] w-[84%] rounded-full will-change-transform"
+        style={{
+          background: `radial-gradient(circle, ${activePalette.glow} 0%, ${activePalette.shadeOuter} 48%, transparent 72%)`,
+          opacity: 0.35,
+        }}
+      />
+
+      <canvas ref={canvasRef} className="relative z-10 block shrink-0" />
+
+      <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+        <div
+          ref={discRef}
+          className="overflow-hidden rounded-full shadow-2xl will-change-transform"
+          style={{ width: 120, height: 120 }}
+        >
+          <ArtworkTile
+            src={track.artworkUrl}
+            alt={track.title}
+            dominantColor={track.dominantColor}
+            iconSize={maxStageSize <= 260 ? 'md' : 'lg'}
+            className="h-full w-full rounded-full"
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface CircularWaveVisualizerProps {
+  isOpen: boolean;
+  track: TrackRecord | null;
+  lyric: LyricRecord | null;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  preloadedAnimation?: BeatAnimationTrack | null;
+  dynamicPalette?: DynamicArtworkPalette | null;
+  isPreloadingTrack?: boolean;
+  isPlaying: boolean;
+  duration: number;
+  combineCircleAndLyrics: boolean;
+  onToggleCombineCircleAndLyrics: () => void;
+  isFetchingOnlineLyrics?: boolean;
+  fetchingSourceLabel?: string | null;
+  defaultLyricsSource?: LyricsSourceId;
+  failedSources?: LyricsSourceId[];
+  onClose: () => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (time: number) => void;
+  onToggleFavorite: (trackId: string) => void;
+  onImportLyricFile: (file: File, trackId: string) => void;
+  onFetchOnlineLyrics: (
+    track: TrackRecord,
+    options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+  ) => void;
+  onUpdateOffset: (trackId: string, offsetMs: number) => void;
+  onRemoveLyrics: (trackId: string) => void;
+  onOpenSyncEditor: () => void;
+  onOpenFullscreenLyrics: () => void;
+}
+
+export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = React.memo(({
+  isOpen,
+  track,
+  lyric,
+  audioRef,
+  preloadedAnimation = null,
+  dynamicPalette = null,
+  isPreloadingTrack = false,
+  isPlaying,
+  duration,
+  combineCircleAndLyrics,
+  onToggleCombineCircleAndLyrics,
+  isFetchingOnlineLyrics = false,
+  fetchingSourceLabel = null,
+  defaultLyricsSource = 'lrclib',
+  failedSources = [],
+  onClose,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onToggleFavorite,
+  onImportLyricFile,
+  onFetchOnlineLyrics,
+  onUpdateOffset,
+  onRemoveLyrics,
+  onOpenSyncEditor,
+  onOpenFullscreenLyrics,
+}) => {
+  const currentTime = usePlaybackTime();
+  const fpsBadgeRef = useRef<HTMLSpanElement | null>(null);
+
+  const [visualMode, setVisualMode] = useState<VisualMode>('drift');
+  const [themeId, setThemeId] = useState<VisualThemeId>('track');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  const activePalette = buildPalette(
+    themeId,
+    track?.dominantColor,
+    dynamicPalette?.artPrimary
+  );
 
   if (typeof document === 'undefined') return null;
 
@@ -915,44 +1059,46 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[9995] flex flex-col overflow-hidden bg-[#060608] text-white select-none"
+          className="fixed inset-0 z-[9995] flex h-[100dvh] flex-col overflow-hidden bg-[#060608] text-white select-none"
         >
+          {/* Extremely Blurred Song Artwork Theme Backdrop */}
+          <BlurredArtworkBackdrop
+            artworkUrl={track.artworkUrl}
+            dominantColor={track.dominantColor}
+            palette={dynamicPalette}
+            isPlaying={isPlaying}
+            intensity="stage"
+          />
+
           {/* Top Bar */}
-          <div className="pt-safe relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-8">
+          <div className="pt-safe relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 px-5 pb-3.5 sm:px-8">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/15 bg-white/10">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/25">
                 <Waves className="h-4 w-4" style={{ color: activePalette.accent }} />
               </span>
               <div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold tracking-wide text-white">
-                    Circular Wave
+                    {combineCircleAndLyrics ? 'Circle + Lyrics' : 'Music Circle'}
                   </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      preloadedAnimation
-                        ? 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                        : 'border border-sky-400/35 bg-sky-500/15 text-sky-300'
-                    }`}
-                  >
+                  <span className="text-[11px] font-mono-tabular text-white/70">
                     {!preloadedAnimation && isPreloadingTrack && (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      <Loader2 className="mr-1 inline h-2.5 w-2.5 animate-spin" />
                     )}
                     <span ref={fpsBadgeRef}>60 FPS</span>
-                    <span>· {preloadedAnimation ? 'Preloaded' : 'Live'}</span>
+                    {' · '}
+                    {preloadedAnimation ? 'Preloaded' : 'Live'}
                   </span>
                 </div>
-                <div className="text-[11px] text-zinc-400">
-                  {preloadedAnimation
-                    ? 'Preloaded 60 FPS closed-contour wave simulation'
-                    : 'Preloading 60 FPS keyframes in background...'}
+                <div className="text-[11px] text-white/65">
+                  {track.title} · {track.artist}
                 </div>
               </div>
             </div>
 
-            {/* Mode + Theme Switcher */}
+            {/* Mode + Theme + Combine Lyrics Controls */}
             <div className="hidden items-center gap-2 md:flex">
-              <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+              <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
                 {(
                   [
                     { id: 'drift', label: 'Drift', icon: Waves },
@@ -964,10 +1110,10 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                     key={id}
                     type="button"
                     onClick={() => setVisualMode(id)}
-                    className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                       visualMode === id
                         ? 'bg-white text-black shadow'
-                        : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                        : 'text-white/80 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
@@ -976,11 +1122,11 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+              <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
                 {(
                   [
+                    { id: 'track', label: 'Artwork' },
                     { id: 'crimson', label: 'Blood' },
-                    { id: 'track', label: 'Track' },
                     { id: 'mono', label: 'Obsidian' },
                     { id: 'violet', label: 'Dusk' },
                   ] as const
@@ -989,10 +1135,10 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                     key={id}
                     type="button"
                     onClick={() => setThemeId(id)}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       themeId === id
                         ? 'bg-white text-black shadow'
-                        : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                        : 'text-white/80 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     <Sparkles className="h-3 w-3" />
@@ -1002,49 +1148,110 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/10 text-zinc-200 transition hover:bg-white/20 hover:text-white"
-              aria-label="Close circular visualizer"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          {/* Center 2D Mirrored Circular Wave Stage */}
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4">
-            <div
-              ref={auraRef}
-              className="pointer-events-none absolute h-[60vmin] w-[60vmin] max-h-[540px] max-w-[540px] rounded-full will-change-transform"
-              style={{
-                background: `radial-gradient(circle, ${activePalette.glow} 0%, ${activePalette.shadeOuter} 48%, transparent 72%)`,
-                opacity: 0.35,
-              }}
-            />
-
-            <canvas ref={canvasRef} className="relative z-10 block shrink-0" />
-
-            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-              <div
-                ref={discRef}
-                className="overflow-hidden rounded-full shadow-2xl will-change-transform"
-                style={{ width: 200, height: 200 }}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleCombineCircleAndLyrics}
+                aria-pressed={combineCircleAndLyrics}
+                className={`flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  combineCircleAndLyrics
+                    ? 'border-ev-accent/60 bg-ev-accent/25 text-white'
+                    : 'border-white/15 bg-black/25 text-white/85 hover:bg-white/15 hover:text-white'
+                }`}
+                title="Combine Music Circle with Lyrics"
               >
-                <ArtworkTile
-                  src={track.artworkUrl}
-                  alt={track.title}
-                  dominantColor={track.dominantColor}
-                  iconSize="lg"
-                  className="h-full w-full rounded-full"
-                />
-              </div>
+                <MicVocal className="h-4 w-4 text-ev-accent" />
+                <span>{combineCircleAndLyrics ? 'Lyrics On' : 'With Lyrics'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenFullscreenLyrics();
+                }}
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/25 text-white/85 transition-colors hover:bg-white/15 hover:text-white"
+                aria-label="Open fullscreen lyrics"
+                title="Fullscreen Lyrics"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-black/25 text-white/90 transition hover:bg-white/15 hover:text-white"
+                aria-label="Close circular visualizer"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
           </div>
 
+          {/* Center Stage: Full Music Circle OR Combined Music Circle + Lyrics */}
+          {combineCircleAndLyrics ? (
+            <div className="relative z-10 mx-auto grid min-h-0 w-full max-w-7xl flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden px-4 sm:px-8 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] lg:gap-8">
+              <div className="flex shrink-0 items-center justify-center lg:col-span-5 lg:h-full">
+                <div className="h-[220px] w-[220px] sm:h-[270px] sm:w-[270px] lg:h-[440px] lg:w-[440px]">
+                  <CircularWaveStage
+                    isActive={isOpen}
+                    track={track}
+                    audioRef={audioRef}
+                    preloadedAnimation={preloadedAnimation}
+                    isPlaying={isPlaying}
+                    visualMode={visualMode}
+                    themeId={themeId}
+                    accentColorOverride={dynamicPalette?.artPrimary}
+                    maxStageSize={460}
+                    fpsBadgeRef={fpsBadgeRef}
+                  />
+                </div>
+              </div>
+
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-white/12 bg-black/25 p-4 backdrop-blur-md sm:p-6 lg:col-span-7">
+                <LyricsView
+                  track={track}
+                  lyric={lyric}
+                  audioRef={audioRef}
+                  isPlaying={isPlaying}
+                  isFetchingOnlineLyrics={isFetchingOnlineLyrics}
+                  fetchingSourceLabel={fetchingSourceLabel}
+                  defaultLyricsSource={defaultLyricsSource}
+                  failedSources={failedSources}
+                  onSeek={onSeek}
+                  onImportLyricFile={onImportLyricFile}
+                  onFetchOnlineLyrics={onFetchOnlineLyrics}
+                  onUpdateOffset={onUpdateOffset}
+                  onRemoveLyrics={onRemoveLyrics}
+                  onOpenSyncEditor={onOpenSyncEditor}
+                  onOpenFullscreenLyrics={() => {
+                    onClose();
+                    onOpenFullscreenLyrics();
+                  }}
+                  cinemaMode
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4">
+              <CircularWaveStage
+                isActive={isOpen}
+                track={track}
+                audioRef={audioRef}
+                preloadedAnimation={preloadedAnimation}
+                isPlaying={isPlaying}
+                visualMode={visualMode}
+                themeId={themeId}
+                accentColorOverride={dynamicPalette?.artPrimary}
+                maxStageSize={660}
+                fpsBadgeRef={fpsBadgeRef}
+              />
+            </div>
+          )}
+
           {/* Mobile & Portrait iPad Mode + Theme Touch Switcher */}
-          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-center gap-2 px-4 pb-2 md:hidden">
-            <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-center gap-2 px-4 pt-2 pb-1 md:hidden">
+            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
               {(
                 [
                   { id: 'drift', label: 'Drift' },
@@ -1056,19 +1263,19 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                   key={id}
                   type="button"
                   onClick={() => setVisualMode(id)}
-                  className={`min-h-[34px] rounded-full px-3 py-1 text-xs font-medium transition ${
-                    visualMode === id ? 'bg-white text-black shadow' : 'text-zinc-300'
+                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    visualMode === id ? 'bg-white text-black shadow' : 'text-white/80'
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] p-1">
+            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
               {(
                 [
+                  { id: 'track', label: 'Artwork' },
                   { id: 'crimson', label: 'Blood' },
-                  { id: 'track', label: 'Track' },
                   { id: 'mono', label: 'Obsidian' },
                   { id: 'violet', label: 'Dusk' },
                 ] as const
@@ -1077,8 +1284,8 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                   key={id}
                   type="button"
                   onClick={() => setThemeId(id)}
-                  className={`min-h-[34px] rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                    themeId === id ? 'bg-white text-black shadow' : 'text-zinc-300'
+                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                    themeId === id ? 'bg-white text-black shadow' : 'text-white/80'
                   }`}
                 >
                   {label}
@@ -1088,32 +1295,30 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
           </div>
 
           {/* Bottom Controls Strip */}
-          <div className="pb-safe relative z-10 mx-auto w-full max-w-2xl shrink-0 px-6 pb-6 pt-1">
-            <div className="mb-3 flex items-center justify-between gap-4">
+          <div className="pb-safe-md relative z-10 mx-auto w-full max-w-2xl shrink-0 px-6 pt-2">
+            <div className="mb-2.5 flex items-center justify-between gap-4">
               <div className="min-w-0">
-                <div className="truncate text-base font-semibold text-white">
-                  {track.title}
-                </div>
-                <div className="truncate text-xs text-zinc-400">
+                <div className="truncate text-base font-semibold text-white">{track.title}</div>
+                <div className="truncate text-xs text-white/70">
                   {track.artist} · {track.album}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => onToggleFavorite(track.id)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-zinc-300 transition hover:bg-white/15"
+                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/25 text-white/85 transition hover:bg-white/15"
                 aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
               >
                 <Heart
                   className={`h-4 w-4 ${
-                    track.isFavorite ? 'fill-emerald-400 text-emerald-400' : ''
+                    track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
                   }`}
                 />
               </button>
             </div>
 
             <div className="flex items-center gap-3">
-              <span className="w-10 text-right text-[11px] text-zinc-400 tabular-nums">
+              <span className="font-mono-tabular w-10 text-right text-[11px] text-white/70">
                 {formatTime(currentTime)}
               </span>
               <input
@@ -1125,20 +1330,23 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                 onChange={(e) => onSeek(parseFloat(e.target.value))}
                 aria-label="Seek track"
                 style={{
-                  background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255,255,255,0.2) ${progressPct}%)`,
+                  backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
+                  backgroundSize: '100% 4px',
+                  backgroundRepeat: 'no-repeat',
+                  backgroundPosition: 'center',
                 }}
-                className="ev-slider h-1.5 flex-1 cursor-pointer appearance-none rounded-full"
+                className="ev-slider h-5 flex-1 cursor-pointer"
               />
-              <span className="w-10 text-[11px] text-zinc-400 tabular-nums">
+              <span className="font-mono-tabular w-10 text-[11px] text-white/70">
                 {formatTime(duration)}
               </span>
             </div>
 
-            <div className="mt-3 flex items-center justify-center gap-4">
+            <div className="mt-2.5 flex items-center justify-center gap-4">
               <button
                 type="button"
                 onClick={onPrev}
-                className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-200 transition hover:bg-white/10"
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-white/90 transition hover:bg-white/10"
                 aria-label="Previous track"
               >
                 <SkipBack className="h-5 w-5 fill-current" />
@@ -1146,7 +1354,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
               <button
                 type="button"
                 onClick={onTogglePlay}
-                className="flex h-13 w-13 items-center justify-center rounded-full bg-white text-black shadow-xl transition hover:scale-105 active:scale-95"
+                className="flex h-13 w-13 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-xl transition hover:scale-105 active:scale-95"
                 aria-label={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? (
@@ -1158,7 +1366,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
               <button
                 type="button"
                 onClick={onNext}
-                className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-200 transition hover:bg-white/10"
+                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-white/90 transition hover:bg-white/10"
                 aria-label="Next track"
               >
                 <SkipForward className="h-5 w-5 fill-current" />

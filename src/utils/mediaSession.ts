@@ -148,3 +148,23 @@ export function syncMediaSessionPositionState(
 export function cleanupMediaSessionArtwork(): void {
   revokeActiveArtworkObjectUrl();
 }
+
+/**
+ * Configures the Web Audio Session API (iPadOS / iOS 16.4+ Safari & Standalone PWAs)
+ * to 'playback' so audio continues uninterrupted when the app is minimized, switched away,
+ * screen-locked, or when the hardware ringer switch is muted.
+ */
+export function ensurePlaybackAudioSession(): void {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const nav = navigator as Navigator & {
+      audioSession?: { type?: string };
+    };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore on browsers without navigator.audioSession support
+  }
+}
+

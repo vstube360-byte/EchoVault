@@ -18,13 +18,16 @@ import {
 import { LyricRecord, LyricsSourceId, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
+import { DynamicArtworkPalette } from '../utils/themes';
 import { ArtworkTile } from './ArtworkTile';
+import { BlurredArtworkBackdrop } from './BlurredArtworkBackdrop';
 import { LyricsView } from './LyricsView';
 
 interface NowPlayingOverlayProps {
   isOpen: boolean;
   track: TrackRecord | null;
   lyric: LyricRecord | null;
+  dynamicPalette?: DynamicArtworkPalette | null;
   queue: TrackRecord[];
   currentIndex: number;
   isPlaying: boolean;
@@ -58,6 +61,7 @@ interface NowPlayingOverlayProps {
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
+  onOpenFullscreenLyrics?: () => void;
 }
 
 interface NowPlayingScrubberProps {
@@ -99,6 +103,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   isOpen,
   track,
   lyric,
+  dynamicPalette = null,
   queue,
   currentIndex,
   isPlaying,
@@ -129,6 +134,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
+  onOpenFullscreenLyrics,
 }) => {
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
   const [mobilePane, setMobilePane] = useState<'player' | 'lyrics' | 'queue'>('player');
@@ -145,22 +151,22 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
     <AnimatePresence>
       {isOpen && track && (
         <motion.div
-          initial={{ opacity: 0, y: 56, scale: 0.985 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 48, scale: 0.985 }}
-          transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-          className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#090A0D] text-[#F2EFEA]"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-50 flex h-[100dvh] flex-col overflow-hidden bg-[#090A0D] text-[#F2EFEA]"
           role="dialog"
           aria-modal="true"
           aria-label="Now Playing"
         >
-          {/* Lightweight GPU Radial Ambient Backdrop (zero heavy blur-[72px] + backdrop-blur double-pass lag) */}
-          <div
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            aria-hidden="true"
-            style={{
-              backgroundImage: `radial-gradient(circle at 24% 32%, ${track.dominantColor}55 0%, #090A0D 62%), radial-gradient(circle at 78% 72%, ${track.dominantColor}28 0%, #090A0D 66%)`,
-            }}
+          {/* Extremely blurred album artwork backdrop */}
+          <BlurredArtworkBackdrop
+            artworkUrl={track.artworkUrl}
+            dominantColor={track.dominantColor}
+            palette={dynamicPalette}
+            isPlaying={isPlaying}
+            intensity="stage"
           />
 
           {/* Top Bar (Swipe down on header to dismiss) */}
@@ -174,7 +180,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
               if (dy > 48) onClose();
               swipeStart.current = null;
             }}
-            className="pt-safe relative z-10 flex items-center justify-between gap-4 px-5 py-4 sm:px-8"
+            className="pt-safe-md relative z-10 flex items-center justify-between gap-4 px-5 pb-4 sm:px-8"
           >
             <button
               type="button"
@@ -266,12 +272,12 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
           </header>
 
           {/* Main Split-View Body (iPad Landscape 2-column, Portrait tabbed) */}
-          <div className="pb-safe relative z-10 mx-auto grid min-h-0 w-full max-w-7xl flex-1 grid-cols-1 gap-8 px-6 pb-8 pt-2 lg:grid-cols-12 lg:px-10">
+          <div className="pb-safe-lg relative z-10 mx-auto grid min-h-0 w-full max-w-7xl flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-8 overflow-hidden px-6 pt-2 lg:grid-cols-12 lg:px-10">
             {/* Left Column: Large Artwork & Tactile Controls */}
             <div
               className={`${
                 mobilePane === 'player' ? 'flex' : 'hidden lg:flex'
-              } flex-col items-center justify-center lg:col-span-5`}
+              } min-h-0 flex-col items-center justify-center overflow-y-auto ev-scroll lg:col-span-5`}
             >
               {/* Swipeable Artwork Frame */}
               <div
@@ -486,12 +492,11 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
               </div>
             </div>
 
-            {/* Right Column: Synchronized Lyrics OR Up Next Queue (contained crisp surface, zero double backdrop-blur lag) */}
+            {/* Right Column: Synchronized Lyrics OR Up Next Queue */}
             <div
-              style={{ contain: 'layout style paint' }}
               className={`${
                 mobilePane !== 'player' ? 'flex' : 'hidden lg:flex'
-              } min-h-0 flex-col rounded-3xl border border-white/[0.08] bg-[#0D0E13]/88 p-5 sm:p-6 lg:col-span-7`}
+              } h-full min-h-0 flex-col overflow-hidden rounded-3xl border border-white/[0.12] bg-black/28 p-5 backdrop-blur-md sm:p-6 lg:col-span-7`}
             >
               {(mobilePane === 'lyrics' || (mobilePane === 'player' && rightTab === 'lyrics')) ? (
                 <LyricsView
@@ -509,11 +514,19 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   onUpdateOffset={onUpdateOffset}
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
+                  onOpenFullscreenLyrics={
+                    onOpenFullscreenLyrics
+                      ? () => {
+                          onClose();
+                          onOpenFullscreenLyrics();
+                        }
+                      : undefined
+                  }
                   cinemaMode
                 />
               ) : (
-                <div className="flex h-full min-h-0 flex-col">
-                  <div className="border-b border-white/[0.08] pb-3.5">
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <div className="shrink-0 border-b border-white/[0.08] pb-3.5">
                     <h3 className="font-display text-base font-semibold text-[#F2EFEA]">
                       Up Next
                     </h3>
@@ -521,7 +534,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                       {queue.length} {queue.length === 1 ? 'track' : 'tracks'} in queue
                     </p>
                   </div>
-                  <div className="ev-scroll mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
+                  <div className="ev-scroll mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto touch-pan-y pr-1">
                     {queue.map((item, idx) => {
                       const isActive = idx === currentIndex;
                       return (

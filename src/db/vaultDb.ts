@@ -61,16 +61,16 @@ function openVaultDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-function runTx<T>(
+function runTx<T = void>(
   storeNames: string[],
   mode: IDBTransactionMode,
-  executor: (tx: IDBTransaction) => IDBRequest<T> | Promise<T>
+  executor: (tx: IDBTransaction) => IDBRequest<T> | Promise<T> | void
 ): Promise<T> {
   return openVaultDb().then(
     (db) =>
       new Promise<T>((resolve, reject) => {
         const tx = db.transaction(storeNames, mode);
-        let resultValue: T;
+        let resultValue = undefined as T;
 
         try {
           const out = executor(tx);
@@ -80,11 +80,13 @@ function runTx<T>(
                 resultValue = val;
               })
               .catch(reject);
-          } else {
-            out.onsuccess = () => {
+          } else if (out) {
+            out.addEventListener('success', () => {
               resultValue = out.result;
-            };
-            out.onerror = () => reject(out.error);
+            });
+            out.addEventListener('error', () => {
+              reject(out.error ?? new Error('IndexedDB request failed'));
+            });
           }
         } catch (err) {
           reject(err);
@@ -125,7 +127,7 @@ export async function saveTrackWithBlob(track: TrackRecord, blob: Blob): Promise
   };
   await runTx([STORE_TRACKS, STORE_AUDIO], 'readwrite', (tx) => {
     tx.objectStore(STORE_TRACKS).put(track);
-    return tx.objectStore(STORE_AUDIO).put(blobRecord);
+    tx.objectStore(STORE_AUDIO).put(blobRecord);
   });
 }
 
@@ -148,38 +150,42 @@ export async function deleteTrack(trackId: string): Promise<void> {
       tx.objectStore(STORE_TRACKS).delete(trackId);
       tx.objectStore(STORE_AUDIO).delete(trackId);
       tx.objectStore(STORE_LYRICS).delete(trackId);
-      return tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
+      tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
     }
   );
 }
 
-export async function softDeleteTrack(trackId: string): Promise<void> {
+export async function softDeleteTrack(trackId: string): Promise<boolean> {
+  let updated = false;
   await runTx([STORE_TRACKS], 'readwrite', (tx) => {
     const store = tx.objectStore(STORE_TRACKS);
     const req = store.get(trackId);
-    req.onsuccess = () => {
+    req.addEventListener('success', () => {
       const existing = req.result as TrackRecord | undefined;
       if (existing) {
         store.put({ ...existing, deletedAt: Date.now() });
+        updated = true;
       }
-    };
-    return req;
+    });
   });
+  return updated;
 }
 
-export async function restoreTrack(trackId: string): Promise<void> {
+export async function restoreTrack(trackId: string): Promise<boolean> {
+  let restoredAny = false;
   await runTx([STORE_TRACKS], 'readwrite', (tx) => {
     const store = tx.objectStore(STORE_TRACKS);
     const req = store.get(trackId);
-    req.onsuccess = () => {
+    req.addEventListener('success', () => {
       const existing = req.result as TrackRecord | undefined;
       if (existing) {
         const { deletedAt: _removed, ...restored } = existing;
         store.put(restored);
+        restoredAny = true;
       }
-    };
-    return req;
+    });
   });
+  return restoredAny;
 }
 
 export async function restoreAllTrashedTracks(): Promise<number> {
@@ -187,7 +193,7 @@ export async function restoreAllTrashedTracks(): Promise<number> {
   await runTx([STORE_TRACKS], 'readwrite', (tx) => {
     const store = tx.objectStore(STORE_TRACKS);
     const req = store.getAll();
-    req.onsuccess = () => {
+    req.addEventListener('success', () => {
       const all = (req.result as TrackRecord[]) || [];
       for (const item of all) {
         if (item.deletedAt) {
@@ -196,19 +202,38 @@ export async function restoreAllTrashedTracks(): Promise<number> {
           restoredCount++;
         }
       }
-    };
-    return req;
+    });
   });
   return restoredCount;
 }
 
-export async function emptyRecycleBin(): Promise<number> {
-  const allTracks = await getAllTracks();
-  const trashed = allTracks.filter((t) => Boolean(t.deletedAt));
-  for (const t of trashed) {
-    await deleteTrack(t.id);
-  }
-  return trashed.length;
+export async function emptyRecycleBin(): Promise<string[]> {
+  const deletedIds: string[] = [];
+  await runTx(
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS],
+    'readwrite',
+    (tx) => {
+      const trackStore = tx.objectStore(STORE_TRACKS);
+      const audioStore = tx.objectStore(STORE_AUDIO);
+      const lyricStore = tx.objectStore(STORE_LYRICS);
+      const beatStore = tx.objectStore(STORE_BEAT_ANIMATIONS);
+
+      const req = trackStore.getAll();
+      req.addEventListener('success', () => {
+        const all = (req.result as TrackRecord[]) || [];
+        for (const item of all) {
+          if (item.deletedAt) {
+            trackStore.delete(item.id);
+            audioStore.delete(item.id);
+            lyricStore.delete(item.id);
+            beatStore.delete(item.id);
+            deletedIds.push(item.id);
+          }
+        }
+      });
+    }
+  );
+  return deletedIds;
 }
 
 export async function getAllLyrics(): Promise<LyricRecord[]> {
@@ -259,12 +284,11 @@ export async function replaceSpotifyLikedTracks(tracks: SpotifyLikedTrack[]): Pr
   await runTx([STORE_SPOTIFY], 'readwrite', (tx) => {
     const store = tx.objectStore(STORE_SPOTIFY);
     const clearReq = store.clear();
-    clearReq.onsuccess = () => {
+    clearReq.addEventListener('success', () => {
       for (const item of tracks) {
         store.put(item);
       }
-    };
-    return clearReq;
+    });
   });
 }
 
@@ -352,14 +376,16 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
     }
   }
 
+  const activeTrackIds = new Set(tracks.filter((t) => !t.deletedAt).map((t) => t.id));
+
   return {
     audioBytes,
     artworkBytes,
     lyricsBytes,
     metadataBytes,
     totalVaultBytes: audioBytes + artworkBytes + lyricsBytes + metadataBytes,
-    trackCount: tracks.filter((t) => !t.deletedAt).length,
-    lyricCount: lyrics.length,
+    trackCount: activeTrackIds.size,
+    lyricCount: lyrics.filter((l) => activeTrackIds.has(l.trackId)).length,
     browserUsage,
     browserQuota,
     persisted,

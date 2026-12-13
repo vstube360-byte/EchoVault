@@ -11,7 +11,6 @@ export interface AudioAnalyserBundle {
   timeData: Uint8Array<ArrayBuffer>;
 }
 
-const elementMap = new WeakMap<HTMLAudioElement, AudioAnalyserBundle>();
 let sharedDecodeCtx: OfflineAudioContext | null = null;
 
 function getDecodeContext(): BaseAudioContext | null {
@@ -227,58 +226,84 @@ export async function precomputeBeatAnimation(
 }
 
 /**
- * Lazily attaches a Web Audio API AnalyserNode as real-time fallback before preload completes.
+ * Intentionally avoids attaching AudioContext.createMediaElementSource() to the live
+ * <audio> element. On iPadOS / iOS WebKit (Safari & Standalone PWAs), routing an
+ * HTMLAudioElement through a Web Audio AudioContext permanently hijacks audio output
+ * and causes iPadOS to silence/freeze playback the instant the app is minimized or locked.
+ *
+ * EchoVault instead decodes tracks offline via OfflineAudioContext + Web Worker
+ * (precomputeBeatAnimation) so background playback, AirPlay, and Lock Screen controls
+ * run natively through the OS media pipeline at all times.
  */
 export function ensureAudioAnalyser(
-  audioEl: HTMLAudioElement | null | undefined
+  _audioEl: HTMLAudioElement | null | undefined
 ): AudioAnalyserBundle | null {
-  if (!audioEl || typeof window === 'undefined') return null;
+  return null;
+}
 
-  const existing = elementMap.get(audioEl);
-  if (existing) {
-    if (existing.context.state === 'suspended') {
-      existing.context.resume().catch(() => {});
-    }
-    return existing;
-  }
-
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return null;
-
-  try {
-    const context = new AudioCtx();
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.46;
-    analyser.minDecibels = -78;
-    analyser.maxDecibels = -18;
-
-    const source = context.createMediaElementSource(audioEl);
-    source.connect(analyser);
-    analyser.connect(context.destination);
-
-    const freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-    const timeData = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-
-    const bundle: AudioAnalyserBundle = {
-      audioEl,
-      context,
-      analyser,
-      freqData,
-      timeData,
+/**
+ * Lightweight deterministic organic wave fallback used only during the brief ~1s window
+ * while a track's true 60 FPS PCM beat wave finishes baking in the Web Worker.
+ */
+export function sampleSyntheticVisualizerFrame(
+  currentTime: number,
+  isPlaying: boolean,
+  outBins: Float32Array,
+  outWave: Float32Array
+): SpectrumFrame {
+  if (!isPlaying) {
+    outBins.fill(0);
+    outWave.fill(0);
+    return {
+      bass: 0,
+      mid: 0,
+      treble: 0,
+      beatImpulse: 0,
+      energy: 0,
+      hasLiveSignal: false,
+      isPreloaded: false,
+      bins: outBins,
+      wave: outWave,
     };
-    elementMap.set(audioEl, bundle);
-
-    if (context.state === 'suspended') {
-      context.resume().catch(() => {});
-    }
-    return bundle;
-  } catch (err) {
-    console.warn('Web Audio analyser setup skipped:', err);
-    return null;
   }
+
+  const t = Number.isFinite(currentTime) ? currentTime : 0;
+  const beatPhase = (t * 2.0) % 1; // ~120 BPM gentle breathing pulse
+  const beatDecay = Math.pow(Math.max(0, 1 - beatPhase * 2.2), 2);
+  const bass = 0.28 + beatDecay * 0.34 + 0.08 * Math.sin(t * 3.1);
+  const mid = 0.24 + 0.14 * Math.sin(t * 4.7 + 0.8) + beatDecay * 0.14;
+  const treble = 0.18 + 0.12 * Math.cos(t * 7.3 + 1.4);
+  const beatImpulse = beatDecay * 0.55;
+
+  const phase = t * 6.5;
+  for (let i = 0; i < outBins.length; i++) {
+    const u = i / outBins.length;
+    const h1 = 0.5 + 0.5 * Math.sin(u * Math.PI * 5 + phase);
+    const h2 = 0.5 + 0.5 * Math.cos(u * Math.PI * 9 - phase * 1.25);
+    const band = u < 0.3 ? bass : u < 0.65 ? mid : treble;
+    outBins[i] = Math.min(0.95, band * (0.58 + 0.42 * h1) + beatImpulse * 0.18 * h2);
+  }
+
+  for (let i = 0; i < outWave.length; i++) {
+    const a = (i / outWave.length) * Math.PI * 2;
+    outWave[i] =
+      Math.sin(a * 3 + phase) * bass * 0.55 +
+      Math.cos(a * 6 - phase * 1.4) * mid * 0.35 +
+      Math.sin(a * 11 + phase * 1.9) * treble * 0.22;
+  }
+
+  const energy = Math.min(1, bass * 0.55 + mid * 0.3 + treble * 0.15);
+  return {
+    bass,
+    mid,
+    treble,
+    beatImpulse,
+    energy,
+    hasLiveSignal: true,
+    isPreloaded: false,
+    bins: outBins,
+    wave: outWave,
+  };
 }
 
 export interface SpectrumFrame {
