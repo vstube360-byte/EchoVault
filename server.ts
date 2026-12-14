@@ -3,10 +3,8 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import {
-  fetchOnlineLyricsPayload,
-  romanizeLyricsPayload,
-} from './src/server/lyricsEngine';
+import { fetchOnlineLyricsPayload } from './api/_lib/lyricsLookup.js';
+import { romanizeLyricsPayload } from './api/_lib/romanizeEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

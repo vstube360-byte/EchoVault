@@ -1,30 +1,23 @@
-import type { IncomingMessage } from 'node:http';
-import {
-  hasJapaneseKana,
-  hasNonLatinScript,
-  romanizeText,
-} from '../utils/romanize';
-
-export type ReqWithOptionalBody = IncomingMessage & { body?: unknown };
-
-export async function readJsonBody(req: ReqWithOptionalBody): Promise<Record<string, unknown>> {
-  if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
-  }
-  if (typeof req.body === 'string' && req.body.trim()) {
-    return JSON.parse(req.body) as Record<string, unknown>;
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-}
-
 const LRCLIB_HEADERS = {
   'User-Agent': 'EchoVault/1.0 (https://github.com/vstube360-byte/EchoVault)',
   Accept: 'application/json',
+};
+
+const NETEASE_HEADERS = {
+  Referer: 'https://music.163.com/',
+  Origin: 'https://music.163.com',
+  'X-Real-IP': '118.88.88.88',
+  'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+  Accept: 'application/json, text/plain, */*',
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+};
+
+const KUGOU_HEADERS = {
+  Referer: 'https://www.kugou.com/',
+  Accept: 'application/json, text/plain, */*',
+  'User-Agent':
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
 };
 
 export interface LrcLibRecord {
@@ -46,10 +39,32 @@ export interface RecognizedTrackInfo {
   artworkUrl?: string;
 }
 
+export type ServerLyricsSourceId = 'lrclib' | 'netease' | 'kugou' | 'lyricsovh';
+
+const ORDERED_LYRICS_SOURCES: readonly ServerLyricsSourceId[] = [
+  'lrclib',
+  'netease',
+  'kugou',
+  'lyricsovh',
+];
+
+const SOURCE_LABELS: Record<ServerLyricsSourceId, string> = {
+  lrclib: 'LRCLIB',
+  netease: 'NetEase',
+  kugou: 'Kugou',
+  lyricsovh: 'Lyrics.ovh',
+};
+
+function parseValidSourceId(raw: unknown): ServerLyricsSourceId | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase() as ServerLyricsSourceId;
+  return ORDERED_LYRICS_SOURCES.includes(normalized) ? normalized : null;
+}
+
 function cleanQueryText(raw: string): string {
   return raw
     .replace(/\.[^.]+$/, '')
-    .replace(/^\d{1,3}[\s._-]+(?=[A-Za-z])/, '')
+    .replace(/^\d{1,3}[\s._-]+(?=\p{L})/u, '')
     .replace(
       /\((?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics?|audio|hd|hq|4k|explicit|clean|remaster(?:ed)?(?:\s*\d{4})?)\)/gi,
       ' '
@@ -58,6 +73,24 @@ function cleanQueryText(raw: string): string {
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripFeaturedAndParens(raw: string): string {
+  return raw
+    .replace(/\((?:feat\.?|ft\.?|featuring|with)\s+[^)]*\)/gi, ' ')
+    .replace(/\[(?:feat\.?|ft\.?|featuring|with)\s+[^\]]*\]/gi, ' ')
+    .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s*\[[^\]]*\]\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getPrimaryArtist(rawArtist: string): string {
+  const cleaned = rawArtist.trim();
+  if (!cleaned) return '';
+  const split = cleaned.split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b)\s*/i);
+  return (split[0] || cleaned).trim();
 }
 
 function extractTitleAndArtist(
@@ -87,7 +120,7 @@ function extractTitleAndArtist(
 async function fetchWithTimeout(
   url: string,
   options: RequestInit = {},
-  timeoutMs = 4500
+  timeoutMs = 5500
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -104,7 +137,7 @@ function normTokens(raw: string): string {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -114,11 +147,19 @@ function titlesLookRelated(a: string, b: string): boolean {
   const nb = normTokens(b);
   if (!na || !nb) return false;
   if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+
+  // Compact comparison handles CJK/Korean/Japanese titles without spaces
+  const ca = na.replace(/\s+/g, '');
+  const cb = nb.replace(/\s+/g, '');
+  if (ca.length >= 2 && cb.length >= 2 && (ca.includes(cb) || cb.includes(ca))) {
+    return true;
+  }
+
   const wordsA = new Set(na.split(' ').filter((w) => w.length > 1));
   const wordsB = nb.split(' ').filter((w) => w.length > 1);
   if (wordsA.size === 0 || wordsB.length === 0) return false;
   const overlap = wordsB.filter((w) => wordsA.has(w)).length;
-  return overlap / Math.min(wordsA.size, wordsB.length) >= 0.6;
+  return overlap / Math.min(wordsA.size, wordsB.length) >= 0.55;
 }
 
 function hasValidLrcLines(lrc: string | null | undefined): boolean {
@@ -166,7 +207,7 @@ async function recognizeViaItunes(
       entity: 'song',
       limit: '5',
     }).toString()}`;
-    const res = await fetchWithTimeout(url);
+    const res = await fetchWithTimeout(url, {}, 4500);
     if (res.status === 403 || res.status === 429) {
       itunesCooldownUntil = Date.now() + 60_000;
       return null;
@@ -222,7 +263,9 @@ async function recognizeViaDeezer(
 
   try {
     const res = await fetchWithTimeout(
-      `https://api.lyrics.ovh/suggest/${encodeURIComponent(term)}`
+      `https://api.lyrics.ovh/suggest/${encodeURIComponent(term)}`,
+      {},
+      4500
     );
     if (!res.ok) return null;
     const data = (await res.json()) as {
@@ -288,7 +331,8 @@ function isAllowedArtworkUrl(rawUrl: string): boolean {
 async function inlineArtworkAsDataUrl(url: string | undefined): Promise<string | undefined> {
   if (!url || !isAllowedArtworkUrl(url)) return undefined;
   try {
-    const res = await fetchWithTimeout(url, {}, 3500);
+    const res = await fetchWithTimeout(url, { redirect: 'follow' }, 3500);
+    if (res.url && !isAllowedArtworkUrl(res.url)) return undefined;
     if (!res.ok) return url;
     const contentType = res.headers.get('content-type') || 'image/jpeg';
     if (!contentType.startsWith('image/')) return url;
@@ -304,7 +348,8 @@ async function queryLrcLibGet(params: Record<string, string>): Promise<LrcLibRec
   try {
     const res = await fetchWithTimeout(
       `https://lrclib.net/api/get?${new URLSearchParams(params).toString()}`,
-      { headers: LRCLIB_HEADERS }
+      { headers: LRCLIB_HEADERS },
+      5500
     );
     if (!res.ok) return null;
     const rec = (await res.json()) as LrcLibRecord;
@@ -324,7 +369,8 @@ async function queryLrcLibSearch(
   try {
     const res = await fetchWithTimeout(
       `https://lrclib.net/api/search?${new URLSearchParams(params).toString()}`,
-      { headers: LRCLIB_HEADERS }
+      { headers: LRCLIB_HEADERS },
+      5500
     );
     if (!res.ok) return null;
     const list = (await res.json()) as LrcLibRecord[];
@@ -351,78 +397,157 @@ async function queryLrcLibSearch(
   }
 }
 
+interface NetEaseSongItem {
+  id?: number;
+  name?: string;
+  dt?: number;
+  duration?: number;
+  ar?: Array<{ name?: string }>;
+  artists?: Array<{ name?: string }>;
+}
+
+async function searchNetEaseSongs(query: string): Promise<NetEaseSongItem[]> {
+  const endpoints = [
+    `https://music.163.com/api/cloudsearch/pc?${new URLSearchParams({
+      s: query,
+      type: '1',
+      limit: '6',
+    }).toString()}`,
+    `https://music.163.com/api/search/get?${new URLSearchParams({
+      s: query,
+      type: '1',
+      limit: '6',
+    }).toString()}`,
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: NETEASE_HEADERS }, 5000);
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        result?: { songs?: NetEaseSongItem[] };
+      };
+      const songs = data.result?.songs || [];
+      if (songs.length > 0) return songs;
+    } catch {
+      // Try next NetEase endpoint
+    }
+  }
+  return [];
+}
+
+async function fetchNetEaseLyricById(songId: number): Promise<string | null> {
+  const endpoints = [
+    `https://music.163.com/api/song/lyric?id=${songId}&lv=1&tv=-1`,
+    `https://interface.music.163.com/api/song/lyric?id=${songId}&lv=1&tv=-1`,
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: NETEASE_HEADERS }, 5000);
+      if (!res.ok) continue;
+      const data = (await res.json()) as { lrc?: { lyric?: string } };
+      const rawLrc = data.lrc?.lyric || '';
+      if (hasValidLrcLines(rawLrc)) {
+        return rawLrc;
+      }
+    } catch {
+      // Try backup lyric host
+    }
+  }
+  return null;
+}
+
 async function queryNetEaseLyrics(
   title: string,
   artist: string,
   duration?: number
 ): Promise<{ syncedLyrics: string; plainLyrics: string } | null> {
-  const query = [title, artist].filter(Boolean).join(' ').trim();
-  if (!query) return null;
+  const primaryArtist = getPrimaryArtist(artist);
+  const simpleTitle = stripFeaturedAndParens(title) || title;
+  const queries = Array.from(
+    new Set(
+      [
+        [title, artist].filter(Boolean).join(' ').trim(),
+        [simpleTitle, primaryArtist].filter(Boolean).join(' ').trim(),
+      ].filter(Boolean)
+    )
+  );
 
-  try {
-    const searchUrl = `https://music.163.com/api/cloudsearch/pc?${new URLSearchParams({
-      s: query,
-      type: '1',
-      limit: '5',
-    }).toString()}`;
-    const searchRes = await fetchWithTimeout(searchUrl, {
-      headers: {
-        Referer: 'https://music.163.com/',
-        'User-Agent': 'Mozilla/5.0',
-      },
-    });
-    if (!searchRes.ok) return null;
+  for (const query of queries) {
+    const rawSongs = await searchNetEaseSongs(query);
+    if (rawSongs.length === 0) continue;
 
-    const searchData = (await searchRes.json()) as {
-      result?: {
-        songs?: Array<{
-          id?: number;
-          name?: string;
-          dt?: number;
-          ar?: Array<{ name?: string }>;
-        }>;
-      };
-    };
-
-    const songs = (searchData.result?.songs || []).filter(
-      (s) => s.id && s.name && titlesLookRelated(s.name, title)
+    const songs = rawSongs.filter(
+      (s) => s.id && s.name && (titlesLookRelated(s.name, title) || titlesLookRelated(s.name, simpleTitle))
     );
-    if (songs.length === 0) return null;
+    const pool = songs.length > 0 ? songs : rawSongs.slice(0, 1);
 
     if (duration && duration > 0) {
-      songs.sort((a, b) => {
-        const da = a.dt ? Math.abs(a.dt / 1000 - duration) : 999;
-        const db = b.dt ? Math.abs(b.dt / 1000 - duration) : 999;
+      pool.sort((a, b) => {
+        const aMs = a.dt ?? a.duration ?? 0;
+        const bMs = b.dt ?? b.duration ?? 0;
+        const da = aMs > 0 ? Math.abs(aMs / 1000 - duration) : 999;
+        const db = bMs > 0 ? Math.abs(bMs / 1000 - duration) : 999;
         return da - db;
       });
     }
 
-    for (const song of songs.slice(0, 2)) {
-      const lyricRes = await fetchWithTimeout(
-        `https://music.163.com/api/song/lyric?id=${song.id}&lv=1&tv=-1`,
-        {
-          headers: {
-            Referer: 'https://music.163.com/',
-            'User-Agent': 'Mozilla/5.0',
-          },
-        }
-      );
-      if (!lyricRes.ok) continue;
-      const lyricData = (await lyricRes.json()) as {
-        lrc?: { lyric?: string };
-      };
-      const rawLrc = lyricData.lrc?.lyric || '';
-      if (hasValidLrcLines(rawLrc)) {
+    for (const song of pool.slice(0, 2)) {
+      if (!song.id) continue;
+      const rawLrc = await fetchNetEaseLyricById(song.id);
+      if (rawLrc) {
         return {
           syncedLyrics: rawLrc,
           plainLyrics: stripLrcTimestamps(rawLrc),
         };
       }
     }
-    return null;
-  } catch {
-    return null;
   }
+
+  return null;
+}
+
+interface KugouCandidate {
+  id?: string;
+  accesskey?: string;
+  song?: string;
+  singer?: string;
+  duration?: number;
+}
+
+async function searchKugouCandidates(
+  keyword: string,
+  duration?: number
+): Promise<KugouCandidate[]> {
+  const params = new URLSearchParams({
+    ver: '1',
+    man: 'yes',
+    client: 'mobi',
+    keyword,
+  });
+  if (duration && duration > 0) {
+    params.set('duration', String(Math.round(duration * 1000)));
+  }
+
+  const endpoints = [
+    `https://krcs.kugou.com/search?${params.toString()}`,
+    `https://lyrics.kugou.com/search?${params.toString()}`,
+  ];
+
+  for (const url of endpoints) {
+    try {
+      const res = await fetchWithTimeout(url, { headers: KUGOU_HEADERS }, 5000);
+      if (!res.ok) continue;
+      const data = (await res.json()) as { candidates?: KugouCandidate[] };
+      if (Array.isArray(data.candidates) && data.candidates.length > 0) {
+        return data.candidates;
+      }
+    } catch {
+      // Try backup Kugou host
+    }
+  }
+  return [];
 }
 
 async function queryKugouLyrics(
@@ -430,178 +555,96 @@ async function queryKugouLyrics(
   artist: string,
   duration?: number
 ): Promise<{ syncedLyrics: string; plainLyrics: string } | null> {
-  const keyword = [artist, title].filter(Boolean).join(' - ').trim();
-  if (!keyword) return null;
+  const primaryArtist = getPrimaryArtist(artist);
+  const simpleTitle = stripFeaturedAndParens(title) || title;
+  const keywords = Array.from(
+    new Set(
+      [
+        [artist, title].filter(Boolean).join(' - ').trim(),
+        [primaryArtist, simpleTitle].filter(Boolean).join(' - ').trim(),
+        simpleTitle,
+      ].filter(Boolean)
+    )
+  );
 
-  try {
-    const params = new URLSearchParams({
-      ver: '1',
-      man: 'yes',
-      client: 'mobi',
-      keyword,
-    });
-    if (duration && duration > 0) {
-      params.set('duration', String(Math.round(duration * 1000)));
-    }
-    const searchRes = await fetchWithTimeout(
-      `https://krcs.kugou.com/search?${params.toString()}`
-    );
-    if (!searchRes.ok) return null;
-    const searchData = (await searchRes.json()) as {
-      candidates?: Array<{
-        id?: string;
-        accesskey?: string;
-        song?: string;
-        singer?: string;
-        duration?: number;
-      }>;
-    };
+  for (const keyword of keywords) {
+    const rawCandidates = await searchKugouCandidates(keyword, duration);
+    if (rawCandidates.length === 0) continue;
 
-    const candidates = (searchData.candidates || []).filter(
-      (c) => c.id && c.accesskey && (!c.song || titlesLookRelated(c.song, title))
+    const candidates = rawCandidates.filter(
+      (c) =>
+        c.id &&
+        c.accesskey &&
+        (!c.song || titlesLookRelated(c.song, title) || titlesLookRelated(c.song, simpleTitle))
     );
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) continue;
 
     for (const cand of candidates.slice(0, 2)) {
-      const dlRes = await fetchWithTimeout(
-        `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(
-          cand.id!
-        )}&accesskey=${encodeURIComponent(cand.accesskey!)}&fmt=lrc&charset=utf8`
-      );
-      if (!dlRes.ok) continue;
-      const dlData = (await dlRes.json()) as { content?: string };
-      if (!dlData.content) continue;
-      const decoded = Buffer.from(dlData.content, 'base64').toString('utf8');
-      if (hasValidLrcLines(decoded)) {
-        return {
-          syncedLyrics: decoded,
-          plainLyrics: stripLrcTimestamps(decoded),
-        };
+      try {
+        const dlRes = await fetchWithTimeout(
+          `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(
+            cand.id!
+          )}&accesskey=${encodeURIComponent(cand.accesskey!)}&fmt=lrc&charset=utf8`,
+          { headers: KUGOU_HEADERS },
+          5000
+        );
+        if (!dlRes.ok) continue;
+        const dlData = (await dlRes.json()) as { content?: string };
+        if (!dlData.content) continue;
+        const decoded = Buffer.from(dlData.content, 'base64').toString('utf8');
+        if (hasValidLrcLines(decoded)) {
+          return {
+            syncedLyrics: decoded,
+            plainLyrics: stripLrcTimestamps(decoded),
+          };
+        }
+      } catch {
+        // Try next candidate
       }
     }
-    return null;
-  } catch {
-    return null;
   }
+
+  return null;
+}
+
+function cleanLyricsOvhText(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/^Paroles de la chanson .+?\n+/i, '')
+    .trim();
 }
 
 async function queryLyricsOvh(title: string, artist: string): Promise<string | null> {
   if (!title || !artist || /^unknown(\s+artist)?$/i.test(artist)) return null;
-  try {
-    const res = await fetchWithTimeout(
-      `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { lyrics?: string };
-    const text = (data.lyrics || '').replace(/\r\n/g, '\n').trim();
-    if (text.split('\n').filter((l) => l.trim().length > 0).length < 3) {
-      return null;
+
+  const primaryArtist = getPrimaryArtist(artist);
+  const simpleTitle = stripFeaturedAndParens(title) || title;
+
+  const pairs: Array<[string, string]> = [[artist, title]];
+  if (primaryArtist !== artist || simpleTitle !== title) {
+    pairs.push([primaryArtist, simpleTitle]);
+  }
+
+  for (const [a, t] of pairs) {
+    if (!a || !t) continue;
+    try {
+      const res = await fetchWithTimeout(
+        `https://api.lyrics.ovh/v1/${encodeURIComponent(a)}/${encodeURIComponent(t)}`,
+        { headers: { Accept: 'application/json' } },
+        5500
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { lyrics?: string };
+      const text = cleanLyricsOvhText(data.lyrics || '');
+      if (text.split('\n').filter((l) => l.trim().length > 0).length >= 3) {
+        return text;
+      }
+    } catch {
+      // Try next variant
     }
-    return text;
-  } catch {
-    return null;
-  }
-}
-
-let kuroshiroInitPromise: Promise<{
-  convert: (text: string, opts: Record<string, string>) => Promise<string>;
-} | null> | null = null;
-
-async function getKuroshiro() {
-  if (!kuroshiroInitPromise) {
-    kuroshiroInitPromise = (async () => {
-      try {
-        const [{ default: Kuroshiro }, { default: KuromojiAnalyzer }] = await Promise.all([
-          import('kuroshiro'),
-          import('kuroshiro-analyzer-kuromoji'),
-        ]);
-        const KuroCtor =
-          (Kuroshiro as unknown as { default?: new () => unknown }).default || Kuroshiro;
-        const AnalyzerCtor =
-          (KuromojiAnalyzer as unknown as { default?: new () => unknown }).default ||
-          KuromojiAnalyzer;
-        const instance = new (KuroCtor as new () => {
-          init: (analyzer: unknown) => Promise<void>;
-          convert: (text: string, opts: Record<string, string>) => Promise<string>;
-        })();
-        await instance.init(new (AnalyzerCtor as new () => unknown)());
-        return instance;
-      } catch (err) {
-        console.warn('Kuroshiro init skipped (falling back to offline kana romanizer):', err);
-        return null;
-      }
-    })();
-  }
-  return kuroshiroInitPromise;
-}
-
-export async function romanizeLyricsPayload(
-  rawLines: unknown[]
-): Promise<{ romanized: Array<string | null> }> {
-  const lines: string[] = rawLines
-    .slice(0, 600)
-    .map((item) => (typeof item === 'string' ? item : ''));
-
-  if (lines.length === 0) {
-    return { romanized: [] };
   }
 
-  const fullText = lines.join('\n');
-  const isJapanese = hasJapaneseKana(fullText);
-  const kuroshiro = isJapanese ? await getKuroshiro() : null;
-
-  const romanized = await Promise.all(
-    lines.map(async (line) => {
-      if (!line.trim() || !hasNonLatinScript(line)) return null;
-
-      if (kuroshiro && /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF]/.test(line)) {
-        try {
-          const romaji = await kuroshiro.convert(line, {
-            to: 'romaji',
-            mode: 'spaced',
-            romajiSystem: 'hepburn',
-          });
-          const cleaned = romaji
-            .replace(/\s+([,.!?;:)"\]])/g, '$1')
-            .replace(/([(\["])\s+/g, '$1')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (cleaned && hasNonLatinScript(cleaned)) {
-            return romanizeText(cleaned, { isJapanese: false }) || cleaned;
-          }
-          return cleaned || null;
-        } catch {
-          // Fall back cleanly
-        }
-      }
-
-      return romanizeText(line, { isJapanese }) || null;
-    })
-  );
-
-  return { romanized };
-}
-
-export type ServerLyricsSourceId = 'lrclib' | 'netease' | 'kugou' | 'lyricsovh';
-
-const ORDERED_LYRICS_SOURCES: readonly ServerLyricsSourceId[] = [
-  'lrclib',
-  'netease',
-  'kugou',
-  'lyricsovh',
-];
-
-const SOURCE_LABELS: Record<ServerLyricsSourceId, string> = {
-  lrclib: 'LRCLIB',
-  netease: 'NetEase',
-  kugou: 'Kugou',
-  lyricsovh: 'Lyrics.ovh',
-};
-
-function parseValidSourceId(raw: unknown): ServerLyricsSourceId | null {
-  if (typeof raw !== 'string') return null;
-  const normalized = raw.trim().toLowerCase() as ServerLyricsSourceId;
-  return ORDERED_LYRICS_SOURCES.includes(normalized) ? normalized : null;
+  return null;
 }
 
 interface SourceLookupResult {
@@ -624,6 +667,9 @@ async function runLrcLibLookup(ctx: {
 }): Promise<{ result: SourceLookupResult; canonicalMatch: RecognizedTrackInfo | null }> {
   let { queryTitle, queryArtist, canonicalMatch } = ctx;
   let lrcMatch: LrcLibRecord | null = null;
+
+  const simpleTitle = stripFeaturedAndParens(queryTitle) || queryTitle;
+  const primaryArtist = getPrimaryArtist(queryArtist) || queryArtist;
 
   if (queryTitle && queryArtist) {
     const exactParams: Record<string, string> = {
@@ -651,6 +697,18 @@ async function runLrcLibLookup(ctx: {
     );
   }
 
+  if (!lrcMatch && (simpleTitle !== queryTitle || primaryArtist !== queryArtist) && simpleTitle && primaryArtist) {
+    lrcMatch =
+      (await queryLrcLibGet({
+        track_name: simpleTitle,
+        artist_name: primaryArtist,
+      })) ||
+      (await queryLrcLibSearch(
+        { track_name: simpleTitle, artist_name: primaryArtist },
+        ctx.trackDur
+      ));
+  }
+
   if (!lrcMatch && !canonicalMatch) {
     canonicalMatch =
       (await recognizeViaItunes(ctx.parsedTitle, ctx.parsedArtist, ctx.trackDur)) ||
@@ -671,8 +729,13 @@ async function runLrcLibLookup(ctx: {
   }
 
   if (!lrcMatch) {
-    const q = [ctx.parsedArtist, ctx.parsedTitle].filter(Boolean).join(' ').trim();
-    lrcMatch = await queryLrcLibSearch({ q }, ctx.trackDur);
+    const q = [primaryArtist || ctx.parsedArtist, simpleTitle || ctx.parsedTitle]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+    if (q) {
+      lrcMatch = await queryLrcLibSearch({ q }, ctx.trackDur);
+    }
   }
 
   return {
@@ -697,6 +760,9 @@ export async function fetchOnlineLyricsPayload(input: {
   preferredSource?: unknown;
   sourceOnly?: unknown;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
+  const startedAt = Date.now();
+  const MAX_BUDGET_MS = 20_000;
+
   const { title, artist, album, duration, fileName, preferredSource, sourceOnly } = input ?? {};
   const parsed = extractTitleAndArtist(
     typeof title === 'string' ? title.slice(0, 300) : '',
@@ -744,6 +810,10 @@ export async function fetchOnlineLyricsPayload(input: {
   let bestPlain: SourceLookupResult | null = null;
 
   for (const sourceId of sourcesToTry) {
+    if (triedSources.length > 0 && Date.now() - startedAt > MAX_BUDGET_MS) {
+      break;
+    }
+
     triedSources.push(sourceId);
 
     if (sourceId === 'lrclib') {

@@ -1,28 +1,36 @@
 import type { ServerResponse } from 'node:http';
 import {
-  fetchOnlineLyricsPayload,
+  HttpBodyError,
   readJsonBody,
+  sendJson,
   type ReqWithOptionalBody,
-} from '../../src/server/lyricsEngine';
+} from '../_lib/http.js';
+import { fetchOnlineLyricsPayload } from '../_lib/lyricsLookup.js';
 
 export default async function handler(req: ReqWithOptionalBody, res: ServerResponse) {
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.setHeader('Allow', 'POST, OPTIONS');
+    res.end();
+    return;
+  }
+
   if (req.method !== 'POST') {
-    res.statusCode = 405;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ error: 'Method not allowed' }));
+    res.setHeader('Allow', 'POST, OPTIONS');
+    sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
 
   try {
-    const payload = await readJsonBody(req);
+    const payload = await readJsonBody(req, 64 * 1024);
     const result = await fetchOnlineLyricsPayload(payload);
-    res.statusCode = result.status;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify(result.body));
+    sendJson(res, result.status, result.body);
   } catch (err) {
+    if (err instanceof HttpBodyError) {
+      sendJson(res, err.status, { error: err.message });
+      return;
+    }
     console.error('Vercel lyrics/fetch error:', err);
-    res.statusCode = 500;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ error: 'Failed to fetch lyrics from online source.' }));
+    sendJson(res, 500, { error: 'Failed to fetch lyrics from online source.' });
   }
 }

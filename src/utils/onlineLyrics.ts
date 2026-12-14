@@ -131,7 +131,7 @@ interface LyricsApiResponse {
 function cleanTextForDirectSearch(raw: string): string {
   return raw
     .replace(/\.[^.]+$/, '')
-    .replace(/^\d{1,3}[\s._-]+(?=[A-Za-z])/, '')
+    .replace(/^\d{1,3}[\s._-]+(?=\p{L})/u, '')
     .replace(
       /\((?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics?|audio|hd|hq|4k|explicit|clean|remaster(?:ed)?(?:\s*\d{4})?)\)/gi,
       ' '
@@ -140,6 +140,24 @@ function cleanTextForDirectSearch(raw: string): string {
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripFeaturedAndParens(raw: string): string {
+  return raw
+    .replace(/\((?:feat\.?|ft\.?|featuring|with)\s+[^)]*\)/gi, ' ')
+    .replace(/\[(?:feat\.?|ft\.?|featuring|with)\s+[^\]]*\]/gi, ' ')
+    .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s*\[[^\]]*\]\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getPrimaryArtist(rawArtist: string): string {
+  const cleaned = rawArtist.trim();
+  if (!cleaned) return '';
+  const split = cleaned.split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b)\s*/i);
+  return (split[0] || cleaned).trim();
 }
 
 function extractCleanTitleArtist(track: TrackRecord): { title: string; artist: string } {
@@ -158,9 +176,24 @@ function extractCleanTitleArtist(track: TrackRecord): { title: string; artist: s
   return { title, artist };
 }
 
+async function fetchWithClientTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Direct browser CORS fallback for LRCLIB or Lyrics.ovh if the backend /api/lyrics/fetch
- * endpoint is unavailable (e.g., on static hosting or while edge functions are warming).
+ * Direct browser CORS lookup for LRCLIB and Lyrics.ovh.
+ * Runs automatically when /api/lyrics/fetch is unavailable, times out, returns 5xx,
+ * or if a cloud/Vercel IP gets rate-limited by an upstream lyrics provider.
  */
 async function fetchDirectCorsFallback(
   track: TrackRecord,
@@ -177,9 +210,13 @@ async function fetchDirectCorsFallback(
     };
   }
 
+  const simpleTitle = stripFeaturedAndParens(title) || title;
+  const primaryArtist = getPrimaryArtist(artist) || artist;
   const dur = track.duration > 0 ? Math.round(track.duration) : undefined;
   const tryOrder: LyricsSourceId[] = sourceOnly
-    ? [preferredSource]
+    ? preferredSource === 'lrclib' || preferredSource === 'lyricsovh'
+      ? [preferredSource]
+      : []
     : preferredSource === 'lyricsovh'
       ? ['lyricsovh', 'lrclib']
       : ['lrclib', 'lyricsovh'];
@@ -190,7 +227,7 @@ async function fetchDirectCorsFallback(
     tried.push(source);
 
     if (source === 'lrclib') {
-      let match: {
+      type LrcClientRecord = {
         trackName?: string;
         artistName?: string;
         albumName?: string;
@@ -198,53 +235,70 @@ async function fetchDirectCorsFallback(
         instrumental?: boolean;
         syncedLyrics?: string | null;
         plainLyrics?: string | null;
-      } | null = null;
+      };
+      let match: LrcClientRecord | null = null;
+
+      const tryGet = async (t: string, a: string, includeDur: boolean) => {
+        const params = new URLSearchParams({ track_name: t, artist_name: a });
+        if (includeDur && dur) params.set('duration', String(dur));
+        try {
+          const r = await fetchWithClientTimeout(
+            `https://lrclib.net/api/get?${params.toString()}`,
+            { headers: { Accept: 'application/json' } },
+            6500
+          );
+          if (r.ok) {
+            const rec = (await r.json()) as LrcClientRecord;
+            if (rec?.syncedLyrics || rec?.plainLyrics || rec?.instrumental) return rec;
+          }
+        } catch {
+          // Ignore and continue
+        }
+        return null;
+      };
+
+      const trySearch = async (params: Record<string, string>) => {
+        try {
+          const r = await fetchWithClientTimeout(
+            `https://lrclib.net/api/search?${new URLSearchParams(params).toString()}`,
+            { headers: { Accept: 'application/json' } },
+            6500
+          );
+          if (!r.ok) return null;
+          const list = (await r.json()) as LrcClientRecord[];
+          if (!Array.isArray(list)) return null;
+          const usable = list.filter((x) => x?.syncedLyrics || x?.plainLyrics);
+          usable.sort((a, b) => {
+            const sa = a.syncedLyrics ? 0 : 1;
+            const sb = b.syncedLyrics ? 0 : 1;
+            if (sa !== sb) return sa - sb;
+            if (dur) {
+              const da = a.duration ? Math.abs(a.duration - dur) : 999;
+              const db = b.duration ? Math.abs(b.duration - dur) : 999;
+              return da - db;
+            }
+            return 0;
+          });
+          return usable.length > 0 ? usable[0] : null;
+        } catch {
+          return null;
+        }
+      };
 
       if (artist) {
-        const getParams = new URLSearchParams({
-          track_name: title,
-          artist_name: artist,
-        });
-        if (dur) getParams.set('duration', String(dur));
-        try {
-          const r = await fetch(`https://lrclib.net/api/get?${getParams.toString()}`);
-          if (r.ok) {
-            const rec = await r.json();
-            if (rec?.syncedLyrics || rec?.plainLyrics || rec?.instrumental) match = rec;
-          }
-        } catch {
-          // Ignore network hiccup and fall back to search
-        }
+        match = (await tryGet(title, artist, true)) || (await tryGet(title, artist, false));
       }
-
+      if (!match && artist) {
+        match = await trySearch({ track_name: title, artist_name: artist });
+      }
+      if (!match && primaryArtist && (simpleTitle !== title || primaryArtist !== artist)) {
+        match =
+          (await tryGet(simpleTitle, primaryArtist, false)) ||
+          (await trySearch({ track_name: simpleTitle, artist_name: primaryArtist }));
+      }
       if (!match) {
-        const q = [artist, title].filter(Boolean).join(' ').trim();
-        const searchParams = new URLSearchParams(
-          artist ? { track_name: title, artist_name: artist } : { q }
-        );
-        try {
-          const r = await fetch(`https://lrclib.net/api/search?${searchParams.toString()}`);
-          if (r.ok) {
-            const list = await r.json();
-            if (Array.isArray(list)) {
-              const usable = list.filter((x) => x?.syncedLyrics || x?.plainLyrics);
-              usable.sort((a, b) => {
-                const sa = a.syncedLyrics ? 0 : 1;
-                const sb = b.syncedLyrics ? 0 : 1;
-                if (sa !== sb) return sa - sb;
-                if (dur) {
-                  const da = a.duration ? Math.abs(a.duration - dur) : 999;
-                  const db = b.duration ? Math.abs(b.duration - dur) : 999;
-                  return da - db;
-                }
-                return 0;
-              });
-              if (usable.length > 0) match = usable[0];
-            }
-          }
-        } catch {
-          // Ignore
-        }
+        const q = [primaryArtist || artist, simpleTitle || title].filter(Boolean).join(' ').trim();
+        if (q) match = await trySearch({ q });
       }
 
       if (match?.syncedLyrics || match?.plainLyrics) {
@@ -267,41 +321,53 @@ async function fetchDirectCorsFallback(
     }
 
     if (source === 'lyricsovh' && artist) {
-      try {
-        const r = await fetch(
-          `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`
-        );
-        if (r.ok) {
-          const payload = (await r.json()) as { lyrics?: string };
-          const text = (payload.lyrics || '').replace(/\r\n/g, '\n').trim();
-          if (text.split('\n').filter((l) => l.trim().length > 0).length >= 3) {
-            return {
-              found: true,
-              source: 'Lyrics.ovh',
-              sourceId: 'lyricsovh',
-              triedSources: tried,
-              syncedLyrics: null,
-              plainLyrics: text,
-              instrumental: false,
-              recognized: {
-                title,
-                artist,
-                duration: dur,
-              },
-            };
+      const pairs: Array<[string, string]> = [[artist, title]];
+      if (primaryArtist !== artist || simpleTitle !== title) {
+        pairs.push([primaryArtist, simpleTitle]);
+      }
+      for (const [a, t] of pairs) {
+        if (!a || !t) continue;
+        try {
+          const r = await fetchWithClientTimeout(
+            `https://api.lyrics.ovh/v1/${encodeURIComponent(a)}/${encodeURIComponent(t)}`,
+            { headers: { Accept: 'application/json' } },
+            6500
+          );
+          if (r.ok) {
+            const payload = (await r.json()) as { lyrics?: string };
+            const text = (payload.lyrics || '')
+              .replace(/\r\n/g, '\n')
+              .replace(/^Paroles de la chanson .+?\n+/i, '')
+              .trim();
+            if (text.split('\n').filter((l) => l.trim().length > 0).length >= 3) {
+              return {
+                found: true,
+                source: 'Lyrics.ovh',
+                sourceId: 'lyricsovh',
+                triedSources: tried,
+                syncedLyrics: null,
+                plainLyrics: text,
+                instrumental: false,
+                recognized: {
+                  title,
+                  artist,
+                  duration: dur,
+                },
+              };
+            }
           }
+        } catch {
+          // Try next variant
         }
-      } catch {
-        // Ignore
       }
     }
   }
 
   return {
     found: false,
-    source: tried.map(getLyricsSourceLabel).join(' / '),
+    source: (tried.length > 0 ? tried : [preferredSource]).map(getLyricsSourceLabel).join(' / '),
     sourceId: preferredSource,
-    triedSources: tried,
+    triedSources: tried.length > 0 ? tried : [preferredSource],
     instrumental: false,
     recognized: {
       title,
@@ -325,39 +391,54 @@ export async function fetchOnlineLyricsForTrack(
   let shouldTryDirectCorsFallback = false;
 
   try {
-    const res = await fetch('/api/lyrics/fetch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        duration: track.duration,
-        fileName: track.fileName,
-        preferredSource,
-        sourceOnly,
-      }),
-    });
+    const res = await fetchWithClientTimeout(
+      '/api/lyrics/fetch',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          duration: track.duration,
+          fileName: track.fileName,
+          preferredSource,
+          sourceOnly,
+        }),
+      },
+      22_000
+    );
 
     const contentType = res.headers.get('content-type') || '';
-    if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+    if (
+      res.status === 404 ||
+      res.status === 405 ||
+      res.status >= 500 ||
+      !contentType.includes('application/json')
+    ) {
       shouldTryDirectCorsFallback = true;
     } else {
-      data = (await res.json().catch(() => ({}))) as LyricsApiResponse;
-      if (!res.ok) {
-        throw new Error(data.error || `Lyrics lookup failed (${res.status}).`);
+      data = (await res.json().catch(() => null)) as LyricsApiResponse | null;
+      if (!data || !res.ok) {
+        shouldTryDirectCorsFallback = true;
       }
     }
-  } catch (err) {
-    if (err instanceof Error && !err.message.startsWith('Lyrics lookup failed')) {
-      shouldTryDirectCorsFallback = true;
-    } else if (!shouldTryDirectCorsFallback) {
-      throw err;
-    }
+  } catch {
+    shouldTryDirectCorsFallback = true;
   }
 
   if (shouldTryDirectCorsFallback || !data) {
     data = await fetchDirectCorsFallback(track, preferredSource, sourceOnly);
+  } else if (
+    !data.found &&
+    !data.instrumental &&
+    (!sourceOnly || preferredSource === 'lrclib' || preferredSource === 'lyricsovh')
+  ) {
+    // Last-mile browser IP rescue in case a cloud/Vercel IP was temporarily rate-limited by LRCLIB/Lyrics.ovh
+    const directRescue = await fetchDirectCorsFallback(track, preferredSource, sourceOnly);
+    if (directRescue.found) {
+      data = directRescue;
+    }
   }
 
   const resolvedSourceId: LyricsSourceId = isValidLyricsSourceId(data.sourceId)
