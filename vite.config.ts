@@ -86,10 +86,14 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({ request, sameOrigin, url }) =>
-                sameOrigin && request.mode !== 'navigate' && !url.pathname.startsWith('/api/'),
+                sameOrigin &&
+                request.mode !== 'navigate' &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/node_modules/') &&
+                !url.pathname.startsWith('/@'),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'echovault-runtime-v1',
+                cacheName: 'echovault-runtime-v2',
                 networkTimeoutSeconds: 3,
                 expiration: {
                   maxEntries: 300,
@@ -131,9 +135,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
-          navigateFallback: 'index.html',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -156,9 +158,22 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'motion/react',
+        'lucide-react',
+        'pinyin-pro',
+      ],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

@@ -2,7 +2,7 @@ import { getAudioBlob } from '../db/vaultDb';
 import { TrackRecord } from '../types/music';
 
 const SHELL_CACHE_NAME = 'echovault-shell-v1';
-const RUNTIME_CACHE_NAME = 'echovault-runtime-v1';
+const RUNTIME_CACHE_NAME = 'echovault-runtime-v2';
 const MEDIA_CACHE_NAME = 'echovault-media-v1';
 const OFFLINE_META_KEY = 'echovault_offline_bundle_v1';
 
@@ -130,7 +130,13 @@ function collectSameOriginLoadedUrls(tracks: TrackRecord[]): {
       try {
         const parsed = new URL(urlStr);
         if (parsed.origin !== origin) continue;
-        if (parsed.pathname.startsWith('/api/')) continue;
+        if (
+          parsed.pathname.startsWith('/api/') ||
+          parsed.pathname.startsWith('/node_modules/') ||
+          parsed.pathname.startsWith('/@')
+        ) {
+          continue;
+        }
         if (/\.(png|jpg|jpeg|svg|ico|webp)$/i.test(parsed.pathname)) {
           mediaSet.add(parsed.href);
         } else {
