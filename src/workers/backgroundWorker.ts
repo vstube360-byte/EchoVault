@@ -20,6 +20,7 @@ type WorkerRequest =
       track: TrackRecord;
       preferredSource?: LyricsSourceId;
       sourceOnly?: boolean;
+      preferWordLyrics?: boolean;
     };
 
 export type WorkerResponse =
@@ -81,7 +82,7 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (msg.type === 'fetch-lyrics') {
-    const { track, preferredSource, sourceOnly } = msg;
+    const { track, preferredSource, sourceOnly, preferWordLyrics } = msg;
     const fallbackSourceId: LyricsSourceId = preferredSource ?? 'lrclib';
     try {
       let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
@@ -91,6 +92,7 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           result = await fetchOnlineLyricsForTrack(track, {
             preferredSource: fallbackSourceId,
             sourceOnly: Boolean(sourceOnly),
+            preferWordLyrics,
           });
           lastErr = null;
           break;

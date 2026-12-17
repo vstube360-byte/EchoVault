@@ -1,5 +1,5 @@
 import { pinyin } from 'pinyin-pro';
-import type { LyricLine, LyricRecord } from '../types/music';
+import type { LyricLine, LyricRecord, LyricWord } from '../types/music';
 
 const NON_LATIN_REGEX =
   /[\u0370-\u03FF\u0400-\u052F\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0900-\u0DFF\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
@@ -15,15 +15,27 @@ export function hasJapaneseKana(text: string): boolean {
   return JAPANESE_KANA_REGEX.test(text);
 }
 
-export function needsServerRomanization(lines: Array<{ text: string; romanized?: string }>): boolean {
-  const fullText = lines.map((l) => l.text).join('\n');
+export function needsServerRomanization(
+  lines: Array<{
+    text: string;
+    romanized?: string;
+    backgroundText?: string;
+    backgroundRomanized?: string;
+  }>
+): boolean {
+  const fullText = lines
+    .map((l) => (l.backgroundText ? `${l.text}\n${l.backgroundText}` : l.text))
+    .join('\n');
   const isJapanese = hasJapaneseKana(fullText);
   return lines.some((l) => {
-    if (!hasNonLatinScript(l.text)) return false;
-    // Japanese lines containing Kanji benefit from Kuroshiro morphological segmentation on server
-    if (isJapanese && CJK_KANJI_REGEX.test(l.text)) return true;
-    // Missing romanized value
-    if (!l.romanized) return true;
+    if (hasNonLatinScript(l.text)) {
+      if (isJapanese && CJK_KANJI_REGEX.test(l.text)) return true;
+      if (!l.romanized) return true;
+    }
+    if (l.backgroundText && hasNonLatinScript(l.backgroundText)) {
+      if (isJapanese && CJK_KANJI_REGEX.test(l.backgroundText)) return true;
+      if (!l.backgroundRomanized) return true;
+    }
     return false;
   });
 }
@@ -453,10 +465,12 @@ export function romanizeText(
 }
 
 /**
- * Applies instant offline romanization across every non-Latin line in a LyricRecord.
+ * Applies instant offline romanization across every non-Latin line & background vocal in a LyricRecord.
  */
 export function applyOfflineRomanization(lyric: LyricRecord): LyricRecord {
-  const fullText = lyric.lines.map((l) => l.text).join('\n');
+  const fullText = lyric.lines
+    .map((l) => (l.backgroundText ? `${l.text}\n${l.backgroundText}` : l.text))
+    .join('\n');
   if (!hasNonLatinScript(fullText)) {
     return lyric;
   }
@@ -464,13 +478,22 @@ export function applyOfflineRomanization(lyric: LyricRecord): LyricRecord {
   const isJapanese = hasJapaneseKana(fullText);
   let changed = false;
   const nextLines: LyricLine[] = lyric.lines.map((line) => {
-    if (line.romanized) return line;
-    const rom = romanizeText(line.text, { isJapanese });
-    if (rom) {
-      changed = true;
-      return { ...line, romanized: rom };
+    let nextLine = line;
+    if (!line.romanized) {
+      const rom = romanizeText(line.text, { isJapanese });
+      if (rom) {
+        changed = true;
+        nextLine = { ...nextLine, romanized: rom };
+      }
     }
-    return line;
+    if (line.backgroundText && !line.backgroundRomanized) {
+      const bgRom = romanizeText(line.backgroundText, { isJapanese });
+      if (bgRom) {
+        changed = true;
+        nextLine = { ...nextLine, backgroundRomanized: bgRom };
+      }
+    }
+    return nextLine;
   });
 
   if (!changed) return lyric;
@@ -486,16 +509,33 @@ export function applyOfflineRomanization(lyric: LyricRecord): LyricRecord {
  */
 export async function enrichLyricRomanization(lyric: LyricRecord): Promise<LyricRecord> {
   const offlineEnriched = applyOfflineRomanization(lyric);
-  const fullText = offlineEnriched.lines.map((l) => l.text).join('\n');
+  const fullText = offlineEnriched.lines
+    .map((l) => (l.backgroundText ? `${l.text}\n${l.backgroundText}` : l.text))
+    .join('\n');
 
-  if (!hasNonLatinScript(fullText) || typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (!hasNonLatinScript(fullText) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return offlineEnriched;
   }
 
-  // Only call server endpoint when lines still contain unromanized Kanji/complex scripts
   const needsServer = needsServerRomanization(offlineEnriched.lines);
   if (!needsServer) {
     return offlineEnriched;
+  }
+
+  // Batch both main lines and any background vocal texts into one request
+  const payloadTexts: string[] = [];
+  const mainSlotIndex: number[] = [];
+  const bgSlotIndex: Array<number | null> = [];
+
+  for (const line of offlineEnriched.lines) {
+    mainSlotIndex.push(payloadTexts.length);
+    payloadTexts.push(line.text);
+    if (line.backgroundText && hasNonLatinScript(line.backgroundText)) {
+      bgSlotIndex.push(payloadTexts.length);
+      payloadTexts.push(line.backgroundText);
+    } else {
+      bgSlotIndex.push(null);
+    }
   }
 
   try {
@@ -503,7 +543,7 @@ export async function enrichLyricRomanization(lyric: LyricRecord): Promise<Lyric
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        lines: offlineEnriched.lines.map((l) => l.text),
+        lines: payloadTexts,
       }),
     });
     if (!res.ok) return offlineEnriched;
@@ -512,12 +552,25 @@ export async function enrichLyricRomanization(lyric: LyricRecord): Promise<Lyric
 
     let changed = false;
     const mergedLines = offlineEnriched.lines.map((line, idx) => {
-      const serverRom = data.romanized?.[idx];
-      if (typeof serverRom === 'string' && serverRom.trim() && serverRom !== line.romanized) {
+      let nextLine = line;
+      const serverMain = data.romanized?.[mainSlotIndex[idx]];
+      if (typeof serverMain === 'string' && serverMain.trim() && serverMain !== line.romanized) {
         changed = true;
-        return { ...line, romanized: serverRom.trim() };
+        nextLine = { ...nextLine, romanized: serverMain.trim() };
       }
-      return line;
+      const bgIdx = bgSlotIndex[idx];
+      if (bgIdx !== null) {
+        const serverBg = data.romanized?.[bgIdx];
+        if (
+          typeof serverBg === 'string' &&
+          serverBg.trim() &&
+          serverBg !== line.backgroundRomanized
+        ) {
+          changed = true;
+          nextLine = { ...nextLine, backgroundRomanized: serverBg.trim() };
+        }
+      }
+      return nextLine;
     });
 
     if (!changed) return offlineEnriched;
@@ -529,4 +582,109 @@ export async function enrichLyricRomanization(lyric: LyricRecord): Promise<Lyric
   } catch {
     return offlineEnriched;
   }
+}
+
+/**
+ * Aligns every word of a romanized string to exact real-time start/end timestamps
+ * derived from its corresponding main or background word/syllable array.
+ */
+export function alignRomanizedWords(
+  romanizedText: string,
+  sourceWords: LyricWord[] | undefined,
+  fallbackStart: number,
+  fallbackEnd: number,
+  isBackground = false
+): LyricWord[] {
+  const clean = romanizedText.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+
+  const tokens = clean.split(' ').filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const safeStart = Math.max(0, fallbackStart);
+  const safeEnd = Math.max(safeStart + Math.max(0.2, tokens.length * 0.08), fallbackEnd);
+
+  if (!sourceWords || sourceWords.length === 0) {
+    const totalWeight = tokens.reduce((acc, t) => acc + Math.max(1, t.length), 0) || 1;
+    const totalDur = safeEnd - safeStart;
+    let cursor = safeStart;
+    return tokens.map((tok, i) => {
+      const share = (Math.max(1, tok.length) / totalWeight) * totalDur;
+      const wStart = cursor;
+      const wEnd = i === tokens.length - 1 ? safeEnd : Math.max(wStart + 0.05, cursor + share);
+      cursor = wEnd;
+      return {
+        text: tok,
+        startTime: wStart,
+        endTime: wEnd,
+        ...(isBackground ? { isBackground: true } : {}),
+      };
+    });
+  }
+
+  // Exact 1:1 token match -> directly inherit precise source timestamps
+  if (tokens.length === sourceWords.length) {
+    return tokens.map((tok, i) => ({
+      text: tok,
+      startTime: sourceWords[i].startTime,
+      endTime: Math.max(sourceWords[i].startTime + 0.05, sourceWords[i].endTime),
+      ...(isBackground ? { isBackground: true } : {}),
+    }));
+  }
+
+  // Piecewise time interpolation weighted by romanized word length against source word timeline
+  const srcCount = sourceWords.length;
+  const srcWeights = sourceWords.map((w) => Math.max(1, w.text.replace(/\s+/g, '').length));
+  const totalSrcWeight = srcWeights.reduce((acc, w) => acc + w, 0) || srcCount;
+
+  const srcSegments: Array<{ u0: number; u1: number; t0: number; t1: number }> = [];
+  let srcAcc = 0;
+  for (let i = 0; i < srcCount; i++) {
+    const u0 = srcAcc / totalSrcWeight;
+    srcAcc += srcWeights[i];
+    const u1 = i === srcCount - 1 ? 1 : srcAcc / totalSrcWeight;
+    srcSegments.push({
+      u0,
+      u1,
+      t0: sourceWords[i].startTime,
+      t1: Math.max(sourceWords[i].startTime + 0.05, sourceWords[i].endTime),
+    });
+  }
+
+  const sampleTimeAtProgress = (u: number): number => {
+    const clamped = Math.max(0, Math.min(1, u));
+    for (let i = 0; i < srcSegments.length; i++) {
+      const seg = srcSegments[i];
+      if (clamped <= seg.u1 || i === srcSegments.length - 1) {
+        const span = Math.max(1e-6, seg.u1 - seg.u0);
+        const local = Math.max(0, Math.min(1, (clamped - seg.u0) / span));
+        return seg.t0 + (seg.t1 - seg.t0) * local;
+      }
+    }
+    return srcSegments[srcSegments.length - 1].t1;
+  };
+
+  const romWeights = tokens.map((t) => Math.max(1, t.replace(/[^A-Za-z0-9]/g, '').length || t.length));
+  const totalRomWeight = romWeights.reduce((acc, w) => acc + w, 0) || tokens.length;
+
+  let romAcc = 0;
+  let prevEnd = srcSegments[0].t0;
+  return tokens.map((tok, i) => {
+    const u0 = romAcc / totalRomWeight;
+    romAcc += romWeights[i];
+    const u1 = i === tokens.length - 1 ? 1 : romAcc / totalRomWeight;
+
+    const rawStart = sampleTimeAtProgress(u0);
+    const rawEnd = sampleTimeAtProgress(u1);
+    const startTime = Math.max(prevEnd, rawStart);
+    const endTime = Math.max(startTime + 0.06, rawEnd);
+    prevEnd = endTime;
+
+    return {
+      text: tok,
+      startTime,
+      endTime,
+      ...(isBackground ? { isBackground: true } : {}),
+    };
+  });
 }

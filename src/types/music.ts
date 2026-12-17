@@ -11,7 +11,7 @@ export type SortKey = 'addedAt' | 'title' | 'artist' | 'album' | 'duration' | 's
 export type SortDirection = 'asc' | 'desc';
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type LyricFormat = 'ttml' | 'lrc' | 'srt' | 'txt' | 'synced';
+export type LyricFormat = 'ttml' | 'lrc' | 'yrc' | 'srt' | 'txt' | 'synced';
 export type LyricSyncMode = 'word' | 'line' | 'plain';
 export type LyricsSourceId = 'lrclib' | 'netease' | 'kugou' | 'lyricsovh';
 
@@ -19,6 +19,10 @@ export interface LyricWord {
   text: string;
   startTime: number; // seconds
   endTime: number;   // seconds
+  /** True when this syllable connects directly to the next token with no space (e.g. "beau" + "ti" + "ful" or CJK characters) */
+  joinWithNext?: boolean;
+  /** True when this token belongs to secondary / background vocals */
+  isBackground?: boolean;
 }
 
 export interface LyricLine {
@@ -29,6 +33,14 @@ export interface LyricLine {
   romanized?: string;
   words?: LyricWord[];
   speaker?: string;
+  /** Secondary / background vocal phrase (e.g. TTML ttm:role="x-bg" or parenthetical ad-libs) */
+  backgroundText?: string;
+  backgroundRomanized?: string;
+  backgroundWords?: LyricWord[];
+  backgroundStartTime?: number;
+  backgroundEndTime?: number;
+  /** True when the entire line represents a background vocal phrase */
+  isBackgroundOnly?: boolean;
 }
 
 export interface LyricRecord {

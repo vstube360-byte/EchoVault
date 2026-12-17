@@ -19,7 +19,7 @@ export const LYRICS_SOURCES: readonly LyricsSourceOption[] = [
   {
     id: 'netease',
     label: 'NetEase',
-    description: 'Global, pop & Asian synced catalog',
+    description: 'Word-by-word YRC & global synced catalog',
     supportsSync: true,
   },
   {
@@ -37,9 +37,11 @@ export const LYRICS_SOURCES: readonly LyricsSourceOption[] = [
 ] as const;
 
 export const DEFAULT_LYRICS_SOURCE: LyricsSourceId = 'lrclib';
+export const DEFAULT_PREFER_WORD_LYRICS = true;
 
 const DEFAULT_SOURCE_STORAGE_KEY = 'echovault_default_lyrics_source_v1';
 const AUTO_FALLBACK_STORAGE_KEY = 'echovault_lyrics_auto_fallback_v1';
+const PREFER_WORD_LYRICS_STORAGE_KEY = 'echovault_prefer_word_lyrics_v1';
 
 export function isValidLyricsSourceId(value: unknown): value is LyricsSourceId {
   return (
@@ -93,6 +95,26 @@ export function saveLyricsAutoFallback(enabled: boolean): void {
   }
 }
 
+export function getPreferWordLyrics(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_PREFER_WORD_LYRICS;
+    const saved = localStorage.getItem(PREFER_WORD_LYRICS_STORAGE_KEY);
+    return saved === null ? DEFAULT_PREFER_WORD_LYRICS : saved !== 'false';
+  } catch {
+    return DEFAULT_PREFER_WORD_LYRICS;
+  }
+}
+
+export function savePreferWordLyrics(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PREFER_WORD_LYRICS_STORAGE_KEY, String(enabled));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export interface RecognizedSongInfo {
   title: string;
   artist: string;
@@ -104,6 +126,7 @@ export interface RecognizedSongInfo {
 export interface OnlineLyricsFetchOptions {
   preferredSource?: LyricsSourceId;
   sourceOnly?: boolean;
+  preferWordLyrics?: boolean;
 }
 
 export interface OnlineLyricsResult {
@@ -121,6 +144,8 @@ interface LyricsApiResponse {
   source?: string;
   sourceId?: LyricsSourceId;
   triedSources?: LyricsSourceId[];
+  syncMode?: 'word' | 'line' | 'plain';
+  wordSyncedLyrics?: string | null;
   syncedLyrics?: string | null;
   plainLyrics?: string | null;
   instrumental?: boolean;
@@ -386,6 +411,10 @@ export async function fetchOnlineLyricsForTrack(
       ? options.preferredSource
       : getDefaultLyricsSource();
   const sourceOnly = Boolean(options?.sourceOnly);
+  const preferWordLyrics =
+    typeof options?.preferWordLyrics === 'boolean'
+      ? options.preferWordLyrics
+      : getPreferWordLyrics();
 
   let data: LyricsApiResponse | null = null;
   let shouldTryDirectCorsFallback = false;
@@ -404,6 +433,7 @@ export async function fetchOnlineLyricsForTrack(
           fileName: track.fileName,
           preferredSource,
           sourceOnly,
+          preferWordLyrics,
         }),
       },
       22_000
@@ -455,20 +485,31 @@ export async function fetchOnlineLyricsForTrack(
       .trim() || 'lyrics';
 
   let lyric: LyricRecord | null = null;
-  if (data.syncedLyrics && data.syncedLyrics.trim()) {
+  const rawWord = data.wordSyncedLyrics?.trim() || '';
+  const rawSynced = data.syncedLyrics?.trim() || '';
+  const rawPlain = data.plainLyrics?.trim() || '';
+  const targetDur = track.duration || data.recognized?.duration || 180;
+
+  if (preferWordLyrics && rawWord) {
+    const isYrc = /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(rawWord);
     lyric = parseLyricsFile(
-      data.syncedLyrics,
-      `${baseName}.lrc`,
+      rawWord,
+      `${baseName}.${isYrc ? 'yrc' : 'lrc'}`,
       track.id,
-      track.duration || data.recognized?.duration || 180
+      targetDur
     );
-  } else if (data.plainLyrics && data.plainLyrics.trim()) {
+  } else if (rawSynced) {
+    lyric = parseLyricsFile(rawSynced, `${baseName}.lrc`, track.id, targetDur);
+  } else if (rawWord) {
+    const isYrc = /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(rawWord);
     lyric = parseLyricsFile(
-      data.plainLyrics,
-      `${baseName}.txt`,
+      rawWord,
+      `${baseName}.${isYrc ? 'yrc' : 'lrc'}`,
       track.id,
-      track.duration || data.recognized?.duration || 180
+      targetDur
     );
+  } else if (rawPlain) {
+    lyric = parseLyricsFile(rawPlain, `${baseName}.txt`, track.id, targetDur);
   }
 
   if (lyric) {

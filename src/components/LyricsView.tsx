@@ -16,11 +16,16 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
+import { LyricLine, LyricRecord, LyricsSourceId, LyricWord, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
-import { downloadLyricsFile, LyricDownloadFormat } from '../utils/lyricsParser';
+import {
+  downloadLyricsFile,
+  ensureStructuredLyricRecord,
+  LyricDownloadFormat,
+} from '../utils/lyricsParser';
 import { getLyricsSourceLabel, LYRICS_SOURCES } from '../utils/onlineLyrics';
 import {
+  alignRomanizedWords,
   hasJapaneseKana,
   hasNonLatinScript,
   romanizeText,
@@ -84,13 +89,28 @@ interface SyncedLyricsListProps {
   audioRef?: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
   showRomanization: boolean;
-  romanizedMap: Record<string, string>;
+  romanizedWordsMap: Record<string, LyricWord[]>;
+  bgRomanizedWordsMap: Record<string, LyricWord[]>;
   onSeek: (time: number) => void;
   compact: boolean;
   cinemaMode: boolean;
   fullscreenMode: boolean;
   textPrimary: string;
   textMuted: string;
+}
+
+function groupWordsIntoClusters(words: LyricWord[]): LyricWord[][] {
+  const clusters: LyricWord[][] = [];
+  let current: LyricWord[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    current.push(w);
+    if (!w.joinWithNext || i === words.length - 1) {
+      clusters.push(current);
+      current = [];
+    }
+  }
+  return clusters;
 }
 
 /**
@@ -104,7 +124,8 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   audioRef,
   isPlaying,
   showRomanization,
-  romanizedMap,
+  romanizedWordsMap,
+  bgRomanizedWordsMap,
   onSeek,
   compact,
   cinemaMode,
@@ -120,6 +141,7 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
   const [isUserReading, setIsUserReading] = useState(false);
   const [liveTime, setLiveTime] = useState(storeTime);
+  const scrollAnimRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     setLiveTime(storeTime);
@@ -130,8 +152,8 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
       return;
     }
 
-    // Word-synced lyrics smoothly animate at ~20fps; line-synced only needs ~10fps
-    const intervalMs = lyric.syncMode === 'word' ? 48 : 95;
+    // Silky ~42fps word/syllable karaoke spotlight sweep across main, background & romanized tracks
+    const intervalMs = 24;
     let rafId = 0;
     let lastUpdate = 0;
 
@@ -154,6 +176,123 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     const baseTime = isPlaying && audioRef?.current ? liveTime : storeTime;
     return baseTime + DEFAULT_LYRIC_LEAD_SEC - lyric.offsetMs / 1000;
   }, [isPlaying, audioRef, liveTime, storeTime, lyric.offsetMs]);
+
+  const seekWordTo = useCallback(
+    (startTime: number) => {
+      userScrollingUntilRef.current = 0;
+      setIsUserReading(false);
+      if (manualScrollTimerRef.current !== null) {
+        window.clearTimeout(manualScrollTimerRef.current);
+        manualScrollTimerRef.current = null;
+      }
+      onSeek(Math.max(0, startTime + lyric.offsetMs / 1000));
+    },
+    [onSeek, lyric.offsetMs]
+  );
+
+  const renderAnimatedWordTrack = useCallback(
+    (
+      keyPrefix: string,
+      words: LyricWord[],
+      trackActive: boolean,
+      options: {
+        isPrimaryMain: boolean;
+        dimClass: string;
+      }
+    ) => {
+      const clusters = groupWordsIntoClusters(words);
+      let globalWordIdx = 0;
+
+      return (
+        <span className="inline-flex flex-wrap items-baseline gap-x-[0.28em] gap-y-1">
+          {clusters.map((cluster, cIdx) => {
+            const isSyllableCluster = cluster.length > 1;
+            const renderedTokens = cluster.map((word) => {
+              const tokenKey = `${keyPrefix}_${globalWordIdx++}`;
+              const wordDur = Math.max(0.06, word.endTime - word.startTime);
+              const progress =
+                effectiveTime <= word.startTime
+                  ? 0
+                  : effectiveTime >= word.endTime
+                    ? 1
+                    : (effectiveTime - word.startTime) / wordDur;
+
+              const isWordCurrent = trackActive && progress > 0 && progress < 1;
+              const isWordBefore = trackActive && progress >= 1;
+
+              if (!trackActive) {
+                return (
+                  <span
+                    key={tokenKey}
+                    className={`${options.dimClass} transition-opacity duration-200`}
+                  >
+                    {word.text}
+                  </span>
+                );
+              }
+
+              const pct = Math.round(progress * 100);
+              // Current word on beat -> BRIGHT spotlight; words before -> DIM; upcoming words -> DIM
+              const sweepBg = isWordBefore
+                ? 'linear-gradient(90deg, var(--ev-word-past) 0%, var(--ev-word-past) 100%)'
+                : isWordCurrent
+                  ? `linear-gradient(90deg, var(--ev-word-lit) 0%, var(--ev-word-lit) ${Math.min(
+                      100,
+                      Math.max(24, pct + 18)
+                    )}%, var(--ev-word-dim) ${Math.min(
+                      100,
+                      pct + 40
+                    )}%, var(--ev-word-dim) 100%)`
+                  : 'linear-gradient(90deg, var(--ev-word-dim) 0%, var(--ev-word-dim) 100%)';
+
+              const glowFilter = isWordCurrent
+                ? options.isPrimaryMain
+                  ? 'drop-shadow(0 0 13px var(--ev-word-glow))'
+                  : 'drop-shadow(0 0 8px var(--ev-word-glow))'
+                : 'none';
+
+              const liftTransform = isWordCurrent
+                ? options.isPrimaryMain
+                  ? 'translate3d(0, -2.5px, 0) scale(1.05)'
+                  : 'translate3d(0, -1.5px, 0) scale(1.03)'
+                : 'translate3d(0, 0px, 0) scale(1)';
+
+              return (
+                <span
+                  key={tokenKey}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    seekWordTo(word.startTime);
+                  }}
+                  className="ev-word-fill inline-block"
+                  style={{
+                    backgroundImage: sweepBg,
+                    filter: glowFilter,
+                    transform: liftTransform,
+                  }}
+                >
+                  {word.text}
+                </span>
+              );
+            });
+
+            if (isSyllableCluster) {
+              return (
+                <span
+                  key={`${keyPrefix}_cluster_${cIdx}`}
+                  className="inline-flex items-baseline whitespace-nowrap"
+                >
+                  {renderedTokens}
+                </span>
+              );
+            }
+            return renderedTokens[0];
+          })}
+        </span>
+      );
+    },
+    [effectiveTime, seekWordTo]
+  );
 
   const activeLineIndex = useMemo(() => {
     if (lyric.syncMode === 'plain') return -1;
@@ -190,7 +329,53 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     return null;
   }, [lyric.syncMode, lyric.lines, activeLineIndex, effectiveTime]);
 
+  const cancelSmoothScroll = useCallback(() => {
+    if (scrollAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollAnimRafRef.current);
+      scrollAnimRafRef.current = null;
+    }
+  }, []);
+
+  const animateScrollToTarget = useCallback(
+    (targetTop: number) => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      cancelSmoothScroll();
+
+      const startTop = container.scrollTop;
+      const delta = targetTop - startTop;
+      if (Math.abs(delta) < 1.5) {
+        container.scrollTop = targetTop;
+        return;
+      }
+
+      const durationMs = Math.min(540, Math.max(280, Math.abs(delta) * 0.65));
+      const startTime = performance.now();
+
+      const step = (now: number) => {
+        if (Date.now() < userScrollingUntilRef.current) {
+          scrollAnimRafRef.current = null;
+          return;
+        }
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / durationMs);
+        // Smooth quintic ease-out camera glide
+        const eased = 1 - Math.pow(1 - t, 4);
+        container.scrollTop = startTop + delta * eased;
+        if (t < 1) {
+          scrollAnimRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          scrollAnimRafRef.current = null;
+        }
+      };
+
+      scrollAnimRafRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelSmoothScroll]
+  );
+
   useEffect(() => {
+    cancelSmoothScroll();
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
@@ -200,15 +385,16 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
       window.clearTimeout(manualScrollTimerRef.current);
       manualScrollTimerRef.current = null;
     }
-  }, [trackId]);
+  }, [trackId, cancelSmoothScroll]);
 
   useEffect(() => {
     return () => {
+      cancelSmoothScroll();
       if (manualScrollTimerRef.current !== null) {
         window.clearTimeout(manualScrollTimerRef.current);
       }
     };
-  }, []);
+  }, [cancelSmoothScroll]);
 
   useEffect(() => {
     if (activeLineIndex < 0) return;
@@ -223,18 +409,18 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     const activeCenter =
       activeRect.top - containerRect.top + container.scrollTop + activeRect.height / 2;
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    // Focal point sits slightly above middle (~39%) so upcoming lines have clean breathing room
+    const focalOffset = container.clientHeight * 0.39;
     const targetScrollTop = Math.max(
       0,
-      Math.min(maxScroll, activeCenter - container.clientHeight / 2)
+      Math.min(maxScroll, activeCenter - focalOffset)
     );
 
-    container.scrollTo({
-      top: targetScrollTop,
-      behavior: 'smooth',
-    });
-  }, [activeLineIndex, isUserReading, lyric.updatedAt, trackId]);
+    animateScrollToTarget(targetScrollTop);
+  }, [activeLineIndex, isUserReading, lyric.updatedAt, trackId, animateScrollToTarget]);
 
   const handleManualScrollIntent = useCallback(() => {
+    cancelSmoothScroll();
     userScrollingUntilRef.current = Date.now() + 4500;
     setIsUserReading(true);
     if (manualScrollTimerRef.current !== null) {
@@ -246,224 +432,345 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
       }
       manualScrollTimerRef.current = null;
     }, 4550);
+  }, [cancelSmoothScroll]);
+
+  const snapBackToActiveLine = useCallback(() => {
+    userScrollingUntilRef.current = 0;
+    setIsUserReading(false);
+    if (manualScrollTimerRef.current !== null) {
+      window.clearTimeout(manualScrollTimerRef.current);
+      manualScrollTimerRef.current = null;
+    }
   }, []);
 
   const renderInterlude = (progress: number) => (
-    <div className="flex items-center gap-2 px-3 py-2" aria-label="Instrumental interlude">
-      {[0, 1, 2].map((dotIdx) => {
-        const threshold = (dotIdx + 1) / 3;
-        const filled = progress >= threshold - 0.15;
-        return (
-          <span
-            key={dotIdx}
-            className="ev-interlude-dot h-2 w-2 rounded-full bg-ev-accent"
-            style={{
-              animationDelay: `${dotIdx * 0.22}s`,
-              opacity: filled ? 0.95 : 0.35,
-            }}
-          />
-        );
-      })}
+    <div
+      className="flex items-center gap-3 px-4 py-3"
+      aria-label="Instrumental interlude"
+    >
+      <div className="flex items-center gap-2">
+        {[0, 1, 2].map((dotIdx) => {
+          const threshold = (dotIdx + 1) / 3;
+          const filled = progress >= threshold - 0.16;
+          return (
+            <span
+              key={dotIdx}
+              className="ev-interlude-dot h-2.5 w-2.5 rounded-full bg-ev-accent transition-opacity duration-300"
+              style={{
+                animationDelay: `${dotIdx * 0.22}s`,
+                opacity: filled ? 1 : 0.32,
+              }}
+            />
+          );
+        })}
+      </div>
+      <div className="h-[2px] w-20 overflow-hidden rounded-full bg-white/10">
+        <div
+          className="h-full rounded-full bg-ev-accent transition-[width] duration-150"
+          style={{ width: `${Math.round(progress * 100)}%` }}
+        />
+      </div>
     </div>
   );
 
   return (
-    <div
-      ref={scrollContainerRef}
-      onWheel={handleManualScrollIntent}
-      onTouchStart={handleManualScrollIntent}
-      onTouchMove={handleManualScrollIntent}
-      onPointerDown={handleManualScrollIntent}
-      className={`ev-scroll mt-2 min-h-0 flex-1 overflow-y-auto touch-pan-y ${
-        fullscreenMode
-          ? 'px-2 py-8 sm:px-6 space-y-4 sm:space-y-5'
-          : 'px-1 py-6 space-y-3'
-      }`}
-    >
-      {interludeInfo?.afterIndex === -1 && renderInterlude(interludeInfo.progress)}
+    <div className="relative mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
+      {isUserReading && activeLineIndex >= 0 && lyric.syncMode !== 'plain' && (
+        <button
+          type="button"
+          onClick={snapBackToActiveLine}
+          className="absolute right-3 top-3 z-20 flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-[11px] font-medium text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-ev-accent" />
+          Sync to live line
+        </button>
+      )}
 
-      {lyric.lines.map((line, idx) => {
-        const isActive = idx === activeLineIndex;
-        const isPast = activeLineIndex !== -1 && idx < activeLineIndex;
-        const distance = activeLineIndex === -1 ? 0 : Math.abs(idx - activeLineIndex);
-        const isSeekable = lyric.syncMode !== 'plain' && line.startTime >= 0;
+      <div
+        ref={scrollContainerRef}
+        onWheel={handleManualScrollIntent}
+        onTouchStart={handleManualScrollIntent}
+        onTouchMove={handleManualScrollIntent}
+        onPointerDown={handleManualScrollIntent}
+        className={`ev-scroll min-h-0 flex-1 overflow-y-auto touch-pan-y ${
+          lyric.syncMode !== 'plain' ? 'ev-lyrics-mask' : ''
+        } ${
+          fullscreenMode
+            ? 'px-3 py-12 sm:px-6 space-y-5 sm:space-y-6'
+            : 'px-1.5 py-8 space-y-3'
+        }`}
+      >
+        {interludeInfo?.afterIndex === -1 && renderInterlude(interludeInfo.progress)}
 
-        const lineOpacity =
-          lyric.syncMode === 'plain'
-            ? 0.9
-            : isActive
+        {lyric.lines.map((line, idx) => {
+          const isActive = idx === activeLineIndex;
+          const isPast = activeLineIndex !== -1 && idx < activeLineIndex;
+          const distance = activeLineIndex === -1 ? 0 : Math.abs(idx - activeLineIndex);
+          const isSeekable = lyric.syncMode !== 'plain' && line.startTime >= 0;
+
+          const mainWords = line.words && line.words.length > 0 ? line.words : null;
+          const bgWords =
+            line.backgroundWords && line.backgroundWords.length > 0 ? line.backgroundWords : null;
+          const romWords = romanizedWordsMap[line.id];
+          const bgRomWords = bgRomanizedWordsMap[line.id];
+
+          const mainStart = mainWords ? mainWords[0].startTime : line.startTime;
+          const mainEnd = mainWords ? mainWords[mainWords.length - 1].endTime : line.endTime;
+          const bgStart =
+            line.backgroundStartTime ?? (bgWords ? bgWords[0].startTime : line.startTime);
+          const bgEnd =
+            line.backgroundEndTime ?? (bgWords ? bgWords[bgWords.length - 1].endTime : line.endTime);
+
+          // Main vocal & background vocal animate independently in real time on their own timestamp spans
+          const isMainTrackActive =
+            isSeekable &&
+            (isActive || (effectiveTime >= mainStart && effectiveTime <= mainEnd + 0.08));
+          const isBgTrackActive =
+            isSeekable &&
+            Boolean(bgWords) &&
+            (isActive || (effectiveTime >= bgStart && effectiveTime <= bgEnd + 0.08));
+          const hasAnyVocalSingingNow = isMainTrackActive || isBgTrackActive;
+
+          const lineOpacity =
+            lyric.syncMode === 'plain'
+              ? line.isBackgroundOnly
+                ? 0.72
+                : 0.92
+              : isActive
+                ? 1
+                : hasAnyVocalSingingNow
+                  ? 0.88
+                  : isUserReading
+                    ? 0.86
+                    : distance === 1
+                      ? 0.62
+                      : distance === 2
+                        ? 0.36
+                        : 0.22;
+
+          const depthBlur =
+            lyric.syncMode === 'plain' ||
+            isActive ||
+            hasAnyVocalSingingNow ||
+            isUserReading ||
+            activeLineIndex === -1
+              ? 'blur(0px)'
+              : distance === 1
+                ? 'blur(0px)'
+                : distance === 2
+                  ? 'blur(0.45px)'
+                  : 'blur(0.95px)';
+
+          const effectiveSpanEnd = Math.max(line.endTime, bgEnd);
+          const lineDur = Math.max(0.25, effectiveSpanEnd - line.startTime);
+          const lineProgress = isActive
+            ? Math.min(1, Math.max(0, (effectiveTime - line.startTime) / lineDur))
+            : isPast
               ? 1
-              : isUserReading
-                ? 0.8
-                : distance === 1
-                  ? 0.58
-                  : distance === 2
-                    ? 0.38
-                    : 0.26;
+              : 0;
 
-        const lineDur = Math.max(0.25, line.endTime - line.startTime);
-        const lineProgress = isActive
-          ? Math.min(1, Math.max(0, (effectiveTime - line.startTime) / lineDur))
-          : isPast
-            ? 1
-            : 0;
+          const mainTextSizeClass = line.isBackgroundOnly
+            ? fullscreenMode
+              ? 'text-[19px] sm:text-[24px] lg:text-[28px]'
+              : compact
+                ? 'text-[14.5px] sm:text-[16px]'
+                : 'text-[17px] md:text-[21px]'
+            : fullscreenMode
+              ? 'text-[27px] sm:text-[36px] lg:text-[44px]'
+              : compact
+                ? 'text-[19px] sm:text-[21px]'
+                : 'text-[24px] md:text-[30px]';
 
-        return (
-          <React.Fragment key={line.id}>
-            <button
-              ref={(el) => {
-                lineRefs.current[idx] = el;
-              }}
-              type="button"
-              disabled={!isSeekable}
-              style={{
-                opacity: lineOpacity,
-                transform: isActive ? 'scale(1.012)' : 'scale(0.992)',
-                transformOrigin: 'left center',
-              }}
-              onClick={() => {
-                if (isSeekable) {
-                  userScrollingUntilRef.current = 0;
-                  setIsUserReading(false);
-                  if (manualScrollTimerRef.current !== null) {
-                    window.clearTimeout(manualScrollTimerRef.current);
-                    manualScrollTimerRef.current = null;
+          const bgTextSizeClass = fullscreenMode
+            ? 'text-[17px] sm:text-[21px] lg:text-[25px]'
+            : compact
+              ? 'text-[13.5px] sm:text-[15px]'
+              : 'text-[16px] md:text-[19px]';
+
+          const romTextSizeClass = fullscreenMode
+            ? 'text-[14.5px] sm:text-[16.5px] lg:text-[18.5px]'
+            : compact
+              ? 'text-[12px] sm:text-[13px]'
+              : 'text-[13.5px] md:text-[15.5px]';
+
+          const bgRomTextSizeClass = fullscreenMode
+            ? 'text-[12.5px] sm:text-[14px] lg:text-[15.5px]'
+            : compact
+              ? 'text-[11px] sm:text-[11.5px]'
+              : 'text-[12px] md:text-[13.5px]';
+
+          return (
+            <React.Fragment key={line.id}>
+              <button
+                ref={(el) => {
+                  lineRefs.current[idx] = el;
+                }}
+                type="button"
+                disabled={!isSeekable}
+                style={{
+                  opacity: lineOpacity,
+                  filter: depthBlur,
+                  transform: isActive
+                    ? fullscreenMode
+                      ? 'scale(1.035) translate3d(6px, 0, 0)'
+                      : 'scale(1.024) translate3d(3px, 0, 0)'
+                    : 'scale(0.988) translate3d(0px, 0, 0)',
+                  transformOrigin: 'left center',
+                }}
+                onClick={() => {
+                  if (isSeekable) {
+                    seekWordTo(line.startTime);
                   }
-                  onSeek(Math.max(0, line.startTime + lyric.offsetMs / 1000));
-                }
-              }}
-              className={`group block w-full rounded-2xl px-3.5 py-2.5 text-left transition-[transform,opacity,background-color] duration-150 ease-out touch-pan-y ${
-                isSeekable ? 'cursor-pointer hover:opacity-100' : 'cursor-default'
-              } ${
-                isActive
-                  ? cinemaMode
-                    ? 'bg-white/[0.05]'
-                    : 'bg-ev-accent/[0.08]'
-                  : cinemaMode
-                    ? 'hover:bg-white/[0.04]'
-                    : 'hover:bg-ev-hover'
-              }`}
-            >
-              <div
-                className={`font-display leading-[1.28] tracking-[-0.015em] ${
-                  fullscreenMode
-                    ? 'text-[26px] sm:text-[34px] lg:text-[42px]'
-                    : compact
-                      ? 'text-[19px] sm:text-[21px]'
-                      : 'text-[24px] md:text-[30px]'
-                } ${isActive ? 'font-bold' : 'font-semibold'}`}
+                }}
+                className={`ev-lyric-line group relative block w-full overflow-hidden rounded-2xl px-4 py-3 text-left touch-pan-y ${
+                  isSeekable ? 'cursor-pointer hover:opacity-100' : 'cursor-default'
+                } ${
+                  isActive
+                    ? cinemaMode
+                      ? 'ev-lyric-active-glow bg-white/[0.065]'
+                      : 'ev-lyric-active-glow bg-ev-accent/[0.095]'
+                    : cinemaMode
+                      ? 'hover:bg-white/[0.04]'
+                      : 'hover:bg-ev-hover'
+                }`}
               >
-                {line.words && line.words.length > 0 ? (
-                  <span className="inline-flex flex-wrap gap-x-[0.28em] gap-y-1">
-                    {line.words.map((word, wIdx) => {
-                      const wordDur = Math.max(0.08, word.endTime - word.startTime);
-                      const progress =
-                        effectiveTime <= word.startTime
-                          ? 0
-                          : effectiveTime >= word.endTime
-                            ? 1
-                            : (effectiveTime - word.startTime) / wordDur;
-                      const pct = Math.round(progress * 100);
-                      const isWordActive = isActive && progress > 0 && progress < 1;
-                      const isWordDone = isActive && progress >= 1;
-
-                      if (!isActive) {
-                        return (
-                          <span key={`${line.id}_w_${wIdx}`} className={textPrimary}>
-                            {word.text}
-                          </span>
-                        );
-                      }
-
-                      const sweepBg = isWordDone
-                        ? `linear-gradient(90deg, var(--ev-word-done) 0%, var(--ev-word-done) 100%)`
-                        : isWordActive
-                          ? `linear-gradient(90deg, var(--ev-word-lit) 0%, var(--ev-word-lit) ${Math.max(0, pct - 4)}%, var(--ev-word-dim) ${Math.min(100, pct + 14)}%, var(--ev-word-dim) 100%)`
-                          : `linear-gradient(90deg, var(--ev-word-dim) 0%, var(--ev-word-dim) 100%)`;
-
-                      return (
-                        <span
-                          key={`${line.id}_w_${wIdx}`}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            userScrollingUntilRef.current = 0;
-                            setIsUserReading(false);
-                            if (manualScrollTimerRef.current !== null) {
-                              window.clearTimeout(manualScrollTimerRef.current);
-                              manualScrollTimerRef.current = null;
-                            }
-                            onSeek(Math.max(0, word.startTime + lyric.offsetMs / 1000));
-                          }}
-                          className="ev-word-fill inline-block transition-transform duration-150"
-                          style={{
-                            backgroundImage: sweepBg,
-                            transform: isWordActive
-                              ? 'translateY(-2px) scale(1.02)'
-                              : isWordDone
-                                ? 'translateY(-0.5px) scale(1)'
-                                : 'translateY(0px) scale(1)',
-                          }}
-                        >
-                          {word.text}
-                        </span>
-                      );
-                    })}
-                  </span>
-                ) : isActive && lyric.syncMode === 'line' ? (
+                {/* Left kinetic focus accent bar on active line */}
+                {isActive && (
                   <span
-                    className="ev-word-fill inline"
-                    style={{
-                      backgroundImage: `linear-gradient(90deg, var(--ev-word-lit) 0%, var(--ev-word-lit) ${Math.round(
-                        lineProgress * 100
-                      )}%, var(--ev-word-done) ${Math.min(
-                        100,
-                        Math.round(lineProgress * 100) + 18
-                      )}%, var(--ev-word-dim) 100%)`,
-                    }}
-                  >
-                    {line.text}
-                  </span>
-                ) : (
-                  <span className={textPrimary}>{line.text}</span>
+                    aria-hidden="true"
+                    className="absolute bottom-3 left-1.5 top-3 w-[3px] rounded-full bg-ev-accent transition-opacity duration-300"
+                    style={{ boxShadow: '0 0 10px var(--ev-word-glow)' }}
+                  />
                 )}
-              </div>
 
-              {showRomanization && romanizedMap[line.id] && (
+                {/* 1. Main Vocal: Large, bold primary text */}
                 <div
-                  className={`mt-1 leading-snug tracking-[0.01em] ${
-                    fullscreenMode
-                      ? 'text-[15px] sm:text-[17px] lg:text-[19px]'
-                      : compact
-                        ? 'text-[12.5px] sm:text-[13.5px]'
-                        : 'text-[14px] md:text-[16px]'
-                  } ${
-                    isActive
-                      ? cinemaMode
-                        ? 'font-medium text-[#E5E8F0]'
-                        : 'font-medium text-ev-text/85'
-                      : cinemaMode
-                        ? 'font-normal text-[#A4A8B3]'
-                        : 'font-normal text-ev-muted'
+                  className={`font-display leading-[1.28] tracking-[-0.015em] ${mainTextSizeClass} ${
+                    line.isBackgroundOnly
+                      ? isActive
+                        ? 'pl-1.5 font-semibold opacity-85'
+                        : 'font-medium opacity-70'
+                      : isActive
+                        ? 'pl-1.5 font-bold'
+                        : 'font-semibold'
                   }`}
                 >
-                  {romanizedMap[line.id]}
+                  {mainWords ? (
+                    renderAnimatedWordTrack(`${line.id}_m`, mainWords, isMainTrackActive, {
+                      isPrimaryMain: !line.isBackgroundOnly,
+                      dimClass: line.isBackgroundOnly ? textMuted : textPrimary,
+                    })
+                  ) : isMainTrackActive ? (
+                    <span
+                      className="ev-word-fill inline"
+                      style={{
+                        backgroundImage: `linear-gradient(90deg, var(--ev-word-past) 0%, var(--ev-word-past) ${Math.max(
+                          0,
+                          Math.round(lineProgress * 100) - 24
+                        )}%, var(--ev-word-lit) ${Math.round(
+                          lineProgress * 100
+                        )}%, var(--ev-word-dim) ${Math.min(
+                          100,
+                          Math.round(lineProgress * 100) + 18
+                        )}%, var(--ev-word-dim) 100%)`,
+                        filter: 'drop-shadow(0 0 10px var(--ev-word-glow))',
+                      }}
+                    >
+                      {line.text}
+                    </span>
+                  ) : (
+                    <span className={line.isBackgroundOnly ? textMuted : textPrimary}>
+                      {line.text}
+                    </span>
+                  )}
                 </div>
-              )}
 
-              {isSeekable && (
-                <span
-                  className={`font-mono-tabular mt-1 block text-[11px] opacity-50 transition-opacity group-hover:opacity-95 ${textMuted}`}
-                >
-                  {formatTime(Math.max(0, line.startTime + lyric.offsetMs / 1000))}
-                </span>
-              )}
-            </button>
+                {/* Main Vocal Romanization (animated word-by-word directly underneath) */}
+                {showRomanization && romWords && romWords.length > 0 && (
+                  <div
+                    className={`mt-1 leading-snug tracking-[0.01em] ${romTextSizeClass} ${
+                      isActive ? 'pl-1.5 font-medium' : 'font-normal opacity-75'
+                    }`}
+                  >
+                    {isSeekable ? (
+                      renderAnimatedWordTrack(`${line.id}_mr`, romWords, isMainTrackActive, {
+                        isPrimaryMain: false,
+                        dimClass: cinemaMode ? 'text-[#B5B9C4]' : 'text-ev-muted',
+                      })
+                    ) : (
+                      <span className={cinemaMode ? 'text-[#B5B9C4]' : 'text-ev-muted'}>
+                        {line.romanized}
+                      </span>
+                    )}
+                  </div>
+                )}
 
-            {interludeInfo?.afterIndex === idx && renderInterlude(interludeInfo.progress)}
-          </React.Fragment>
-        );
-      })}
-      <div className="h-24" aria-hidden="true" />
+                {/* 2. Secondary Text (Background Vocals): Smaller, slightly dimmed, independently animated */}
+                {(bgWords || line.backgroundText) && (
+                  <div
+                    className={`font-display mt-1.5 leading-[1.34] tracking-[-0.005em] ${bgTextSizeClass} ${
+                      isActive || isBgTrackActive
+                        ? 'pl-1.5 font-medium opacity-85'
+                        : 'font-normal opacity-70'
+                    }`}
+                  >
+                    {bgWords ? (
+                      renderAnimatedWordTrack(`${line.id}_bg`, bgWords, isBgTrackActive, {
+                        isPrimaryMain: false,
+                        dimClass: textMuted,
+                      })
+                    ) : (
+                      <span className={textMuted}>{line.backgroundText}</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Background Vocal Romanization (animated word-by-word on background vocal timing) */}
+                {showRomanization && bgRomWords && bgRomWords.length > 0 && (
+                  <div
+                    className={`mt-0.5 leading-snug tracking-[0.01em] ${bgRomTextSizeClass} ${
+                      isActive || isBgTrackActive ? 'pl-1.5 font-normal opacity-80' : 'opacity-65'
+                    }`}
+                  >
+                    {isSeekable ? (
+                      renderAnimatedWordTrack(`${line.id}_bgr`, bgRomWords, isBgTrackActive, {
+                        isPrimaryMain: false,
+                        dimClass: cinemaMode ? 'text-[#9DA2AF]' : 'text-ev-muted',
+                      })
+                    ) : (
+                      <span className={cinemaMode ? 'text-[#9DA2AF]' : 'text-ev-muted'}>
+                        {line.backgroundRomanized}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {isSeekable && (
+                  <span
+                    className={`font-mono-tabular mt-1 block text-[11px] opacity-50 transition-opacity group-hover:opacity-95 ${
+                      isActive ? 'pl-1.5' : ''
+                    } ${textMuted}`}
+                  >
+                    {formatTime(Math.max(0, line.startTime + lyric.offsetMs / 1000))}
+                  </span>
+                )}
+
+                {/* Subtle progress sweep along bottom edge of active line */}
+                {isActive && lyric.syncMode !== 'plain' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-ev-accent/70 transition-[width] duration-75"
+                    style={{ width: `${Math.max(4, Math.round(lineProgress * 100))}%` }}
+                  />
+                )}
+              </button>
+
+              {interludeInfo?.afterIndex === idx && renderInterlude(interludeInfo.progress)}
+            </React.Fragment>
+          );
+        })}
+        <div className="h-28" aria-hidden="true" />
+      </div>
     </div>
   );
 });
@@ -540,31 +847,77 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
     });
   };
 
-  const { hasOtherLanguageLyrics, romanizedMap } = useMemo(() => {
-    const map: Record<string, string> = {};
-    if (!lyric || lyric.lines.length === 0) {
-      return { hasOtherLanguageLyrics: false, romanizedMap: map };
+  const structuredLyric = useMemo(
+    () => (lyric ? ensureStructuredLyricRecord(lyric) : null),
+    [lyric]
+  );
+
+  const { hasOtherLanguageLyrics, romanizedWordsMap, bgRomanizedWordsMap } = useMemo(() => {
+    const mainMap: Record<string, LyricWord[]> = {};
+    const bgMap: Record<string, LyricWord[]> = {};
+
+    if (!structuredLyric || structuredLyric.lines.length === 0) {
+      return {
+        hasOtherLanguageLyrics: false,
+        romanizedWordsMap: mainMap,
+        bgRomanizedWordsMap: bgMap,
+      };
     }
 
-    const fullText = lyric.lines.map((l) => l.text).join('\n');
+    const fullText = structuredLyric.lines
+      .map((l) => (l.backgroundText ? `${l.text}\n${l.backgroundText}` : l.text))
+      .join('\n');
     const isJapanese = hasJapaneseKana(fullText);
     let foundNonLatin = false;
 
-    for (const line of lyric.lines) {
-      if (line.romanized) {
-        map[line.id] = line.romanized;
+    for (const line of structuredLyric.lines) {
+      const romText =
+        line.romanized ??
+        (hasNonLatinScript(line.text) ? romanizeText(line.text, { isJapanese }) : undefined);
+      if (romText) {
         foundNonLatin = true;
-      } else if (hasNonLatinScript(line.text)) {
-        foundNonLatin = true;
-        const offlineRom = romanizeText(line.text, { isJapanese });
-        if (offlineRom) {
-          map[line.id] = offlineRom;
+        mainMap[line.id] = alignRomanizedWords(
+          romText,
+          line.words,
+          line.startTime >= 0 ? line.startTime : 0,
+          line.endTime > line.startTime ? line.endTime : Math.max(0, line.startTime) + 3,
+          Boolean(line.isBackgroundOnly)
+        );
+      }
+
+      if (line.backgroundText) {
+        const bgRomText =
+          line.backgroundRomanized ??
+          (hasNonLatinScript(line.backgroundText)
+            ? romanizeText(line.backgroundText, { isJapanese })
+            : undefined);
+        if (bgRomText) {
+          foundNonLatin = true;
+          const bgStart =
+            line.backgroundStartTime ??
+            line.backgroundWords?.[0]?.startTime ??
+            (line.startTime >= 0 ? line.startTime : 0);
+          const bgEnd =
+            line.backgroundEndTime ??
+            line.backgroundWords?.[line.backgroundWords.length - 1]?.endTime ??
+            bgStart + 2.5;
+          bgMap[line.id] = alignRomanizedWords(
+            bgRomText,
+            line.backgroundWords,
+            bgStart,
+            bgEnd,
+            true
+          );
         }
       }
     }
 
-    return { hasOtherLanguageLyrics: foundNonLatin, romanizedMap: map };
-  }, [lyric]);
+    return {
+      hasOtherLanguageLyrics: foundNonLatin,
+      romanizedWordsMap: mainMap,
+      bgRomanizedWordsMap: bgMap,
+    };
+  }, [structuredLyric]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -621,7 +974,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".ttml,.lrc,.srt,.txt,.xml"
+        accept=".ttml,.lrc,.yrc,.srt,.txt,.xml"
         onChange={handleFileChange}
         className="hidden"
         aria-label="Import lyric file"
@@ -835,7 +1188,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       )}
 
       {/* Lyrics Body */}
-      {!lyric || lyric.lines.length === 0 ? (
+      {!structuredLyric || structuredLyric.lines.length === 0 ? (
         <div className="ev-scroll min-h-0 flex-1 overflow-y-auto touch-pan-y px-2 py-5">
           <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center text-center">
             <div
@@ -923,11 +1276,12 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       ) : (
         <SyncedLyricsList
           trackId={track.id}
-          lyric={lyric}
+          lyric={structuredLyric}
           audioRef={audioRef}
           isPlaying={isPlaying}
           showRomanization={showRomanization}
-          romanizedMap={romanizedMap}
+          romanizedWordsMap={romanizedWordsMap}
+          bgRomanizedWordsMap={bgRomanizedWordsMap}
           onSeek={onSeek}
           compact={compact}
           cinemaMode={isBlurredCinema}

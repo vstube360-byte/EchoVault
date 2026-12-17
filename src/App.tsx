@@ -58,8 +58,10 @@ import {
   getDefaultLyricsSource,
   getLyricsAutoFallback,
   getLyricsSourceLabel,
+  getPreferWordLyrics,
   saveDefaultLyricsSource,
   saveLyricsAutoFallback,
+  savePreferWordLyrics,
 } from './utils/onlineLyrics';
 import { enrichLyricRomanization, needsServerRomanization } from './utils/romanize';
 import {
@@ -106,14 +108,19 @@ import {
 import {
   cleanupMediaSessionArtwork,
   ensurePlaybackAudioSession,
+  getShowLyricsInMediaPlayer,
+  saveShowLyricsInMediaPlayer,
   setMediaSessionPlaybackState,
+  syncMediaSessionLyricArtwork,
   syncMediaSessionPositionState,
   updateMediaSessionMetadata,
 } from './utils/mediaSession';
 import { runWorkerBakeWave, runWorkerFetchLyrics } from './workers/backgroundClient';
+import { exportAllSongsAndLyricsZip, importSongsAndLyricsZip } from './utils/vaultZip';
 
 const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.ogg,.flac,.aac,.opus,.webm,audio/*';
-const LYRIC_ACCEPT = '.ttml,.lrc,.srt,.txt,.xml';
+const LYRIC_ACCEPT = '.ttml,.lrc,.yrc,.srt,.txt,.xml';
+const ZIP_ACCEPT = '.zip,application/zip,application/x-zip-compressed';
 
 const SESSION_STORAGE_KEY = 'echovault_session_v1';
 const COMBINE_CIRCLE_LYRICS_STORAGE_KEY = 'echovault_combine_circle_lyrics_v1';
@@ -207,6 +214,12 @@ export default function App() {
   const [lyricsAutoFallback, setLyricsAutoFallback] = useState<boolean>(() =>
     getLyricsAutoFallback()
   );
+  const [preferWordLyrics, setPreferWordLyrics] = useState<boolean>(() =>
+    getPreferWordLyrics()
+  );
+  const [showLyricsInMediaPlayer, setShowLyricsInMediaPlayer] = useState<boolean>(() =>
+    getShowLyricsInMediaPlayer()
+  );
   const [fetchingLyricsTrackId, setFetchingLyricsTrackId] = useState<string | null>(null);
   const [fetchingLyricsSourceLabel, setFetchingLyricsSourceLabel] = useState<string | null>(null);
   const [failedSourcesByTrack, setFailedSourcesByTrack] = useState<
@@ -223,6 +236,7 @@ export default function App() {
   const [, setSpotifyMeta] = useState<SpotifySyncMeta | null>(null);
   const [showNotAvailableOnly, setShowNotAvailableOnly] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [zipBusyLabel, setZipBusyLabel] = useState<string | null>(null);
 
   // Navigation & filtering (synced with browser URL via History API — zero reloads or audio interruptions)
   const initialRouteResolution = useMemo(
@@ -350,6 +364,8 @@ export default function App() {
   const batchLyricInputRef = useRef<HTMLInputElement>(null);
   const singleLyricInputRef = useRef<HTMLInputElement>(null);
   const likedSongsInputRef = useRef<HTMLInputElement>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+  const zipBusyRef = useRef(false);
   const pendingLyricTrackRef = useRef<TrackRecord | null>(null);
   const shouldAutoPlayRef = useRef(Boolean(initialSession?.wasPlaying));
   const userPausedRef = useRef(!Boolean(initialSession?.wasPlaying));
@@ -377,6 +393,8 @@ export default function App() {
   const waveReadyIdsRef = useRef<Record<string, boolean>>({});
   const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
   const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
+  const preferWordLyricsRef = useRef<boolean>(preferWordLyrics);
+  const showLyricsInMediaPlayerRef = useRef<boolean>(showLyricsInMediaPlayer);
 
   tracksRef.current = tracks;
   queueRef.current = queue;
@@ -388,6 +406,8 @@ export default function App() {
   visualizerOpenRef.current = visualizerOpen || nowPlayingOpen || fullscreenLyricsOpen;
   defaultLyricsSourceRef.current = defaultLyricsSource;
   lyricsAutoFallbackRef.current = lyricsAutoFallback;
+  preferWordLyricsRef.current = preferWordLyrics;
+  showLyricsInMediaPlayerRef.current = showLyricsInMediaPlayer;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -400,6 +420,12 @@ export default function App() {
   const currentTrackIdRef = useRef<string | null>(null);
   currentTrackIdRef.current = currentTrack?.id ?? null;
   const currentLyric = currentTrack ? lyricsMap[currentTrack.id] ?? null : null;
+  const currentTrackRef = useRef<TrackRecord | null>(null);
+  const currentLyricRef = useRef<LyricRecord | null>(null);
+  const dynamicPaletteRef = useRef<DynamicArtworkPalette>(dynamicPalette);
+  currentTrackRef.current = currentTrack;
+  currentLyricRef.current = currentLyric;
+  dynamicPaletteRef.current = dynamicPalette;
 
   // Live album-artwork color extraction whenever the playing song or its cover image changes
   useEffect(() => {
@@ -972,15 +998,30 @@ export default function App() {
     };
   }, []);
 
-  // Keep Media Session metadata (including enriched cover art / artist / title) synced for iPad Lock Screen & Notification Center
+  // Keep Media Session metadata (album cover or live synchronized lyrics) synced for iPad Lock Screen,
+  // Notification Center, and Control Center
   useEffect(() => {
-    updateMediaSessionMetadata(currentTrack);
+    if (!currentTrack) {
+      updateMediaSessionMetadata(null);
+      return;
+    }
+
+    if (showLyricsInMediaPlayer && currentLyric && currentLyric.lines.length > 0) {
+      syncMediaSessionLyricArtwork({
+        track: currentTrack,
+        lyric: currentLyric,
+        currentTime: audioRef.current?.currentTime ?? getPlaybackTimeSnapshot(),
+        enabled: true,
+        palette: dynamicPalette,
+      });
+    } else {
+      updateMediaSessionMetadata(currentTrack);
+    }
   }, [
-    currentTrack?.id,
-    currentTrack?.title,
-    currentTrack?.artist,
-    currentTrack?.album,
-    currentTrack?.artworkUrl,
+    showLyricsInMediaPlayer,
+    currentTrack,
+    currentLyric,
+    dynamicPalette,
   ]);
 
   useEffect(() => {
@@ -1116,7 +1157,18 @@ export default function App() {
       audio.src = nextUrl;
       resetPlaybackTimeStore(0);
       setDuration(nextTrack.duration || 0);
-      updateMediaSessionMetadata(nextTrack);
+      const nextLyric = lyricsMapRef.current[nextTrack.id] ?? null;
+      if (showLyricsInMediaPlayerRef.current && nextLyric && nextLyric.lines.length > 0) {
+        syncMediaSessionLyricArtwork({
+          track: nextTrack,
+          lyric: nextLyric,
+          currentTime: 0,
+          enabled: true,
+          palette: dynamicPaletteRef.current,
+        });
+      } else {
+        updateMediaSessionMetadata(nextTrack);
+      }
       setMediaSessionPlaybackState('playing');
       syncMediaSessionPositionState(nextTrack.duration || 0, 0, audio.playbackRate || 1);
       lastMediaPositionSyncRef.current = performance.now();
@@ -1193,6 +1245,15 @@ export default function App() {
         audio.currentTime = clamped;
       }
       resetPlaybackTimeStore(clamped);
+      if (showLyricsInMediaPlayerRef.current && currentTrackRef.current && currentLyricRef.current) {
+        syncMediaSessionLyricArtwork({
+          track: currentTrackRef.current,
+          lyric: currentLyricRef.current,
+          currentTime: clamped,
+          enabled: true,
+          palette: dynamicPaletteRef.current,
+        });
+      }
       syncMediaSessionPositionState(
         effectiveDuration,
         clamped,
@@ -1353,6 +1414,18 @@ export default function App() {
     saveLyricsAutoFallback(enabled);
   }, []);
 
+  const handleTogglePreferWordLyrics = useCallback((enabled: boolean) => {
+    setPreferWordLyrics(enabled);
+    preferWordLyricsRef.current = enabled;
+    savePreferWordLyrics(enabled);
+  }, []);
+
+  const handleToggleShowLyricsInMediaPlayer = useCallback((enabled: boolean) => {
+    setShowLyricsInMediaPlayer(enabled);
+    showLyricsInMediaPlayerRef.current = enabled;
+    saveShowLyricsInMediaPlayer(enabled);
+  }, []);
+
   // --- Automatic Song Recognition + Multi-Source Online Lyrics (auto-saves working source as default) ---
   const handleFetchOnlineLyrics = useCallback(
     async (
@@ -1412,6 +1485,7 @@ export default function App() {
           const wRes = await runWorkerFetchLyrics(track, {
             preferredSource: targetSource,
             sourceOnly: strictSingle,
+            preferWordLyrics: preferWordLyricsRef.current,
           });
           if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
             return false;
@@ -1447,6 +1521,7 @@ export default function App() {
             result = await fetchOnlineLyricsForTrack(track, {
               preferredSource: targetSource,
               sourceOnly: strictSingle,
+              preferWordLyrics: preferWordLyricsRef.current,
             });
             lastErr = null;
             break;
@@ -1533,7 +1608,12 @@ export default function App() {
             setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
           }
           await refreshLibraryFromDb();
-          const lyricKind = result.lyric.syncMode === 'plain' ? 'lyrics' : 'synced lyrics';
+          const lyricKind =
+            result.lyric.syncMode === 'word'
+              ? 'word-synced lyrics'
+              : result.lyric.syncMode === 'plain'
+                ? 'lyrics'
+                : 'synced lyrics';
           showToast(
             switchedDefault
               ? `Saved ${lyricKind} via ${result.source} — set ${result.source} as your default source.`
@@ -1953,7 +2033,7 @@ export default function App() {
       let matchedCount = 0;
 
       for (const file of fileArray) {
-        if (!/\.(ttml|lrc|srt|txt|xml)$/i.test(file.name)) continue;
+        if (!/\.(ttml|lrc|yrc|srt|txt|xml)$/i.test(file.name)) continue;
         try {
           const rawText = await file.text();
           const probe = parseLyricsFile(rawText, file.name, '__probe__', 180);
@@ -2330,18 +2410,138 @@ export default function App() {
     return false;
   }, [refreshLibraryFromDb]);
 
-  // Drag & Drop mixed audio + lyric files anywhere in window
+  const handleExportAllZip = useCallback(async () => {
+    if (zipBusyRef.current) return;
+    const exportable = activeTracks.filter((t) => !t.isSample);
+    if (exportable.length === 0) {
+      showToast('Import songs first before exporting a ZIP backup.', 'error');
+      return;
+    }
+
+    zipBusyRef.current = true;
+    setZipBusyLabel(`Preparing ${exportable.length} songs...`);
+    try {
+      const result = await exportAllSongsAndLyricsZip({
+        tracks: exportable,
+        lyricsMap: lyricsMapRef.current,
+        onProgress: (p) => {
+          if (isMountedRef.current) {
+            setZipBusyLabel(p.detail);
+          }
+        },
+      });
+      if (isMountedRef.current) {
+        showToast(
+          `Downloaded ${result.exportedTracks} ${result.exportedTracks === 1 ? 'song' : 'songs'} and ${result.exportedLyrics} ${result.exportedLyrics === 1 ? 'lyric file' : 'lyric files'} (${result.fileName}).`
+        );
+      }
+    } catch (err) {
+      console.error('Export ZIP error:', err);
+      if (isMountedRef.current) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not export library ZIP archive.',
+          'error'
+        );
+      }
+    } finally {
+      zipBusyRef.current = false;
+      if (isMountedRef.current) {
+        setZipBusyLabel(null);
+      }
+    }
+  }, [activeTracks, showToast]);
+
+  const handleImportZipFile = useCallback(
+    async (file: File) => {
+      if (zipBusyRef.current) return;
+      if (!/\.zip$/i.test(file.name) && !file.type.includes('zip')) {
+        showToast('Please select a valid .zip archive.', 'error');
+        return;
+      }
+
+      zipBusyRef.current = true;
+      setZipBusyLabel(`Opening ${file.name}...`);
+      try {
+        const result = await importSongsAndLyricsZip({
+          file,
+          existingTracks: tracksRef.current,
+          existingLyricsMap: lyricsMapRef.current,
+          onProgress: (p) => {
+            if (isMountedRef.current) {
+              setZipBusyLabel(p.detail);
+            }
+          },
+        });
+
+        const updatedTracks = await refreshLibraryFromDb();
+        if (!currentTrack && updatedTracks.length > 0) {
+          const firstIdx = result.firstImportedTrackId
+            ? updatedTracks.findIndex((t) => t.id === result.firstImportedTrackId)
+            : 0;
+          setQueue(updatedTracks);
+          setCurrentIndex(firstIdx >= 0 ? firstIdx : 0);
+        }
+
+        if (isMountedRef.current) {
+          const parts: string[] = [];
+          if (result.importedTracks > 0) {
+            parts.push(
+              `imported ${result.importedTracks} ${result.importedTracks === 1 ? 'song' : 'songs'}`
+            );
+          }
+          if (result.importedLyrics > 0) {
+            parts.push(
+              `restored ${result.importedLyrics} ${result.importedLyrics === 1 ? 'lyric file' : 'lyric files'}`
+            );
+          }
+          if (result.skippedDuplicateTracks > 0) {
+            parts.push(
+              `skipped ${result.skippedDuplicateTracks} duplicate ${result.skippedDuplicateTracks === 1 ? 'song' : 'songs'}`
+            );
+          }
+          if (parts.length > 0) {
+            const summary = parts.join(', ');
+            showToast(`ZIP import complete: ${summary}.`);
+          } else {
+            showToast('No supported audio or lyric files found inside the ZIP archive.', 'error');
+          }
+        }
+      } catch (err) {
+        console.error('Import ZIP error:', err);
+        if (isMountedRef.current) {
+          showToast(
+            err instanceof Error ? err.message : 'Could not import ZIP archive.',
+            'error'
+          );
+        }
+      } finally {
+        zipBusyRef.current = false;
+        if (isMountedRef.current) {
+          setZipBusyLabel(null);
+        }
+      }
+    },
+    [currentTrack, refreshLibraryFromDb, showToast]
+  );
+
+  // Drag & Drop mixed audio, lyric, or ZIP backup files anywhere in window
   const handleDropFiles = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingFiles(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
 
+    const zipFiles = files.filter(
+      (f) => /\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed'
+    );
     const audioFiles = files.filter(
       (f) => f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|opus|webm)$/i.test(f.name)
     );
-    const lyricFiles = files.filter((f) => /\.(ttml|lrc|srt|txt|xml)$/i.test(f.name));
+    const lyricFiles = files.filter((f) => /\.(ttml|lrc|yrc|srt|txt|xml)$/i.test(f.name));
 
+    for (const zf of zipFiles) {
+      await handleImportZipFile(zf);
+    }
     if (audioFiles.length > 0) await handleImportAudioFiles(audioFiles);
     if (lyricFiles.length > 0) await handleBatchImportLyricFiles(lyricFiles);
   };
@@ -2414,6 +2614,18 @@ export default function App() {
         className="hidden"
         aria-label="Import liked songs file"
       />
+      <input
+        ref={zipInputRef}
+        type="file"
+        accept={ZIP_ACCEPT}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportZipFile(f);
+          e.target.value = '';
+        }}
+        className="hidden"
+        aria-label="Import songs and lyrics ZIP backup"
+      />
 
       {/* Hidden HTML5 Audio Engine */}
       <audio
@@ -2437,11 +2649,32 @@ export default function App() {
         onTimeUpdate={(e) => {
           const audioEl = e.currentTarget;
           setPlaybackTimeStore(audioEl.currentTime);
+          if (showLyricsInMediaPlayerRef.current && currentTrackRef.current && currentLyricRef.current) {
+            syncMediaSessionLyricArtwork({
+              track: currentTrackRef.current,
+              lyric: currentLyricRef.current,
+              currentTime: audioEl.currentTime,
+              enabled: true,
+              palette: dynamicPaletteRef.current,
+            });
+          }
           const now = performance.now();
           if (now - lastMediaPositionSyncRef.current >= 1000) {
             const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
             syncMediaSessionPositionState(d, audioEl.currentTime, audioEl.playbackRate || 1);
             lastMediaPositionSyncRef.current = now;
+          }
+        }}
+        onSeeked={(e) => {
+          const audioEl = e.currentTarget;
+          if (showLyricsInMediaPlayerRef.current && currentTrackRef.current && currentLyricRef.current) {
+            syncMediaSessionLyricArtwork({
+              track: currentTrackRef.current,
+              lyric: currentLyricRef.current,
+              currentTime: audioEl.currentTime,
+              enabled: true,
+              palette: dynamicPaletteRef.current,
+            });
           }
         }}
         onEnded={handleAudioEnded}
@@ -2694,6 +2927,11 @@ export default function App() {
                         onRequestPersistence={handleRequestPersistence}
                         onTriggerImportAudio={() => audioInputRef.current?.click()}
                         onTriggerBatchImportLyrics={() => batchLyricInputRef.current?.click()}
+                        zipBusyLabel={zipBusyLabel}
+                        onExportAllZip={() => {
+                          void handleExportAllZip();
+                        }}
+                        onTriggerImportZip={() => zipInputRef.current?.click()}
                       />
                     ) : (
                       <LibraryViews
@@ -2978,9 +3216,16 @@ export default function App() {
             onSelectDefaultLyricsSource={handleSelectDefaultLyricsSource}
             lyricsAutoFallback={lyricsAutoFallback}
             onToggleLyricsAutoFallback={handleToggleLyricsAutoFallback}
+            preferWordLyrics={preferWordLyrics}
+            onTogglePreferWordLyrics={handleTogglePreferWordLyrics}
             onTriggerImportAudio={() => audioInputRef.current?.click()}
             onTriggerImportLyrics={() => batchLyricInputRef.current?.click()}
             onTriggerImportLiked={() => likedSongsInputRef.current?.click()}
+            zipBusyLabel={zipBusyLabel}
+            onExportAllZip={() => {
+              void handleExportAllZip();
+            }}
+            onTriggerImportZip={() => zipInputRef.current?.click()}
             onOpenNotAvailableSongs={() => {
               if (activeSection !== 'songs') {
                 navigateTo({ section: 'songs', album: null, artist: null });
@@ -3012,6 +3257,8 @@ export default function App() {
             onSelectTheme={setActiveTheme}
             combineCircleAndLyrics={combineCircleAndLyrics}
             onToggleCombineCircleAndLyrics={handleToggleCombineCircleAndLyrics}
+            showLyricsInMediaPlayer={showLyricsInMediaPlayer}
+            onToggleShowLyricsInMediaPlayer={handleToggleShowLyricsInMediaPlayer}
           />
         )}
       </AnimatePresence>
@@ -3053,10 +3300,10 @@ export default function App() {
             >
               <Upload className="mx-auto h-10 w-10 text-ev-accent" />
               <h3 className="font-display mt-4 text-xl font-semibold text-ev-text">
-                Drop Audio or Lyric Files to Store Offline
+                Drop Audio, Lyric, or ZIP Backup Files
               </h3>
               <p className="mt-1.5 text-sm text-ev-muted">
-                Supports MP3, WAV, M4A, OGG, FLAC audio and .ttml, .lrc, .srt, .txt lyric files
+                Supports MP3, WAV, M4A, OGG, FLAC audio, .ttml/.lrc/.srt/.txt lyrics, and .zip backups
               </p>
             </motion.div>
           </motion.div>

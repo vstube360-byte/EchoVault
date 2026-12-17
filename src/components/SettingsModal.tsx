@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
+  Archive,
   Check,
   FileText,
   FileUp,
+  FolderArchive,
   Globe,
   HardDrive,
   ListX,
@@ -33,10 +35,15 @@ interface SettingsModalProps {
   onSelectDefaultLyricsSource: (sourceId: LyricsSourceId) => void;
   lyricsAutoFallback: boolean;
   onToggleLyricsAutoFallback: (enabled: boolean) => void;
+  preferWordLyrics: boolean;
+  onTogglePreferWordLyrics: (enabled: boolean) => void;
   // Library actions moved from top bar
   onTriggerImportAudio: () => void;
   onTriggerImportLyrics: () => void;
   onTriggerImportLiked: () => void;
+  zipBusyLabel?: string | null;
+  onExportAllZip: () => void;
+  onTriggerImportZip: () => void;
   onOpenNotAvailableSongs: () => void;
   spotifyTotalCount: number;
   missingSpotifyCount: number;
@@ -61,6 +68,8 @@ interface SettingsModalProps {
   onSelectTheme: (theme: ThemeId) => void;
   combineCircleAndLyrics: boolean;
   onToggleCombineCircleAndLyrics: () => void;
+  showLyricsInMediaPlayer: boolean;
+  onToggleShowLyricsInMediaPlayer: (enabled: boolean) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -70,9 +79,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectDefaultLyricsSource,
   lyricsAutoFallback,
   onToggleLyricsAutoFallback,
+  preferWordLyrics,
+  onTogglePreferWordLyrics,
   onTriggerImportAudio,
   onTriggerImportLyrics,
   onTriggerImportLiked,
+  zipBusyLabel = null,
+  onExportAllZip,
+  onTriggerImportZip,
   onOpenNotAvailableSongs,
   spotifyTotalCount,
   missingSpotifyCount,
@@ -94,6 +108,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectTheme,
   combineCircleAndLyrics,
   onToggleCombineCircleAndLyrics,
+  showLyricsInMediaPlayer,
+  onToggleShowLyricsInMediaPlayer,
 }) => {
   const lyricsQueue = useLyricsQueueStore();
   const waveQueue = useWaveQueueStore();
@@ -290,14 +306,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 role="switch"
                 aria-checked={lyricsAutoFallback}
                 onClick={() => onToggleLyricsAutoFallback(!lyricsAutoFallback)}
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                  lyricsAutoFallback ? 'bg-ev-accent' : 'bg-ev-hover border border-ev-border'
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                  lyricsAutoFallback ? 'bg-ev-accent' : 'border border-ev-border bg-ev-hover'
                 }`}
               >
                 <span className="sr-only">Toggle automatic lyrics source fallback</span>
                 <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-ev-on-accent shadow transition-transform ${
-                    lyricsAutoFallback ? 'translate-x-6' : 'translate-x-1 bg-ev-muted'
+                  className={`inline-block h-5 w-5 transform rounded-full shadow transition-transform ${
+                    lyricsAutoFallback
+                      ? 'translate-x-6 bg-ev-on-accent'
+                      : 'translate-x-1 bg-ev-muted'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Prefer word-by-word lyrics toggle */}
+            <div className="mt-3 flex items-center justify-between gap-4 rounded-xl border border-ev-border bg-ev-bg/40 px-4 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-ev-text">
+                  Prefer word-by-word synced lyrics
+                </div>
+                <p className="mt-0.5 text-xs text-ev-muted">
+                  Prioritizes per-word karaoke timestamps (NetEase YRC &amp; Enhanced LRC) over standard line-synced lyrics.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={preferWordLyrics}
+                onClick={() => onTogglePreferWordLyrics(!preferWordLyrics)}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                  preferWordLyrics ? 'bg-ev-accent' : 'border border-ev-border bg-ev-hover'
+                }`}
+              >
+                <span className="sr-only">Toggle word-by-word lyrics preference</span>
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full shadow transition-transform ${
+                    preferWordLyrics
+                      ? 'translate-x-6 bg-ev-on-accent'
+                      : 'translate-x-1 bg-ev-muted'
                   }`}
                 />
               </button>
@@ -366,11 +414,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <button
                 type="button"
+                onClick={onExportAllZip}
+                disabled={Boolean(zipBusyLabel) || libraryTracks.length === 0}
+                className="flex min-h-[52px] items-center gap-3 rounded-xl border border-ev-border bg-ev-elevated px-4 py-3 text-left transition-colors hover:bg-ev-hover disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {zipBusyLabel ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ev-accent" />
+                ) : (
+                  <Archive className="h-4 w-4 shrink-0 text-ev-accent" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-ev-text">
+                    {zipBusyLabel ? 'Working on ZIP...' : 'Download All (.zip)'}
+                  </div>
+                  <div className="text-xs text-ev-muted truncate">
+                    {zipBusyLabel || 'Export all songs & synced lyrics'}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(zipBusyLabel)}
+                onClick={() => {
+                  onClose();
+                  onTriggerImportZip();
+                }}
+                className="flex min-h-[52px] items-center gap-3 rounded-xl border border-ev-border bg-ev-elevated px-4 py-3 text-left transition-colors hover:bg-ev-hover disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <FolderArchive className="h-4 w-4 shrink-0 text-ev-accent" />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-ev-text">Import Backup (.zip)</div>
+                  <div className="text-xs text-ev-muted truncate">Restore songs &amp; lyrics archive</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   onClose();
                   onOpenNotAvailableSongs();
                 }}
-                className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+                className={`flex min-h-[52px] items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors sm:col-span-2 ${
                   showNotAvailableOnly
                     ? 'border-ev-accent/45 bg-ev-accent/10 hover:bg-ev-accent/15'
                     : 'border-ev-border bg-ev-elevated hover:bg-ev-hover'
@@ -718,6 +803,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span
                   className={`inline-block h-5 w-5 transform rounded-full shadow transition-transform ${
                     combineCircleAndLyrics
+                      ? 'translate-x-6 bg-ev-on-accent'
+                      : 'translate-x-1 bg-ev-muted'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* iPad Notification & Control Center Live Lyrics Artwork Toggle */}
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-ev-border bg-ev-bg/40 px-4 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-ev-text">
+                  Show lyrics in iPad Control Center &amp; Lock Screen
+                </div>
+                <p className="mt-0.5 text-xs text-ev-muted">
+                  Displays live synchronized lyrics in place of the album cover in iPadOS Notification Center and Control Center. Falls back to cover art when a song has no lyrics.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showLyricsInMediaPlayer}
+                onClick={() => onToggleShowLyricsInMediaPlayer(!showLyricsInMediaPlayer)}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                  showLyricsInMediaPlayer
+                    ? 'bg-ev-accent'
+                    : 'border border-ev-border bg-ev-hover'
+                }`}
+              >
+                <span className="sr-only">Toggle live lyrics in iPad Control Center and Notification Center</span>
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full shadow transition-transform ${
+                    showLyricsInMediaPlayer
                       ? 'translate-x-6 bg-ev-on-accent'
                       : 'translate-x-1 bg-ev-muted'
                   }`}

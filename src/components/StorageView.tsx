@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import {
+  Archive,
   Download,
   FileText,
+  FolderArchive,
   HardDrive,
+  Loader2,
   ShieldCheck,
   Trash2,
   Upload,
@@ -28,6 +31,9 @@ interface StorageViewProps {
   onRequestPersistence: () => Promise<boolean>;
   onTriggerImportAudio: () => void;
   onTriggerBatchImportLyrics: () => void;
+  zipBusyLabel?: string | null;
+  onExportAllZip: () => void;
+  onTriggerImportZip: () => void;
 }
 
 export const StorageView: React.FC<StorageViewProps> = ({
@@ -45,7 +51,12 @@ export const StorageView: React.FC<StorageViewProps> = ({
   onRequestPersistence,
   onTriggerImportAudio,
   onTriggerBatchImportLyrics,
+  zipBusyLabel = null,
+  onExportAllZip,
+  onTriggerImportZip,
 }) => {
+  const userTrackCount = tracks.filter((t) => !t.isSample).length;
+  const isZipBusy = Boolean(zipBusyLabel);
   const [confirmClear, setConfirmClear] = useState(false);
   const [persistMessage, setPersistMessage] = useState<string | null>(null);
 
@@ -100,8 +111,47 @@ export const StorageView: React.FC<StorageViewProps> = ({
             <FileText className="h-4 w-4 text-ev-accent" />
             Batch Match Lyrics
           </button>
+          <button
+            type="button"
+            onClick={onExportAllZip}
+            disabled={isZipBusy || userTrackCount === 0}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-4 py-2.5 text-sm font-medium text-ev-text hover:bg-ev-hover disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+            title={
+              userTrackCount === 0
+                ? 'Import songs first to download a ZIP backup'
+                : 'Download all stored songs and synced lyrics as a single .zip archive'
+            }
+          >
+            {isZipBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin text-ev-accent" />
+            ) : (
+              <Archive className="h-4 w-4 text-ev-accent" />
+            )}
+            Download All (.zip)
+          </button>
+          <button
+            type="button"
+            onClick={onTriggerImportZip}
+            disabled={isZipBusy}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-ev-border bg-ev-surface px-4 py-2.5 text-sm font-medium text-ev-text hover:bg-ev-hover disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+            title="Import songs and lyrics from an EchoVault .zip backup or folder archive"
+          >
+            <FolderArchive className="h-4 w-4 text-ev-accent" />
+            Import (.zip)
+          </button>
         </div>
       </div>
+
+      {zipBusyLabel && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-3 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-4 py-3 text-xs font-medium text-ev-text"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ev-accent" />
+          <span className="truncate">{zipBusyLabel}</span>
+        </div>
+      )}
 
       {/* Prominent Load Offline App Bundle Card */}
       <OfflineReadyButton

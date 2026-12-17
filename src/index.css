@@ -43,9 +43,10 @@
   --ev-slider-track: rgba(255, 255, 255, 0.16);
   --ev-scroll-thumb: rgba(255, 255, 255, 0.15);
   --ev-word-dim: rgba(242, 239, 234, 0.34);
-  --ev-word-lit: #F7D49B;
-  --ev-word-done: #F2EFEA;
-  --ev-word-glow: rgba(232, 164, 76, 0.42);
+  --ev-word-past: rgba(242, 239, 234, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(242, 239, 234, 0.34);
+  --ev-word-glow: rgba(255, 224, 178, 0.58);
 }
 
 /* 2. Nordic Slate */
@@ -67,9 +68,10 @@
   --ev-slider-track: rgba(203, 224, 250, 0.17);
   --ev-scroll-thumb: rgba(186, 214, 250, 0.18);
   --ev-word-dim: rgba(238, 243, 250, 0.34);
-  --ev-word-lit: #A5D2F5;
-  --ev-word-done: #EEF3FA;
-  --ev-word-glow: rgba(114, 180, 232, 0.44);
+  --ev-word-past: rgba(238, 243, 250, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(238, 243, 250, 0.34);
+  --ev-word-glow: rgba(165, 210, 245, 0.56);
 }
 
 /* 3. Emerald Tape */
@@ -91,9 +93,10 @@
   --ev-slider-track: rgba(196, 240, 220, 0.16);
   --ev-scroll-thumb: rgba(196, 240, 220, 0.17);
   --ev-word-dim: rgba(237, 245, 241, 0.34);
-  --ev-word-lit: #85DFB3;
-  --ev-word-done: #EDF5F1;
-  --ev-word-glow: rgba(75, 198, 141, 0.42);
+  --ev-word-past: rgba(237, 245, 241, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(237, 245, 241, 0.34);
+  --ev-word-glow: rgba(133, 223, 179, 0.56);
 }
 
 /* 4. Crimson Vinyl */
@@ -115,9 +118,10 @@
   --ev-slider-track: rgba(250, 212, 220, 0.17);
   --ev-scroll-thumb: rgba(250, 212, 220, 0.18);
   --ev-word-dim: rgba(247, 239, 241, 0.34);
-  --ev-word-lit: #F39AA6;
-  --ev-word-done: #F7EFF1;
-  --ev-word-glow: rgba(230, 106, 122, 0.45);
+  --ev-word-past: rgba(247, 239, 241, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(247, 239, 241, 0.34);
+  --ev-word-glow: rgba(243, 154, 166, 0.58);
 }
 
 /* 5. Espresso Brass */
@@ -139,9 +143,10 @@
   --ev-slider-track: rgba(245, 224, 198, 0.17);
   --ev-scroll-thumb: rgba(245, 224, 198, 0.18);
   --ev-word-dim: rgba(245, 239, 230, 0.34);
-  --ev-word-lit: #EEBC88;
-  --ev-word-done: #F5EFE6;
-  --ev-word-glow: rgba(220, 151, 86, 0.42);
+  --ev-word-past: rgba(245, 239, 230, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(245, 239, 230, 0.34);
+  --ev-word-glow: rgba(238, 188, 136, 0.56);
 }
 
 /* 6. Ivory Studio (Crisp Daylight Mode) */
@@ -162,10 +167,11 @@
   --ev-play-ink: #F5F3EE;
   --ev-slider-track: rgba(23, 22, 20, 0.16);
   --ev-scroll-thumb: rgba(23, 22, 20, 0.18);
-  --ev-word-dim: rgba(23, 22, 20, 0.32);
-  --ev-word-lit: #B86A1B;
-  --ev-word-done: #171614;
-  --ev-word-glow: rgba(184, 106, 27, 0.22);
+  --ev-word-dim: rgba(23, 22, 20, 0.30);
+  --ev-word-past: rgba(23, 22, 20, 0.30);
+  --ev-word-lit: #171614;
+  --ev-word-done: rgba(23, 22, 20, 0.30);
+  --ev-word-glow: rgba(184, 106, 27, 0.30);
 }
 
 html,
@@ -307,15 +313,15 @@ input[type="range"].ev-slider::-moz-range-thumb {
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    black 11%,
-    black 85%,
+    black 9%,
+    black 86%,
     transparent 100%
   );
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    black 11%,
-    black 85%,
+    black 9%,
+    black 86%,
     transparent 100%
   );
 }
@@ -326,29 +332,49 @@ input[type="range"].ev-slider::-moz-range-thumb {
   -webkit-background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), filter 180ms ease-out;
+  will-change: transform, filter;
 }
 
-/* Now Playing always stays dark cinematic regardless of Ivory theme */
+.ev-lyric-line {
+  transition:
+    transform 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 360ms ease,
+    box-shadow 420ms ease;
+  will-change: transform, opacity;
+}
+
+.ev-lyric-active-glow {
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 14px 36px -18px var(--ev-word-glow);
+}
+
+/* Now Playing & Fullscreen Lyrics always stay dark cinematic regardless of Ivory theme */
 .ev-cinema-surface {
   --ev-word-dim: rgba(242, 239, 234, 0.34);
-  --ev-word-lit: var(--ev-accent-soft);
-  --ev-word-done: #F2EFEA;
-  --ev-word-glow: rgba(232, 164, 76, 0.42);
+  --ev-word-past: rgba(242, 239, 234, 0.34);
+  --ev-word-lit: #FFFFFF;
+  --ev-word-done: rgba(242, 239, 234, 0.34);
+  --ev-word-glow: rgba(255, 255, 255, 0.48);
 }
 
 @keyframes ev-breathe {
   0%, 100% {
-    opacity: 0.25;
-    transform: scale(0.84);
+    opacity: 0.28;
+    transform: scale(0.76) translateY(0px);
   }
   50% {
-    opacity: 0.95;
-    transform: scale(1.16);
+    opacity: 1;
+    transform: scale(1.22) translateY(-2px);
   }
 }
 
 .ev-interlude-dot {
-  animation: ev-breathe 1.5s ease-in-out infinite;
+  animation: ev-breathe 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  box-shadow: 0 0 12px var(--ev-word-glow);
 }
 
 /* Live acoustic equalizer bars for the currently playing track */

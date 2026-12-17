@@ -176,6 +176,21 @@ function hasValidLrcLines(lrc: string | null | undefined): boolean {
   return timedLines.length >= 3;
 }
 
+function hasEnhancedLrcWordTags(lrc: string | null | undefined): boolean {
+  if (!lrc) return false;
+  return /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/.test(lrc);
+}
+
+function hasValidYrcLines(yrc: string | null | undefined): boolean {
+  if (!yrc) return false;
+  if (/纯音乐[，,\s]*请欣赏/.test(yrc)) return false;
+  const timedLines = yrc
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^\[\d+,\d+\]\(\d+,\d+,\d+\)/.test(l));
+  return timedLines.length >= 3;
+}
+
 function stripLrcTimestamps(lrc: string): string {
   return lrc
     .split(/\r?\n/)
@@ -185,6 +200,22 @@ function stripLrcTimestamps(lrc: string): string {
         .replace(/<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/g, '')
         .trim()
     )
+    .filter((line) => line.length > 0 && !/^(作词|作曲|编曲|制作人)\s*[:：]/.test(line))
+    .join('\n');
+}
+
+function stripYrcTimestamps(yrc: string): string {
+  return yrc
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('{')) return '';
+      return trimmed
+        .replace(/^\[\d+,\d+\]/, '')
+        .replace(/\(\d+,\d+,\d+\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    })
     .filter((line) => line.length > 0 && !/^(作词|作曲|编曲|制作人)\s*[:：]/.test(line))
     .join('\n');
 }
@@ -436,20 +467,36 @@ async function searchNetEaseSongs(query: string): Promise<NetEaseSongItem[]> {
   return [];
 }
 
-async function fetchNetEaseLyricById(songId: number): Promise<string | null> {
+async function fetchNetEaseLyricById(songId: number): Promise<{
+  syncedLyrics: string | null;
+  wordSyncedLyrics: string | null;
+  plainLyrics: string;
+} | null> {
   const endpoints = [
-    `https://music.163.com/api/song/lyric?id=${songId}&lv=1&tv=-1`,
-    `https://interface.music.163.com/api/song/lyric?id=${songId}&lv=1&tv=-1`,
+    `https://interface.music.163.com/api/song/lyric?id=${songId}&lv=1&kv=1&tv=-1&yv=1`,
+    `https://music.163.com/api/song/lyric?id=${songId}&lv=1&kv=1&tv=-1&yv=1`,
   ];
 
   for (const url of endpoints) {
     try {
       const res = await fetchWithTimeout(url, { headers: NETEASE_HEADERS }, 5000);
       if (!res.ok) continue;
-      const data = (await res.json()) as { lrc?: { lyric?: string } };
+      const data = (await res.json()) as {
+        lrc?: { lyric?: string };
+        yrc?: { lyric?: string };
+      };
       const rawLrc = data.lrc?.lyric || '';
-      if (hasValidLrcLines(rawLrc)) {
-        return rawLrc;
+      const rawYrc = data.yrc?.lyric || '';
+      const validLrc = hasValidLrcLines(rawLrc) ? rawLrc : null;
+      const validYrc = hasValidYrcLines(rawYrc) ? rawYrc : null;
+      if (validYrc || validLrc) {
+        return {
+          syncedLyrics: validLrc,
+          wordSyncedLyrics: validYrc,
+          plainLyrics: validYrc
+            ? stripYrcTimestamps(validYrc)
+            : stripLrcTimestamps(validLrc || ''),
+        };
       }
     } catch {
       // Try backup lyric host
@@ -462,7 +509,11 @@ async function queryNetEaseLyrics(
   title: string,
   artist: string,
   duration?: number
-): Promise<{ syncedLyrics: string; plainLyrics: string } | null> {
+): Promise<{
+  syncedLyrics: string | null;
+  wordSyncedLyrics: string | null;
+  plainLyrics: string;
+} | null> {
   const primaryArtist = getPrimaryArtist(artist);
   const simpleTitle = stripFeaturedAndParens(title) || title;
   const queries = Array.from(
@@ -493,15 +544,27 @@ async function queryNetEaseLyrics(
       });
     }
 
+    let lineFallback: {
+      syncedLyrics: string | null;
+      wordSyncedLyrics: string | null;
+      plainLyrics: string;
+    } | null = null;
+
     for (const song of pool.slice(0, 2)) {
       if (!song.id) continue;
-      const rawLrc = await fetchNetEaseLyricById(song.id);
-      if (rawLrc) {
-        return {
-          syncedLyrics: rawLrc,
-          plainLyrics: stripLrcTimestamps(rawLrc),
-        };
+      const fetched = await fetchNetEaseLyricById(song.id);
+      if (fetched) {
+        if (fetched.wordSyncedLyrics) {
+          return fetched;
+        }
+        if (!lineFallback) {
+          lineFallback = fetched;
+        }
       }
+    }
+
+    if (lineFallback) {
+      return lineFallback;
     }
   }
 
@@ -650,6 +713,7 @@ async function queryLyricsOvh(title: string, artist: string): Promise<string | n
 interface SourceLookupResult {
   sourceId: ServerLyricsSourceId;
   sourceName: string;
+  wordSyncedLyrics: string | null;
   syncedLyrics: string | null;
   plainLyrics: string | null;
   instrumental: boolean;
@@ -738,12 +802,14 @@ async function runLrcLibLookup(ctx: {
     }
   }
 
+  const syncedLyrics = lrcMatch?.syncedLyrics || null;
   return {
     canonicalMatch,
     result: {
       sourceId: 'lrclib',
       sourceName: SOURCE_LABELS.lrclib,
-      syncedLyrics: lrcMatch?.syncedLyrics || null,
+      wordSyncedLyrics: hasEnhancedLrcWordTags(syncedLyrics) ? syncedLyrics : null,
+      syncedLyrics,
       plainLyrics: lrcMatch?.plainLyrics || null,
       instrumental: Boolean(lrcMatch?.instrumental),
       lrcMatch,
@@ -759,11 +825,21 @@ export async function fetchOnlineLyricsPayload(input: {
   fileName?: unknown;
   preferredSource?: unknown;
   sourceOnly?: unknown;
+  preferWordLyrics?: unknown;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const startedAt = Date.now();
   const MAX_BUDGET_MS = 20_000;
 
-  const { title, artist, album, duration, fileName, preferredSource, sourceOnly } = input ?? {};
+  const {
+    title,
+    artist,
+    album,
+    duration,
+    fileName,
+    preferredSource,
+    sourceOnly,
+    preferWordLyrics: rawPreferWord,
+  } = input ?? {};
   const parsed = extractTitleAndArtist(
     typeof title === 'string' ? title.slice(0, 300) : '',
     typeof artist === 'string' ? artist.slice(0, 300) : '',
@@ -779,6 +855,7 @@ export async function fetchOnlineLyricsPayload(input: {
 
   const validPreferred = parseValidSourceId(preferredSource) ?? 'lrclib';
   const strictSingleSource = sourceOnly === true;
+  const preferWordLyrics = rawPreferWord !== false;
 
   const sourcesToTry: ServerLyricsSourceId[] = strictSingleSource
     ? [validPreferred]
@@ -806,11 +883,16 @@ export async function fetchOnlineLyricsPayload(input: {
   const triedSources: ServerLyricsSourceId[] = [];
   let lrcMatch: LrcLibRecord | null = null;
   let instrumental = false;
+  let bestWordSynced: SourceLookupResult | null = null;
   let bestSynced: SourceLookupResult | null = null;
   let bestPlain: SourceLookupResult | null = null;
 
   for (const sourceId of sourcesToTry) {
-    if (triedSources.length > 0 && Date.now() - startedAt > MAX_BUDGET_MS) {
+    const elapsed = Date.now() - startedAt;
+    if (triedSources.length > 0 && elapsed > MAX_BUDGET_MS) {
+      break;
+    }
+    if (bestSynced && elapsed > 9500) {
       break;
     }
 
@@ -834,9 +916,13 @@ export async function fetchOnlineLyricsPayload(input: {
       if (outcome.result.lrcMatch) lrcMatch = outcome.result.lrcMatch;
       if (outcome.result.instrumental) instrumental = true;
 
-      if (outcome.result.syncedLyrics) {
-        bestSynced = outcome.result;
+      if (outcome.result.wordSyncedLyrics) {
+        bestWordSynced = outcome.result;
         break;
+      }
+      if (outcome.result.syncedLyrics) {
+        if (!bestSynced) bestSynced = outcome.result;
+        if (!preferWordLyrics || strictSingleSource) break;
       }
       if (outcome.result.plainLyrics && !bestPlain) {
         bestPlain = outcome.result;
@@ -847,34 +933,56 @@ export async function fetchOnlineLyricsPayload(input: {
     if (sourceId === 'netease') {
       const netease = await queryNetEaseLyrics(queryTitle, queryArtist, trackDur);
       if (netease) {
-        bestSynced = {
+        const resObj: SourceLookupResult = {
           sourceId: 'netease',
           sourceName: SOURCE_LABELS.netease,
+          wordSyncedLyrics: netease.wordSyncedLyrics,
           syncedLyrics: netease.syncedLyrics,
           plainLyrics: netease.plainLyrics,
           instrumental: false,
         };
-        break;
+        if (netease.wordSyncedLyrics) {
+          bestWordSynced = resObj;
+          break;
+        }
+        if (netease.syncedLyrics && !bestSynced) {
+          bestSynced = resObj;
+        }
+        if (!preferWordLyrics || strictSingleSource) break;
       }
       continue;
     }
 
     if (sourceId === 'kugou') {
+      if (bestSynced && preferWordLyrics && !strictSingleSource) {
+        // Kugou returns plain line-synced LRC; skip extra round-trip if we already have line-synced
+        continue;
+      }
       const kugou = await queryKugouLyrics(queryTitle, queryArtist, trackDur);
       if (kugou) {
-        bestSynced = {
+        const isWord = hasEnhancedLrcWordTags(kugou.syncedLyrics);
+        const resObj: SourceLookupResult = {
           sourceId: 'kugou',
           sourceName: SOURCE_LABELS.kugou,
+          wordSyncedLyrics: isWord ? kugou.syncedLyrics : null,
           syncedLyrics: kugou.syncedLyrics,
           plainLyrics: kugou.plainLyrics,
           instrumental: false,
         };
-        break;
+        if (isWord) {
+          bestWordSynced = resObj;
+          break;
+        }
+        if (!bestSynced) bestSynced = resObj;
+        if (!preferWordLyrics || strictSingleSource) break;
       }
       continue;
     }
 
     if (sourceId === 'lyricsovh') {
+      if (bestSynced) {
+        continue;
+      }
       if (!queryArtist && !canonicalMatch) {
         canonicalMatch =
           (await recognizeViaItunes(parsed.title, parsed.artist, trackDur)) ||
@@ -890,6 +998,7 @@ export async function fetchOnlineLyricsPayload(input: {
           bestPlain = {
             sourceId: 'lyricsovh',
             sourceName: SOURCE_LABELS.lyricsovh,
+            wordSyncedLyrics: null,
             syncedLyrics: null,
             plainLyrics: ovh,
             instrumental: false,
@@ -900,7 +1009,7 @@ export async function fetchOnlineLyricsPayload(input: {
     }
   }
 
-  const winning = bestSynced || bestPlain;
+  const winning = bestWordSynced || bestSynced || bestPlain;
   const offlineArtwork = await inlineArtworkAsDataUrl(canonicalMatch?.artworkUrl);
 
   const recognized: RecognizedTrackInfo = {
@@ -911,7 +1020,10 @@ export async function fetchOnlineLyricsPayload(input: {
     artworkUrl: offlineArtwork,
   };
 
-  if (!winning || (!winning.syncedLyrics && !winning.plainLyrics)) {
+  if (
+    !winning ||
+    (!winning.wordSyncedLyrics && !winning.syncedLyrics && !winning.plainLyrics)
+  ) {
     return {
       status: 200,
       body: {
@@ -925,6 +1037,12 @@ export async function fetchOnlineLyricsPayload(input: {
     };
   }
 
+  const syncMode = winning.wordSyncedLyrics
+    ? 'word'
+    : winning.syncedLyrics
+      ? 'line'
+      : 'plain';
+
   return {
     status: 200,
     body: {
@@ -932,6 +1050,8 @@ export async function fetchOnlineLyricsPayload(input: {
       source: winning.sourceName,
       sourceId: winning.sourceId,
       triedSources,
+      syncMode,
+      wordSyncedLyrics: winning.wordSyncedLyrics,
       syncedLyrics: winning.syncedLyrics,
       plainLyrics: winning.plainLyrics,
       instrumental,

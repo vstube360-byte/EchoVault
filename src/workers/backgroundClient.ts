@@ -78,7 +78,7 @@ export async function runWorkerBakeWave(
 
 export async function runWorkerFetchLyrics(
   track: TrackRecord,
-  options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean }
+  options?: { preferredSource?: LyricsSourceId; sourceOnly?: boolean; preferWordLyrics?: boolean }
 ): Promise<{
   found: boolean;
   lyric: LyricRecord | null;
@@ -102,6 +102,7 @@ export async function runWorkerFetchLyrics(
       track,
       preferredSource: options?.preferredSource,
       sourceOnly: options?.sourceOnly,
+      preferWordLyrics: options?.preferWordLyrics,
     });
   });
 
