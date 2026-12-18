@@ -22,6 +22,7 @@ import {
   TrackRecord,
 } from './types/music';
 import {
+  clearAllLyrics,
   clearAllVaultData,
   deleteLyric,
   deleteTrack,
@@ -116,10 +117,13 @@ import {
   updateMediaSessionMetadata,
 } from './utils/mediaSession';
 import { runWorkerBakeWave, runWorkerFetchLyrics } from './workers/backgroundClient';
-import { exportAllSongsAndLyricsZip, importSongsAndLyricsZip } from './utils/vaultZip';
+import {
+  exportAllSongsAndLyricsZip,
+  importSongsAndLyricsZip,
+  triggerAnchorBlobDownload,
+} from './utils/vaultZip';
 
 const AUDIO_ACCEPT = '.mp3,.wav,.m4a,.ogg,.flac,.aac,.opus,.webm,audio/*';
-const LYRIC_ACCEPT = '.ttml,.lrc,.yrc,.srt,.txt,.xml';
 const ZIP_ACCEPT = '.zip,application/zip,application/x-zip-compressed';
 
 const SESSION_STORAGE_KEY = 'echovault_session_v1';
@@ -237,6 +241,12 @@ export default function App() {
   const [showNotAvailableOnly, setShowNotAvailableOnly] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [zipBusyLabel, setZipBusyLabel] = useState<string | null>(null);
+  const [pendingZipSave, setPendingZipSave] = useState<{
+    blob: Blob;
+    fileName: string;
+    exportedTracks: number;
+    exportedLyrics: number;
+  } | null>(null);
 
   // Navigation & filtering (synced with browser URL via History API — zero reloads or audio interruptions)
   const initialRouteResolution = useMemo(
@@ -2009,11 +2019,27 @@ export default function App() {
 
   const handleImportSingleLyricFile = useCallback(
     async (file: File, trackId: string) => {
-      const targetTrack = tracks.find((t) => t.id === trackId);
+      const targetTrack = tracksRef.current.find((t) => t.id === trackId);
       if (!targetTrack) return;
+
+      if (/\.(mp3|wav|m4a|ogg|flac|aac|opus|webm|zip|png|jpg|jpeg|gif|webp|pdf)$/i.test(file.name)) {
+        showToast(
+          'Please select a lyric file (.lrc, .ttml, .yrc, .srt, .txt, or .xml).',
+          'error'
+        );
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        showToast('Lyric file is too large (maximum 5 MB).', 'error');
+        return;
+      }
 
       try {
         const rawText = await file.text();
+        if (!rawText.trim()) {
+          showToast('The selected lyric file is empty.', 'error');
+          return;
+        }
         const parsed = parseLyricsFile(rawText, file.name, targetTrack.id, targetTrack.duration);
         const enriched = await enrichLyricRomanization(parsed);
         await saveLyric(enriched);
@@ -2024,7 +2050,7 @@ export default function App() {
         showToast(msg, 'error');
       }
     },
-    [tracks, refreshLibraryFromDb, showToast]
+    [refreshLibraryFromDb, showToast]
   );
 
   const handleBatchImportLyricFiles = useCallback(
@@ -2034,6 +2060,7 @@ export default function App() {
 
       for (const file of fileArray) {
         if (!/\.(ttml|lrc|yrc|srt|txt|xml)$/i.test(file.name)) continue;
+        if (file.size > 5 * 1024 * 1024) continue;
         try {
           const rawText = await file.text();
           const probe = parseLyricsFile(rawText, file.name, '__probe__', 180);
@@ -2088,6 +2115,30 @@ export default function App() {
     },
     [refreshLibraryFromDb, showToast]
   );
+
+  const handleDeleteAllLyrics = useCallback(async () => {
+    const count = Object.keys(lyricsMapRef.current).length;
+    setLyricsQueuePaused(true);
+    lyricsQueuePausedRef.current = true;
+    autoLyricAttemptedRef.current.clear();
+    romanizeCheckedRef.current.clear();
+    lyricFetchSeqRef.current = {};
+    setFailedSourcesByTrack({});
+    setLyricsMap({});
+    updateLyricsQueueState({
+      isPaused: true,
+      isSyncing: false,
+      activeTrackId: null,
+      statusMap: {},
+    });
+    await clearAllLyrics();
+    await refreshLibraryFromDb();
+    showToast(
+      count > 0
+        ? `Deleted lyrics from all ${count} ${count === 1 ? 'song' : 'songs'}.`
+        : 'No stored lyrics to delete.'
+    );
+  }, [refreshLibraryFromDb, showToast]);
 
   const handleSaveManualLyrics = useCallback(
     async (lyric: LyricRecord) => {
@@ -2372,10 +2423,12 @@ export default function App() {
         const link = document.createElement('a');
         link.href = url;
         link.download = fileName;
+        link.rel = 'noopener noreferrer';
+        link.style.display = 'none';
         document.body.appendChild(link);
         link.click();
-        document.body.removeChild(link);
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        window.setTimeout(() => link.remove(), 4000);
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
         showToast(`Downloading "${fileName}"...`);
       } catch (err) {
         console.error('Track download error:', err);
@@ -2410,6 +2463,39 @@ export default function App() {
     return false;
   }, [refreshLibraryFromDb]);
 
+  const handleSavePendingZip = useCallback(
+    async (payload: { blob: Blob; fileName: string }) => {
+      const nav = window.navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (typeof nav.share === 'function' && typeof nav.canShare === 'function') {
+        try {
+          const zipFile = new File([payload.blob], payload.fileName, {
+            type: 'application/zip',
+          });
+          if (nav.canShare({ files: [zipFile] })) {
+            await nav.share({
+              files: [zipFile],
+              title: payload.fileName,
+            });
+            setPendingZipSave(null);
+            showToast(`Saved ${payload.fileName}.`);
+            return;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+          // Fall through to anchor download if share isn't allowed
+        }
+      }
+      triggerAnchorBlobDownload(payload.blob, payload.fileName);
+      setPendingZipSave(null);
+      showToast(`Downloading ${payload.fileName}...`);
+    },
+    [showToast]
+  );
+
   const handleExportAllZip = useCallback(async () => {
     if (zipBusyRef.current) return;
     const exportable = activeTracks.filter((t) => !t.isSample);
@@ -2419,6 +2505,7 @@ export default function App() {
     }
 
     zipBusyRef.current = true;
+    setPendingZipSave(null);
     setZipBusyLabel(`Preparing ${exportable.length} songs...`);
     try {
       const result = await exportAllSongsAndLyricsZip({
@@ -2431,9 +2518,29 @@ export default function App() {
         },
       });
       if (isMountedRef.current) {
-        showToast(
-          `Downloaded ${result.exportedTracks} ${result.exportedTracks === 1 ? 'song' : 'songs'} and ${result.exportedLyrics} ${result.exportedLyrics === 1 ? 'lyric file' : 'lyric files'} (${result.fileName}).`
-        );
+        if (!result.autoTriggered) {
+          setPendingZipSave({
+            blob: result.zipBlob,
+            fileName: result.fileName,
+            exportedTracks: result.exportedTracks,
+            exportedLyrics: result.exportedLyrics,
+          });
+          showToast(`ZIP backup ready (${result.fileName}) — tap Save to Files.`);
+        } else {
+          showToast(
+            `Exported ${result.exportedTracks} ${result.exportedTracks === 1 ? 'song' : 'songs'} and ${result.exportedLyrics} ${result.exportedLyrics === 1 ? 'lyric file' : 'lyric files'} (${result.fileName}).`,
+            'info',
+            {
+              label: 'Save Again',
+              onAction: () => {
+                void handleSavePendingZip({
+                  blob: result.zipBlob,
+                  fileName: result.fileName,
+                });
+              },
+            }
+          );
+        }
       }
     } catch (err) {
       console.error('Export ZIP error:', err);
@@ -2449,7 +2556,7 @@ export default function App() {
         setZipBusyLabel(null);
       }
     }
-  }, [activeTracks, showToast]);
+  }, [activeTracks, handleSavePendingZip, showToast]);
 
   const handleImportZipFile = useCallback(
     async (file: File) => {
@@ -2580,18 +2687,16 @@ export default function App() {
         ref={batchLyricInputRef}
         type="file"
         multiple
-        accept={LYRIC_ACCEPT}
         onChange={(e) => {
           if (e.target.files) handleBatchImportLyricFiles(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
-        aria-label="Import lyric files"
+        aria-label="Import lyric files (.lrc, .ttml, .yrc, .srt, .txt, .xml)"
       />
       <input
         ref={singleLyricInputRef}
         type="file"
-        accept={LYRIC_ACCEPT}
         onChange={(e) => {
           const f = e.target.files?.[0];
           const target = pendingLyricTrackRef.current;
@@ -2600,7 +2705,7 @@ export default function App() {
           e.target.value = '';
         }}
         className="hidden"
-        aria-label="Attach lyric file to song"
+        aria-label="Attach lyric file (.lrc, .ttml, .yrc, .srt, .txt, .xml)"
       />
       <input
         ref={likedSongsInputRef}
@@ -2923,6 +3028,9 @@ export default function App() {
                         onLoadOffline={handleLoadOffline}
                         onDownloadTrack={handleDownloadTrack}
                         onDeleteTrack={handleDeleteTrack}
+                        onDeleteAllLyrics={() => {
+                          void handleDeleteAllLyrics();
+                        }}
                         onClearAll={handleClearAllVault}
                         onRequestPersistence={handleRequestPersistence}
                         onTriggerImportAudio={() => audioInputRef.current?.click()}
@@ -3005,6 +3113,9 @@ export default function App() {
                         onPermanentDeleteTrack={handlePermanentDeleteTrack}
                         onRestoreAllTrashed={handleRestoreAllTrashed}
                         onEmptyRecycleBin={handleEmptyRecycleBin}
+                        onDeleteAllLyrics={() => {
+                          void handleDeleteAllLyrics();
+                        }}
                         onTriggerImportAudio={() => audioInputRef.current?.click()}
                       />
                     )}
@@ -3242,6 +3353,9 @@ export default function App() {
             isOnline={isOnline}
             onToggleLyricsQueuePause={handleToggleLyricsQueuePause}
             onRetryMissingLyrics={handleRetryMissingLyrics}
+            onDeleteAllLyrics={() => {
+              void handleDeleteAllLyrics();
+            }}
             onToggleWaveQueuePause={handleToggleWaveQueuePause}
             onRetryMissingWaves={handleRetryMissingWaves}
             offlineStatus={offlineStatus}
@@ -3306,6 +3420,50 @@ export default function App() {
                 Supports MP3, WAV, M4A, OGG, FLAC audio, .ttml/.lrc/.srt/.txt lyrics, and .zip backups
               </p>
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Ready-to-Save ZIP Banner (for iPadOS standalone PWA so user tap triggers native Share/Save without page reload) */}
+      <AnimatePresence>
+        {pendingZipSave && (
+          <motion.div
+            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            className="fixed bottom-24 left-1/2 z-[60] flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl border border-ev-accent/40 bg-ev-surface/95 px-4 py-3 text-xs shadow-2xl backdrop-blur-xl"
+          >
+            <div className="min-w-0">
+              <div className="font-semibold text-ev-text truncate">
+                {pendingZipSave.fileName}
+              </div>
+              <div className="mt-0.5 text-ev-muted tabular-nums">
+                {pendingZipSave.exportedTracks} songs · {pendingZipSave.exportedLyrics} lyrics ready
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleSavePendingZip({
+                    blob: pendingZipSave.blob,
+                    fileName: pendingZipSave.fileName,
+                  });
+                }}
+                className="min-h-[38px] rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent hover:opacity-90 whitespace-nowrap"
+              >
+                Save to Files
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingZipSave(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-ev-muted hover:bg-ev-hover hover:text-ev-text"
+                aria-label="Dismiss ZIP ready prompt"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

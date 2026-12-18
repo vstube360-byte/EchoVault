@@ -19,11 +19,263 @@ const MAX_ZIP_ENTRIES = 5000;
 const MAX_MANIFEST_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_LYRIC_BYTES = 2 * 1024 * 1024;
 const MAX_SINGLE_AUDIO_BYTES = 350 * 1024 * 1024;
+const CRC_SLICE_BYTES = 1024 * 1024; // 1 MB slices keep peak JS heap tiny on iPadOS
+
+// Precompute IEEE 802.3 CRC-32 lookup table
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Update(crc: number, bytes: Uint8Array): number {
+  let c = crc ^ 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+async function computeBlobCrc32(blob: Blob): Promise<number> {
+  let crc = 0;
+  const total = blob.size;
+  for (let offset = 0; offset < total; offset += CRC_SLICE_BYTES) {
+    const end = Math.min(total, offset + CRC_SLICE_BYTES);
+    const buf = await blob.slice(offset, end).arrayBuffer();
+    crc = crc32Update(crc, new Uint8Array(buf));
+    if (total > CRC_SLICE_BYTES * 4) {
+      await yieldToMain();
+    }
+  }
+  return crc >>> 0;
+}
+
+function toDosTimeDate(ms: number): { time: number; date: number } {
+  const d = new Date(ms || Date.now());
+  const time =
+    ((d.getHours() & 0x1f) << 11) |
+    ((d.getMinutes() & 0x3f) << 5) |
+    ((d.getSeconds() >> 1) & 0x1f);
+  const date =
+    (((Math.max(1980, d.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((d.getMonth() + 1) & 0x0f) << 5) |
+    (d.getDate() & 0x1f);
+  return { time, date };
+}
+
+interface StreamingZipEntryInput {
+  path: string;
+  data: Blob | Uint8Array;
+  mtime?: number;
+}
+
+interface BuiltZipEntryMeta {
+  nameBytes: Uint8Array;
+  crc: number;
+  size: number;
+  offset: number;
+  dosTime: number;
+  dosDate: number;
+}
+
+/**
+ * Zero-copy PKZIP (STORE mode) builder backed natively by Blob parts.
+ * Keeps IndexedDB Blobs out of JS heap so exporting large libraries on iPadOS
+ * never triggers WebKit memory-limit crashes or page reloads.
+ */
+async function buildStreamingZipBlob(
+  entries: StreamingZipEntryInput[],
+  onEntryProgress?: (index: number, total: number, path: string) => void
+): Promise<Blob> {
+  const encoder = new TextEncoder();
+  const blobParts: BlobPart[] = [];
+  const cdMetas: BuiltZipEntryMeta[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    onEntryProgress?.(i + 1, entries.length, entry.path);
+
+    const nameBytes = encoder.encode(entry.path);
+    const { time: dosTime, date: dosDate } = toDosTimeDate(entry.mtime ?? Date.now());
+
+    let size: number;
+    let crc: number;
+    let payloadPart: BlobPart;
+
+    if (entry.data instanceof Uint8Array) {
+      const bytes = entry.data;
+      size = bytes.byteLength;
+      crc = crc32Update(0, bytes);
+      // Copy slice into a dedicated ArrayBuffer-backed view cleanly for TS BlobPart compatibility
+      payloadPart = new Uint8Array(bytes);
+    } else {
+      size = entry.data.size;
+      crc = await computeBlobCrc32(entry.data);
+      payloadPart = entry.data;
+    }
+
+    const useZip64Entry = size > 0xffffffff || cursor > 0xffffffff;
+    const extraLen = useZip64Entry ? 20 : 0;
+
+    // Local File Header (30 bytes + filename + optional ZIP64 extra)
+    const lfh = new ArrayBuffer(30 + nameBytes.length + extraLen);
+    const lv = new DataView(lfh);
+    const lu = new Uint8Array(lfh);
+
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, useZip64Entry ? 45 : 20, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true); // compression: STORE
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, useZip64Entry ? 0xffffffff : size, true);
+    lv.setUint32(22, useZip64Entry ? 0xffffffff : size, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, extraLen, true);
+    lu.set(nameBytes, 30);
+
+    if (useZip64Entry) {
+      const eo = 30 + nameBytes.length;
+      lv.setUint16(eo, 0x0001, true);
+      lv.setUint16(eo + 2, 16, true);
+      lv.setBigUint64(eo + 4, BigInt(size), true);
+      lv.setBigUint64(eo + 12, BigInt(size), true);
+    }
+
+    const entryOffset = cursor;
+    blobParts.push(lfh);
+    blobParts.push(payloadPart);
+    cursor += lfh.byteLength + size;
+
+    cdMetas.push({
+      nameBytes,
+      crc,
+      size,
+      offset: entryOffset,
+      dosTime,
+      dosDate,
+    });
+  }
+
+  const cdStartOffset = cursor;
+  const cdParts: ArrayBuffer[] = [];
+  let cdByteSize = 0;
+
+  for (const meta of cdMetas) {
+    const needZip64Size = meta.size > 0xffffffff;
+    const needZip64Offset = meta.offset > 0xffffffff;
+    const needZip64 = needZip64Size || needZip64Offset;
+    const extraPayloadBytes =
+      (needZip64Size ? 16 : 0) + (needZip64Offset ? 8 : 0);
+    const extraLen = needZip64 ? 4 + extraPayloadBytes : 0;
+
+    const cdh = new ArrayBuffer(46 + meta.nameBytes.length + extraLen);
+    const cv = new DataView(cdh);
+    const cu = new Uint8Array(cdh);
+
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, needZip64 ? 45 : 20, true);
+    cv.setUint16(6, needZip64 ? 45 : 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, meta.dosTime, true);
+    cv.setUint16(14, meta.dosDate, true);
+    cv.setUint32(16, meta.crc, true);
+    cv.setUint32(20, needZip64Size ? 0xffffffff : meta.size, true);
+    cv.setUint32(24, needZip64Size ? 0xffffffff : meta.size, true);
+    cv.setUint16(28, meta.nameBytes.length, true);
+    cv.setUint16(30, extraLen, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, needZip64Offset ? 0xffffffff : meta.offset, true);
+    cu.set(meta.nameBytes, 46);
+
+    if (needZip64) {
+      let eo = 46 + meta.nameBytes.length;
+      cv.setUint16(eo, 0x0001, true);
+      cv.setUint16(eo + 2, extraPayloadBytes, true);
+      eo += 4;
+      if (needZip64Size) {
+        cv.setBigUint64(eo, BigInt(meta.size), true);
+        cv.setBigUint64(eo + 8, BigInt(meta.size), true);
+        eo += 16;
+      }
+      if (needZip64Offset) {
+        cv.setBigUint64(eo, BigInt(meta.offset), true);
+      }
+    }
+
+    cdParts.push(cdh);
+    cdByteSize += cdh.byteLength;
+  }
+
+  for (const part of cdParts) {
+    blobParts.push(part);
+  }
+
+  const totalCount = cdMetas.length;
+  const needZip64Eocd =
+    totalCount >= 0xffff || cdByteSize > 0xffffffff || cdStartOffset > 0xffffffff;
+
+  if (needZip64Eocd) {
+    const zip64EocdOffset = cdStartOffset + cdByteSize;
+    const z64 = new ArrayBuffer(56);
+    const zv = new DataView(z64);
+    zv.setUint32(0, 0x06064b50, true);
+    zv.setBigUint64(4, BigInt(44), true);
+    zv.setUint16(12, 45, true);
+    zv.setUint16(14, 45, true);
+    zv.setUint32(16, 0, true);
+    zv.setUint32(20, 0, true);
+    zv.setBigUint64(24, BigInt(totalCount), true);
+    zv.setBigUint64(32, BigInt(totalCount), true);
+    zv.setBigUint64(40, BigInt(cdByteSize), true);
+    zv.setBigUint64(48, BigInt(cdStartOffset), true);
+    blobParts.push(z64);
+
+    const loc = new ArrayBuffer(20);
+    const lv = new DataView(loc);
+    lv.setUint32(0, 0x07064b50, true);
+    lv.setUint32(4, 0, true);
+    lv.setBigUint64(8, BigInt(zip64EocdOffset), true);
+    lv.setUint32(16, 1, true);
+    blobParts.push(loc);
+  }
+
+  const eocd = new ArrayBuffer(22);
+  const ev = new DataView(eocd);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, totalCount >= 0xffff ? 0xffff : totalCount, true);
+  ev.setUint16(10, totalCount >= 0xffff ? 0xffff : totalCount, true);
+  ev.setUint32(12, cdByteSize > 0xffffffff ? 0xffffffff : cdByteSize, true);
+  ev.setUint32(16, cdStartOffset > 0xffffffff ? 0xffffffff : cdStartOffset, true);
+  ev.setUint16(20, 0, true);
+  blobParts.push(eocd);
+
+  return new Blob(blobParts, { type: 'application/zip' });
+}
 
 interface VaultZipManifestEntry {
   track: TrackRecord;
   audioEntry: string;
   lyricEntry?: string;
+  artworkEntry?: string;
   lyric?: LyricRecord;
 }
 
@@ -45,6 +297,8 @@ export interface ExportVaultZipResult {
   exportedTracks: number;
   exportedLyrics: number;
   fileName: string;
+  zipBlob: Blob;
+  autoTriggered: boolean;
 }
 
 export interface ImportVaultZipResult {
@@ -52,6 +306,24 @@ export interface ImportVaultZipResult {
   skippedDuplicateTracks: number;
   importedLyrics: number;
   firstImportedTrackId: string | null;
+}
+
+export function isIOSOrIPadOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isAppleTouchDevice =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return isAppleTouchDevice;
+}
+
+export function isStandalonePWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    nav.standalone === true ||
+    window.matchMedia?.('(display-mode: standalone)').matches === true
+  );
 }
 
 function sanitizeZipFilename(raw: string, fallback = 'item'): string {
@@ -100,6 +372,39 @@ function mimeFromAudioName(fileName: string): string {
   }
 }
 
+function mimeFromImageExt(path: string): string {
+  const ext = path.split('.').pop()?.toLowerCase();
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function decodeDataUrlToBytes(dataUrl: string): { bytes: Uint8Array; ext: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!match) return null;
+  try {
+    const mime = match[1].toLowerCase();
+    const bin = atob(match[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+    return { bytes, ext };
+  } catch {
+    return null;
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read artwork blob'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function syncModeRank(mode: LyricRecord['syncMode'] | undefined): number {
   if (mode === 'word') return 3;
   if (mode === 'line') return 2;
@@ -125,6 +430,24 @@ function isSameTrack(a: TrackRecord, b: TrackRecord): boolean {
   return sameMeta && a.fileSize === b.fileSize;
 }
 
+export function triggerAnchorBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  window.setTimeout(() => {
+    a.remove();
+  }, 5000);
+  // Keep blob URL valid long enough for iPadOS Safari's Download confirmation sheet
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 180_000);
+}
+
 export async function exportAllSongsAndLyricsZip(options: {
   tracks: TrackRecord[];
   lyricsMap: Record<string, LyricRecord>;
@@ -135,9 +458,11 @@ export async function exportAllSongsAndLyricsZip(options: {
     throw new Error('No stored songs available to export.');
   }
 
-  const zip = new JSZip();
+  const encoder = new TextEncoder();
+  const zipEntries: StreamingZipEntryInput[] = [];
   const usedSongNames = new Set<string>();
   const usedLyricNames = new Set<string>();
+  const usedArtworkNames = new Set<string>();
   const manifestEntries: VaultZipManifestEntry[] = [];
 
   let exportedTracks = 0;
@@ -149,7 +474,7 @@ export async function exportAllSongsAndLyricsZip(options: {
       phase: 'reading',
       current: i + 1,
       total: activeTracks.length,
-      detail: `Packing ${track.title}`,
+      detail: `Preparing ${track.title}`,
     });
 
     const audioBlob = await getAudioBlob(track.id);
@@ -176,9 +501,35 @@ export async function exportAllSongsAndLyricsZip(options: {
     usedSongNames.add(songFileName.toLowerCase());
     const audioEntry = `songs/${songFileName}`;
 
-    // Store audio uncompressed for blazing fast export on iPadOS
-    zip.file(audioEntry, audioBlob, { compression: 'STORE' });
+    zipEntries.push({
+      path: audioEntry,
+      data: audioBlob,
+      mtime: track.addedAt,
+    });
     exportedTracks++;
+
+    // Extract base64 artwork out of manifest JSON into dedicated artwork/* entries
+    let artworkEntry: string | undefined;
+    let manifestTrack: TrackRecord = track;
+    if (track.artworkUrl?.startsWith('data:')) {
+      const decodedArt = decodeDataUrlToBytes(track.artworkUrl);
+      if (decodedArt) {
+        let artBase = baseUnique;
+        let aSuffix = 2;
+        while (usedArtworkNames.has(`${artBase}.${decodedArt.ext}`.toLowerCase())) {
+          artBase = `${baseUnique} (${aSuffix++})`;
+        }
+        const artName = `${artBase}.${decodedArt.ext}`;
+        usedArtworkNames.add(artName.toLowerCase());
+        artworkEntry = `artwork/${artName}`;
+        zipEntries.push({
+          path: artworkEntry,
+          data: decodedArt.bytes,
+          mtime: track.addedAt,
+        });
+        manifestTrack = { ...track, artworkUrl: undefined };
+      }
+    }
 
     const lyric = options.lyricsMap[track.id];
     let lyricEntry: string | undefined;
@@ -208,19 +559,25 @@ export async function exportAllSongsAndLyricsZip(options: {
       usedLyricNames.add(lyricFileName.toLowerCase());
       lyricEntry = `lyrics/${lyricFileName}`;
 
-      zip.file(lyricEntry, lyricContent, {
-        compression: 'DEFLATE',
-        compressionOptions: { level: 6 },
+      zipEntries.push({
+        path: lyricEntry,
+        data: encoder.encode(lyricContent),
+        mtime: lyric.updatedAt || track.addedAt,
       });
       exportedLyrics++;
     }
 
     manifestEntries.push({
-      track,
+      track: manifestTrack,
       audioEntry,
       lyricEntry,
+      artworkEntry,
       lyric: lyric ? { ...lyric } : undefined,
     });
+
+    if (i % 6 === 5) {
+      await yieldToMain();
+    }
   }
 
   if (exportedTracks === 0) {
@@ -234,50 +591,42 @@ export async function exportAllSongsAndLyricsZip(options: {
     tracks: manifestEntries,
   };
 
-  zip.file('echovault-manifest.json', JSON.stringify(manifest), {
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
+  zipEntries.push({
+    path: 'echovault-manifest.json',
+    data: encoder.encode(JSON.stringify(manifest)),
+    mtime: Date.now(),
   });
 
-  options.onProgress?.({
-    phase: 'packing',
-    current: exportedTracks,
-    total: exportedTracks,
-    detail: 'Finalizing ZIP archive...',
+  const zipBlob = await buildStreamingZipBlob(zipEntries, (cur, total, path) => {
+    const label = path.split('/').pop() || path;
+    options.onProgress?.({
+      phase: 'packing',
+      current: cur,
+      total,
+      detail: `Packing ${cur}/${total}: ${label}`,
+    });
   });
-
-  const zipBlob = await zip.generateAsync(
-    {
-      type: 'blob',
-      compression: 'STORE',
-      streamFiles: true,
-    },
-    (meta) => {
-      options.onProgress?.({
-        phase: 'packing',
-        current: Math.min(exportedTracks, Math.round((meta.percent / 100) * exportedTracks)),
-        total: exportedTracks,
-        detail: `Building ZIP (${Math.round(meta.percent)}%)...`,
-      });
-    }
-  );
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const downloadName = `EchoVault-Library-${dateStamp}.zip`;
 
-  const url = URL.createObjectURL(zipBlob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = downloadName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  // In iOS/iPadOS standalone Home Screen PWA mode, programmatic <a href="blob:..." download>
+  // clicks can navigate & reload the app window. Instead we hand the Blob back to App.tsx so
+  // it can trigger native Share ("Save to Files") safely on user tap without reloading.
+  const standaloneIOS = isIOSOrIPadOS() && isStandalonePWA();
+  let autoTriggered = false;
+
+  if (!standaloneIOS) {
+    triggerAnchorBlobDownload(zipBlob, downloadName);
+    autoTriggered = true;
+  }
 
   return {
     exportedTracks,
     exportedLyrics,
     fileName: downloadName,
+    zipBlob,
+    autoTriggered,
   };
 }
 
@@ -352,6 +701,9 @@ export async function importSongsAndLyricsZip(options: {
             const normLyricPath = item.lyricEntry ? normalizeZipPath(item.lyricEntry) : null;
             if (normLyricPath) handledPaths.add(normLyricPath);
 
+            const normArtworkPath = item.artworkEntry ? normalizeZipPath(item.artworkEntry) : null;
+            if (normArtworkPath) handledPaths.add(normArtworkPath);
+
             onProgress?.({
               phase: 'importing',
               current: i + 1,
@@ -360,6 +712,17 @@ export async function importSongsAndLyricsZip(options: {
             });
 
             const rawTrack = item.track;
+            let resolvedArtworkUrl = rawTrack.artworkUrl;
+            if (!resolvedArtworkUrl && normArtworkPath && safeEntries.has(normArtworkPath)) {
+              try {
+                const artRawBlob = await safeEntries.get(normArtworkPath)!.async('blob');
+                const typedArt = new Blob([artRawBlob], { type: mimeFromImageExt(normArtworkPath) });
+                resolvedArtworkUrl = await blobToDataUrl(typedArt);
+              } catch {
+                // Skip unreadable artwork entry cleanly
+              }
+            }
+
             const duplicate = knownTracks.find((t) => isSameTrack(t, rawTrack));
             let targetTrackId: string;
 
@@ -368,12 +731,12 @@ export async function importSongsAndLyricsZip(options: {
               skippedDuplicateTracks++;
 
               // Enrich missing artwork / favorite state cleanly without duplicating
-              const shouldRestoreArt = !duplicate.artworkUrl && Boolean(rawTrack.artworkUrl);
+              const shouldRestoreArt = !duplicate.artworkUrl && Boolean(resolvedArtworkUrl);
               const shouldRestoreFav = !duplicate.isFavorite && Boolean(rawTrack.isFavorite);
               if (shouldRestoreArt || shouldRestoreFav) {
                 const updated: TrackRecord = {
                   ...duplicate,
-                  artworkUrl: duplicate.artworkUrl || rawTrack.artworkUrl,
+                  artworkUrl: duplicate.artworkUrl || resolvedArtworkUrl,
                   artworkBytes: duplicate.artworkBytes || rawTrack.artworkBytes,
                   isFavorite: duplicate.isFavorite || rawTrack.isFavorite,
                 };
@@ -398,6 +761,7 @@ export async function importSongsAndLyricsZip(options: {
               const restoredTrack: TrackRecord = {
                 ...rawTrack,
                 id: finalId,
+                artworkUrl: resolvedArtworkUrl,
                 fileSize: typedBlob.size,
                 addedAt: rawTrack.addedAt || Date.now(),
                 isSample: false,

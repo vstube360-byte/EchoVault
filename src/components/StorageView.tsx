@@ -27,6 +27,7 @@ interface StorageViewProps {
   onLoadOffline: () => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
+  onDeleteAllLyrics: () => void;
   onClearAll: () => void;
   onRequestPersistence: () => Promise<boolean>;
   onTriggerImportAudio: () => void;
@@ -47,6 +48,7 @@ export const StorageView: React.FC<StorageViewProps> = ({
   onLoadOffline,
   onDownloadTrack,
   onDeleteTrack,
+  onDeleteAllLyrics,
   onClearAll,
   onRequestPersistence,
   onTriggerImportAudio,
@@ -56,7 +58,9 @@ export const StorageView: React.FC<StorageViewProps> = ({
   onTriggerImportZip,
 }) => {
   const userTrackCount = tracks.filter((t) => !t.isSample).length;
+  const storedLyricCount = Object.keys(lyricsMap).length;
   const isZipBusy = Boolean(zipBusyLabel);
+  const [confirmClearLyrics, setConfirmClearLyrics] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [persistMessage, setPersistMessage] = useState<string | null>(null);
 
@@ -255,38 +259,81 @@ export const StorageView: React.FC<StorageViewProps> = ({
             </button>
           </div>
 
-          {!confirmClear ? (
-            <button
-              type="button"
-              onClick={() => setConfirmClear(true)}
-              disabled={tracks.length === 0 && breakdown.totalVaultBytes === 0}
-              className="flex min-h-[40px] items-center gap-2 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 disabled:opacity-40 whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Clear Vault
-            </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-red-400">Remove all offline files?</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!confirmClearLyrics ? (
               <button
                 type="button"
                 onClick={() => {
-                  onClearAll();
                   setConfirmClear(false);
+                  setConfirmClearLyrics(true);
                 }}
-                className="min-h-[38px] rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600"
+                disabled={storedLyricCount === 0}
+                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3.5 py-2 text-xs font-medium text-amber-300 hover:bg-amber-500/15 disabled:opacity-40 whitespace-nowrap"
               >
-                Confirm Clear
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete All Lyrics
               </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-amber-300">
+                  Delete lyrics from all {storedLyricCount} {storedLyricCount === 1 ? 'song' : 'songs'}?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAllLyrics();
+                    setConfirmClearLyrics(false);
+                  }}
+                  className="min-h-[38px] rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-amber-400"
+                >
+                  Confirm Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearLyrics(false)}
+                  className="min-h-[38px] rounded-lg border border-ev-border px-3 py-1.5 text-xs text-ev-muted hover:text-ev-text"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {!confirmClear ? (
               <button
                 type="button"
-                onClick={() => setConfirmClear(false)}
-                className="min-h-[38px] rounded-lg border border-ev-border px-3 py-1.5 text-xs text-ev-muted hover:text-ev-text"
+                onClick={() => {
+                  setConfirmClearLyrics(false);
+                  setConfirmClear(true);
+                }}
+                disabled={tracks.length === 0 && breakdown.totalVaultBytes === 0}
+                className="flex min-h-[40px] items-center gap-2 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3.5 py-2 text-xs font-medium text-red-400 hover:bg-red-500/15 disabled:opacity-40 whitespace-nowrap"
               >
-                Cancel
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear Vault
               </button>
-            </div>
-          )}
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-red-400">Remove all offline files?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearAll();
+                    setConfirmClear(false);
+                  }}
+                  className="min-h-[38px] rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600"
+                >
+                  Confirm Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="min-h-[38px] rounded-lg border border-ev-border px-3 py-1.5 text-xs text-ev-muted hover:text-ev-text"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {persistMessage && <p className="text-xs text-ev-accent">{persistMessage}</p>}

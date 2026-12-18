@@ -1563,9 +1563,11 @@ export function downloadLyricsFile(
   const a = document.createElement('a');
   a.href = url;
   a.download = `${baseName}.${format}`;
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => a.remove(), 4000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 

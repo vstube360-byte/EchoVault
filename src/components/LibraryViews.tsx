@@ -73,6 +73,7 @@ interface LibraryViewsProps {
   onPermanentDeleteTrack: (trackId: string) => void;
   onRestoreAllTrashed: () => void;
   onEmptyRecycleBin: () => void;
+  onDeleteAllLyrics: () => void;
   onTriggerImportAudio: () => void;
 }
 
@@ -111,6 +112,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onPermanentDeleteTrack,
   onRestoreAllTrashed,
   onEmptyRecycleBin,
+  onDeleteAllLyrics,
   onTriggerImportAudio,
 }) => {
   const [openMenu, setOpenMenu] = useState<{
@@ -121,11 +123,13 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmEmptyBin, setConfirmEmptyBin] = useState(false);
+  const [confirmRemoveAllLyrics, setConfirmRemoveAllLyrics] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     setOpenMenu(null);
     setConfirmEmptyBin(false);
+    setConfirmRemoveAllLyrics(false);
   }, [section, selectedAlbum, selectedArtist]);
 
   React.useEffect(() => {
@@ -1099,14 +1103,54 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
 
       {/* Section Header + Sort Segmented Controls */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="font-display text-2xl font-bold tracking-tight text-ev-text">
-            {heading}
-          </h2>
-          <p className="mt-1 text-xs text-ev-muted tabular-nums">
-            {filteredAndSortedTracks.length}{' '}
-            {filteredAndSortedTracks.length === 1 ? 'track' : 'tracks'} · {formatBytes(totalSize)} stored offline
-          </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h2 className="font-display text-2xl font-bold tracking-tight text-ev-text">
+              {heading}
+            </h2>
+            <p className="mt-1 text-xs text-ev-muted tabular-nums">
+              {filteredAndSortedTracks.length}{' '}
+              {filteredAndSortedTracks.length === 1 ? 'track' : 'tracks'} · {formatBytes(totalSize)} stored offline
+            </p>
+          </div>
+
+          {section === 'songs' && Object.keys(lyricsMap).length > 0 && (
+            !confirmRemoveAllLyrics ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveAllLyrics(true)}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/15 whitespace-nowrap"
+                title="Remove stored lyrics from all songs"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Remove All Lyrics</span>
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/[0.08] px-2.5 py-1.5">
+                <span className="text-xs font-medium text-red-300">
+                  Remove lyrics from {Object.keys(lyricsMap).length}{' '}
+                  {Object.keys(lyricsMap).length === 1 ? 'song' : 'songs'}?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAllLyrics();
+                    setConfirmRemoveAllLyrics(false);
+                  }}
+                  className="min-h-[30px] rounded-lg bg-red-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-600"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveAllLyrics(false)}
+                  className="min-h-[30px] rounded-lg border border-ev-border px-2.5 py-1 text-xs text-ev-muted hover:text-ev-text"
+                >
+                  Cancel
+                </button>
+              </div>
+            )
+          )}
         </div>
 
         {section !== 'recent' && (

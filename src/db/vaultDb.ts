@@ -250,6 +250,10 @@ export async function deleteLyric(trackId: string): Promise<void> {
   await runTx([STORE_LYRICS], 'readwrite', (tx) => tx.objectStore(STORE_LYRICS).delete(trackId));
 }
 
+export async function clearAllLyrics(): Promise<void> {
+  await runTx([STORE_LYRICS], 'readwrite', (tx) => tx.objectStore(STORE_LYRICS).clear());
+}
+
 export async function getAllBeatAnimationIds(): Promise<string[]> {
   return runTx<IDBValidKey[]>([STORE_BEAT_ANIMATIONS], 'readonly', (tx) =>
     tx.objectStore(STORE_BEAT_ANIMATIONS).getAllKeys()

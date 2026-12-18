@@ -974,10 +974,9 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".ttml,.lrc,.yrc,.srt,.txt,.xml"
         onChange={handleFileChange}
         className="hidden"
-        aria-label="Import lyric file"
+        aria-label="Import lyric file (.lrc, .ttml, .yrc, .srt, .txt, .xml)"
       />
 
       {/* Top Lyric Utility Bar (isolated from playback rAF updates so Safari taps never freeze) */}

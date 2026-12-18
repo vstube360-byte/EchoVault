@@ -15,6 +15,7 @@ import {
   Play,
   RefreshCw,
   Sparkles,
+  Trash2,
   Upload,
   Waves,
   WifiOff,
@@ -54,6 +55,7 @@ interface SettingsModalProps {
   isOnline: boolean;
   onToggleLyricsQueuePause: () => void;
   onRetryMissingLyrics: () => void;
+  onDeleteAllLyrics: () => void;
   onToggleWaveQueuePause: () => void;
   onRetryMissingWaves: () => void;
   // Offline & storage
@@ -96,6 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOnline,
   onToggleLyricsQueuePause,
   onRetryMissingLyrics,
+  onDeleteAllLyrics,
   onToggleWaveQueuePause,
   onRetryMissingWaves,
   offlineStatus,
@@ -113,6 +116,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const lyricsQueue = useLyricsQueueStore();
   const waveQueue = useWaveQueueStore();
+  const [confirmDeleteAllLyrics, setConfirmDeleteAllLyrics] = React.useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmDeleteAllLyrics(false);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -349,6 +359,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }`}
                 />
               </button>
+            </div>
+
+            {/* Delete all lyrics across all songs */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-400/20 bg-red-500/[0.05] px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-ev-text">
+                  Delete all stored lyrics
+                </div>
+                <p className="mt-0.5 text-xs text-ev-muted">
+                  Remove saved lyrics from all songs ({Object.keys(hasLyricsMap).length} stored). Useful before re-syncing from a new source or clearing text.
+                </p>
+              </div>
+              {!confirmDeleteAllLyrics ? (
+                <button
+                  type="button"
+                  disabled={Object.keys(hasLyricsMap).length === 0}
+                  onClick={() => setConfirmDeleteAllLyrics(true)}
+                  className="flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/10 px-3.5 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete All Lyrics</span>
+                </button>
+              ) : (
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteAllLyrics();
+                      setConfirmDeleteAllLyrics(false);
+                    }}
+                    className="min-h-[38px] cursor-pointer rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-600"
+                  >
+                    Confirm Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAllLyrics(false)}
+                    className="min-h-[38px] cursor-pointer rounded-lg border border-ev-border px-3 py-1.5 text-xs text-ev-muted hover:text-ev-text"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </div>
           </section>
 
