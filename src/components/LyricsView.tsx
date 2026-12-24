@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize2,
   Minus,
+  MoreHorizontal,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -788,9 +789,11 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sourceTriggerRef = useRef<HTMLButtonElement>(null);
   const downloadTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [sourceMenuAnchor, setSourceMenuAnchor] = useState<MenuAnchor | null>(null);
   const [downloadMenuAnchor, setDownloadMenuAnchor] = useState<MenuAnchor | null>(null);
+  const [moreMenuAnchor, setMoreMenuAnchor] = useState<MenuAnchor | null>(null);
   const [showOffsetBar, setShowOffsetBar] = useState(false);
 
   const [showRomanization, setShowRomanization] = useState<boolean>(() => {
@@ -804,20 +807,23 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   useEffect(() => {
     setSourceMenuAnchor(null);
     setDownloadMenuAnchor(null);
+    setMoreMenuAnchor(null);
     setShowOffsetBar(false);
   }, [track.id]);
 
   useEffect(() => {
-    if (!sourceMenuAnchor && !downloadMenuAnchor) return;
+    if (!sourceMenuAnchor && !downloadMenuAnchor && !moreMenuAnchor) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSourceMenuAnchor(null);
         setDownloadMenuAnchor(null);
+        setMoreMenuAnchor(null);
       }
     };
     const onResize = () => {
       setSourceMenuAnchor(null);
       setDownloadMenuAnchor(null);
+      setMoreMenuAnchor(null);
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onResize);
@@ -825,7 +831,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
     };
-  }, [sourceMenuAnchor, downloadMenuAnchor]);
+  }, [sourceMenuAnchor, downloadMenuAnchor, moreMenuAnchor]);
 
   const toggleRomanization = () => {
     setShowRomanization((prev) => {
@@ -928,21 +934,34 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   const toggleSourceMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setDownloadMenuAnchor(null);
+    setMoreMenuAnchor(null);
     if (sourceMenuAnchor) {
       setSourceMenuAnchor(null);
       return;
     }
-    setSourceMenuAnchor(computeMenuPosition(sourceTriggerRef.current, 260, 310));
+    setSourceMenuAnchor(computeMenuPosition(sourceTriggerRef.current, 200, 260));
   };
 
   const toggleDownloadMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setSourceMenuAnchor(null);
+    setMoreMenuAnchor(null);
     if (downloadMenuAnchor) {
       setDownloadMenuAnchor(null);
       return;
     }
-    setDownloadMenuAnchor(computeMenuPosition(downloadTriggerRef.current, 196, 210));
+    setDownloadMenuAnchor(computeMenuPosition(downloadTriggerRef.current, 140, 180));
+  };
+
+  const toggleMoreMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setSourceMenuAnchor(null);
+    setDownloadMenuAnchor(null);
+    if (moreMenuAnchor) {
+      setMoreMenuAnchor(null);
+      return;
+    }
+    setMoreMenuAnchor(computeMenuPosition(moreTriggerRef.current, 168, 220));
   };
 
   const isBlurredCinema = cinemaMode || fullscreenMode;
@@ -963,34 +982,34 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
         aria-label="Import lyric file"
       />
 
-      {/* Minimal Single-Row Lyric Toolbar */}
+      {/* Minimal Single-Row Lyric Toolbar (never overflows or overlaps in narrow sidebars) */}
       <div
-        className={`relative z-20 flex shrink-0 items-center justify-between gap-2 border-b pb-2.5 ${borderClass}`}
+        className={`relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2.5 ${borderClass}`}
       >
-        <div className={`flex min-w-0 items-center gap-1.5 text-xs ${textMuted}`}>
+        <div className={`flex min-w-0 shrink items-center gap-1.5 text-xs whitespace-nowrap ${textMuted}`}>
           <span className={`font-medium ${textPrimary}`}>Lyrics</span>
-          {lyric?.syncMode === 'word' && (
+          {!compact && lyric?.syncMode === 'word' && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="truncate">Word</span>
+              <span>Word</span>
             </>
           )}
-          {lyric?.syncMode === 'line' && (
+          {!compact && lyric?.syncMode === 'line' && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="truncate">Synced</span>
+              <span>Synced</span>
             </>
           )}
         </div>
 
-        <div className="relative flex shrink-0 items-center gap-1">
+        <div className="relative flex min-w-0 flex-wrap items-center justify-end gap-1">
           {hasOtherLanguageLyrics && (
             <button
               type="button"
               onClick={toggleRomanization}
               aria-pressed={showRomanization}
               aria-label="Toggle romanization"
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
+              className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors sm:h-9 sm:w-9 ${
                 showRomanization
                   ? 'border-ev-accent/45 bg-ev-accent/15 text-ev-accent hover:bg-ev-accent/25'
                   : chipBg
@@ -1008,7 +1027,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               aria-pressed={showOffsetBar}
               aria-label="Timing offset"
               title="Timing offset"
-              className={`flex h-9 min-w-[36px] cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors ${
+              className={`flex h-8 min-w-[32px] shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg border px-1.5 text-[11px] font-medium transition-colors sm:h-9 sm:min-w-[36px] sm:px-2 ${
                 showOffsetBar || lyric.offsetMs !== 0
                   ? 'border-ev-accent/45 bg-ev-accent/15 text-ev-accent'
                   : chipBg
@@ -1024,12 +1043,12 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
           )}
 
           {/* Split Find + Source Picker */}
-          <div className="relative flex items-center">
+          <div className="relative flex shrink-0 items-center">
             <button
               type="button"
               disabled={isFetchingOnlineLyrics}
               onClick={() => onFetchOnlineLyrics(track)}
-              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-l-lg bg-ev-accent px-2.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+              className="flex h-8 cursor-pointer items-center gap-1.5 rounded-l-lg bg-ev-accent px-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap sm:h-9 sm:px-2.5"
               title={`Find lyrics (${getLyricsSourceLabel(defaultLyricsSource)})`}
             >
               {isFetchingOnlineLyrics ? (
@@ -1037,7 +1056,11 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               ) : (
                 <Globe className="h-3.5 w-3.5" />
               )}
-              <span className="hidden sm:inline">{isFetchingOnlineLyrics ? 'Finding…' : 'Find'}</span>
+              {!compact && (
+                <span className="hidden sm:inline">
+                  {isFetchingOnlineLyrics ? 'Finding…' : 'Find'}
+                </span>
+              )}
             </button>
             <button
               ref={sourceTriggerRef}
@@ -1048,7 +1071,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               aria-expanded={Boolean(sourceMenuAnchor)}
               aria-haspopup="menu"
               title="Sources"
-              className="flex h-9 w-7 cursor-pointer items-center justify-center rounded-r-lg border-l border-black/15 bg-ev-accent text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex h-8 w-6 cursor-pointer items-center justify-center rounded-r-lg border-l border-black/15 bg-ev-accent text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:w-7"
             >
               <ChevronDown
                 className={`h-3.5 w-3.5 transition-transform ${sourceMenuAnchor ? 'rotate-180' : ''}`}
@@ -1056,50 +1079,54 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
-            aria-label="Import lyrics"
-            title="Import"
-          >
-            <Upload className="h-3.5 w-3.5 text-ev-accent" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSyncEditor}
-            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
-            aria-label="Edit lyrics"
-            title="Edit"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
-          </button>
-
-          {lyric && (
+          {!compact && (
             <>
               <button
-                ref={downloadTriggerRef}
                 type="button"
-                onClick={toggleDownloadMenu}
-                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
-                aria-label="Download lyrics"
-                aria-expanded={Boolean(downloadMenuAnchor)}
-                aria-haspopup="menu"
-                title="Download"
+                onClick={() => fileInputRef.current?.click()}
+                className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+                aria-label="Import lyrics"
+                title="Import"
               >
-                <Download className="h-3.5 w-3.5 text-ev-accent" />
+                <Upload className="h-3.5 w-3.5 text-ev-accent" />
               </button>
 
               <button
                 type="button"
-                onClick={() => onRemoveLyrics(track.id)}
-                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors hover:border-red-400/35 hover:bg-red-500/12 hover:text-red-400 ${chipBg}`}
-                aria-label="Remove lyrics"
-                title="Remove"
+                onClick={onOpenSyncEditor}
+                className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+                aria-label="Edit lyrics"
+                title="Edit"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
               </button>
+
+              {lyric && (
+                <>
+                  <button
+                    ref={downloadTriggerRef}
+                    type="button"
+                    onClick={toggleDownloadMenu}
+                    className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+                    aria-label="Download lyrics"
+                    aria-expanded={Boolean(downloadMenuAnchor)}
+                    aria-haspopup="menu"
+                    title="Download"
+                  >
+                    <Download className="h-3.5 w-3.5 text-ev-accent" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onRemoveLyrics(track.id)}
+                    className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors hover:border-red-400/35 hover:bg-red-500/12 hover:text-red-400 ${chipBg}`}
+                    aria-label="Remove lyrics"
+                    title="Remove"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -1107,11 +1134,26 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             <button
               type="button"
               onClick={onOpenFullscreenLyrics}
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+              className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors sm:h-9 sm:w-9 ${chipBg}`}
               aria-label="Fullscreen lyrics"
               title="Fullscreen"
             >
               <Maximize2 className="h-3.5 w-3.5 text-ev-accent" />
+            </button>
+          )}
+
+          {compact && (
+            <button
+              ref={moreTriggerRef}
+              type="button"
+              onClick={toggleMoreMenu}
+              aria-label="More lyric actions"
+              aria-expanded={Boolean(moreMenuAnchor)}
+              aria-haspopup="menu"
+              title="More"
+              className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors sm:h-9 sm:w-9 ${chipBg}`}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5 text-ev-accent" />
             </button>
           )}
         </div>
@@ -1371,6 +1413,95 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                   <Download className="h-3.5 w-3.5 text-ev-accent" />
                 </button>
               ))}
+            </div>
+          </>,
+          document.body
+        )}
+
+      {/* Portaled Compact More Actions Menu (keeps sidebar header single-line and overlap-free) */}
+      {typeof document !== 'undefined' &&
+        moreMenuAnchor &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[9990]"
+              onClick={() => setMoreMenuAnchor(null)}
+              aria-hidden="true"
+            />
+            <div
+              role="menu"
+              style={{
+                top: moreMenuAnchor.top,
+                left: moreMenuAnchor.left,
+                transform: moreMenuAnchor.openUp ? 'translateY(-100%)' : undefined,
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="ev-scroll fixed z-[9991] max-h-[68dvh] w-[168px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuAnchor(null);
+                  fileInputRef.current?.click();
+                }}
+                className="flex min-h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+              >
+                <Upload className="h-3.5 w-3.5 text-ev-accent" />
+                <span>Import</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuAnchor(null);
+                  onOpenSyncEditor();
+                }}
+                className="flex min-h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
+                <span>Edit</span>
+              </button>
+              {lyric && (
+                <>
+                  <div className="my-1 border-t border-ev-border" />
+                  {(
+                    [
+                      { fmt: 'lrc', label: 'Save LRC' },
+                      { fmt: 'ttml', label: 'Save TTML' },
+                      { fmt: 'srt', label: 'Save SRT' },
+                      { fmt: 'txt', label: 'Save TXT' },
+                    ] as Array<{ fmt: LyricDownloadFormat; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.fmt}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuAnchor(null);
+                        handleDownload(opt.fmt);
+                      }}
+                      className="flex min-h-[36px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <Download className="h-3.5 w-3.5 text-ev-accent" />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-ev-border" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuAnchor(null);
+                      onRemoveLyrics(track.id);
+                    }}
+                    className="flex min-h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-red-400 hover:bg-red-500/12"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </>
+              )}
             </div>
           </>,
           document.body
