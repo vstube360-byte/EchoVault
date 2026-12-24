@@ -71,10 +71,12 @@ interface ParsedID3 {
 
 async function parseId3v2Tags(file: File): Promise<ParsedID3> {
   const result: ParsedID3 = {};
-  // Read first 512 KB which covers ID3v2 headers + embedded cover art
-  const slice = file.slice(0, Math.min(file.size, 768 * 1024));
-  const buffer = await slice.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  const INITIAL_READ = 768 * 1024;
+  const MAX_ID3_READ = 4 * 1024 * 1024;
+
+  const firstSlice = file.slice(0, Math.min(file.size, INITIAL_READ));
+  let buffer = await firstSlice.arrayBuffer();
+  let bytes = new Uint8Array(buffer);
 
   if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
     return result;
@@ -84,7 +86,16 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
   if (version !== 3 && version !== 4) return result;
 
   const tagSize = parseSynchsafeInt(bytes[6], bytes[7], bytes[8], bytes[9]);
-  const limit = Math.min(bytes.length, 10 + tagSize);
+  const fullTagLength = 10 + tagSize;
+  if (fullTagLength > bytes.length && file.size > bytes.length) {
+    const expandedRead = Math.min(file.size, MAX_ID3_READ, fullTagLength);
+    if (expandedRead > bytes.length) {
+      buffer = await file.slice(0, expandedRead).arrayBuffer();
+      bytes = new Uint8Array(buffer);
+    }
+  }
+
+  const limit = Math.min(bytes.length, fullTagLength);
   let offset = 10;
 
   // Skip extended header if present

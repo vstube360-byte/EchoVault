@@ -92,7 +92,9 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
+import { FloatingLyricsMiniPlayer } from './components/FloatingLyricsMiniPlayer';
 import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
+import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import {
   decodeAudioForWorker,
   precomputeBeatAnimation,
@@ -343,6 +345,9 @@ export default function App() {
   } | null>(null);
   const [visualizerOpen, setVisualizerOpen] = useState(false);
   const [fullscreenLyricsOpen, setFullscreenLyricsOpen] = useState(false);
+  const [floatingMiniPlayerOpen, setFloatingMiniPlayerOpen] = useState(false);
+  const [systemPipActive, setSystemPipActive] = useState(false);
+  const systemPipRef = useRef<SystemPipLyricsHandle | null>(null);
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
 
   // Playback engine state
@@ -3131,10 +3136,12 @@ export default function App() {
       {/* Persistent Dock Mini-Player */}
       <MiniPlayer
         track={currentTrack}
+        lyric={currentLyric}
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
         isPlaying={isPlaying}
         visualizerOpen={visualizerOpen}
+        floatingMiniPlayerOpen={systemPipActive || floatingMiniPlayerOpen}
         duration={duration}
         volume={volume}
         isMuted={isMuted}
@@ -3163,6 +3170,12 @@ export default function App() {
         onOpenVisualizer={() => {
           setVisualizerOpen((prev) => !prev);
         }}
+        onToggleFloatingMiniPlayer={() => {
+          void systemPipRef.current?.togglePip();
+        }}
+        onOpenFullscreenLyrics={() => {
+          if (currentTrack) setFullscreenLyricsOpen(true);
+        }}
         onToggleInspector={(mode) => {
           if (window.innerWidth < 1024) {
             setRequestedNowPlayingPane((prev) => ({
@@ -3178,6 +3191,56 @@ export default function App() {
             setSidebarTab(mode);
             setSidebarOpen(true);
           }
+        }}
+      />
+
+      {/* Real OS-level Picture-in-Picture (floats on top of every app on iPadOS & desktop) */}
+      <SystemPipLyrics
+        ref={systemPipRef}
+        track={currentTrack}
+        lyric={currentLyric}
+        audioRef={audioRef}
+        palette={dynamicPalette}
+        isPlaying={isPlaying}
+        duration={duration}
+        onSeek={handleSeek}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onExpandFullscreen={() => {
+          if (currentTrack) setFullscreenLyricsOpen(true);
+        }}
+        onActiveChange={(active) => {
+          setSystemPipActive(active);
+          if (active) setFloatingMiniPlayerOpen(false);
+        }}
+        onPipError={(msg) => {
+          showToast(msg, 'error');
+          setFloatingMiniPlayerOpen(true);
+        }}
+      />
+
+      {/* In-app floating lyrics fallback (only opens if system PiP is blocked/unavailable) */}
+      <FloatingLyricsMiniPlayer
+        isOpen={
+          floatingMiniPlayerOpen &&
+          !systemPipActive &&
+          !fullscreenLyricsOpen &&
+          !nowPlayingOpen &&
+          !visualizerOpen
+        }
+        track={currentTrack}
+        lyric={currentLyric}
+        audioRef={audioRef}
+        isPlaying={isPlaying}
+        duration={duration}
+        onSeek={handleSeek}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onClose={() => setFloatingMiniPlayerOpen(false)}
+        onExpandFullscreen={() => {
+          if (currentTrack) setFullscreenLyricsOpen(true);
         }}
       />
 

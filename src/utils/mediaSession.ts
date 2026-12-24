@@ -1,15 +1,18 @@
 import { LyricRecord, TrackRecord } from '../types/music';
 import { DynamicArtworkPalette } from './themes';
 
-const MEDIA_SESSION_LYRICS_STORAGE_KEY = 'echovault_media_session_lyrics_v1';
+const MEDIA_SESSION_LYRICS_STORAGE_KEY = 'echovault_media_session_lyrics_v2';
 const DEFAULT_LYRIC_LEAD_SEC = 0.28;
-const CANVAS_SIZE = 512;
+const CANVAS_SIZE = 1024;
+const COVER_ART_SIZES = [1024, 512, 192] as const;
 
-let activeMediaArtworkObjectUrl: string | null = null;
+let activeMediaArtworkObjectUrls: string[] = [];
 const pendingRevokeTimers = new Map<string, number>();
 
 let lyricRenderSeq = 0;
 let lastLyricRenderKey: string | null = null;
+let coverRenderSeq = 0;
+let lastCoverRenderKey: string | null = null;
 
 // Cached blurred background canvas per track/artwork/palette
 let bgCacheKey: string | null = null;
@@ -19,11 +22,11 @@ let bgImageLoadingKey: string | null = null;
 
 export function getShowLyricsInMediaPlayer(): boolean {
   try {
-    if (typeof localStorage === 'undefined') return true;
+    if (typeof localStorage === 'undefined') return false;
     const saved = localStorage.getItem(MEDIA_SESSION_LYRICS_STORAGE_KEY);
-    return saved === null ? true : saved !== 'false';
+    return saved === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -51,19 +54,31 @@ function scheduleRevokeObjectUrl(url: string | null, delayMs = 4000): void {
   pendingRevokeTimers.set(url, timerId);
 }
 
-function revokeActiveArtworkObjectUrl(immediate = false): void {
-  if (!activeMediaArtworkObjectUrl) return;
-  const old = activeMediaArtworkObjectUrl;
-  activeMediaArtworkObjectUrl = null;
-  if (immediate) {
-    const existingTimer = pendingRevokeTimers.get(old);
-    if (existingTimer !== undefined && typeof window !== 'undefined') {
-      window.clearTimeout(existingTimer);
-      pendingRevokeTimers.delete(old);
+function revokeActiveArtworkObjectUrls(immediate = false): void {
+  if (activeMediaArtworkObjectUrls.length === 0) return;
+  const oldUrls = activeMediaArtworkObjectUrls;
+  activeMediaArtworkObjectUrls = [];
+  for (const old of oldUrls) {
+    if (immediate) {
+      const existingTimer = pendingRevokeTimers.get(old);
+      if (existingTimer !== undefined && typeof window !== 'undefined') {
+        window.clearTimeout(existingTimer);
+        pendingRevokeTimers.delete(old);
+      }
+      URL.revokeObjectURL(old);
+    } else {
+      scheduleRevokeObjectUrl(old, 6000);
     }
-    URL.revokeObjectURL(old);
-  } else {
-    scheduleRevokeObjectUrl(old, 4000);
+  }
+}
+
+function replaceActiveArtworkUrls(nextUrls: string[]): void {
+  const prevUrls = activeMediaArtworkObjectUrls;
+  activeMediaArtworkObjectUrls = nextUrls;
+  for (const old of prevUrls) {
+    if (!nextUrls.includes(old)) {
+      scheduleRevokeObjectUrl(old, 6000);
+    }
   }
 }
 
@@ -102,9 +117,7 @@ function getFallbackArtwork(): MediaImage[] {
   ];
 }
 
-function buildMediaArtwork(artworkUrl?: string): MediaImage[] {
-  revokeActiveArtworkObjectUrl(false);
-
+function buildMediaArtworkImmediate(artworkUrl?: string): MediaImage[] {
   if (!artworkUrl) {
     return getFallbackArtwork();
   }
@@ -114,8 +127,11 @@ function buildMediaArtwork(artworkUrl?: string): MediaImage[] {
     const parsed = dataUrlToBlobWithMime(artworkUrl);
     if (parsed) {
       const objectUrl = URL.createObjectURL(parsed.blob);
-      activeMediaArtworkObjectUrl = objectUrl;
-      return [{ src: objectUrl, sizes: '512x512', type: parsed.mime }];
+      replaceActiveArtworkUrls([objectUrl]);
+      return [
+        { src: objectUrl, sizes: '1024x1024', type: parsed.mime },
+        { src: objectUrl, sizes: '512x512', type: parsed.mime },
+      ];
     }
     return getFallbackArtwork();
   }
@@ -131,12 +147,107 @@ function buildMediaArtwork(artworkUrl?: string): MediaImage[] {
       ? 'image/webp'
       : 'image/jpeg';
 
-  return [{ src: absoluteSrc, sizes: '512x512', type: inferredType }];
+  return [
+    { src: absoluteSrc, sizes: '1024x1024', type: inferredType },
+    { src: absoluteSrc, sizes: '512x512', type: inferredType },
+  ];
+}
+
+function drawCoverSquareCanvas(
+  img: HTMLImageElement,
+  targetSize: number,
+  bgColor: string
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.fillStyle = bgColor || '#0D0F14';
+  ctx.fillRect(0, 0, targetSize, targetSize);
+
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
+  if (iw > 0 && ih > 0) {
+    // Center-crop cover fill so Lock Screen always gets full-bleed edge-to-edge hero art
+    const scale = Math.max(targetSize / iw, targetSize / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    const dx = (targetSize - dw) / 2;
+    const dy = (targetSize - dh) / 2;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, dx, dy, dw, dh);
+  }
+  return canvas;
+}
+
+function upgradeMediaArtworkToHighRes(track: TrackRecord, seq: number): void {
+  if (typeof document === 'undefined' || !track.artworkUrl) return;
+  const artUrl = track.artworkUrl;
+  if (!isSafeCanvasImageSrc(artUrl)) return;
+
+  const img = new Image();
+  if (!artUrl.startsWith('data:') && !artUrl.startsWith('blob:')) {
+    img.crossOrigin = 'anonymous';
+  }
+  img.onload = () => {
+    if (seq !== coverRenderSeq) return;
+    if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+
+    const bgColor = track.dominantColor || '#0D0F14';
+    const createdUrls: string[] = [];
+    const artworkEntries: MediaImage[] = [];
+
+    Promise.all(
+      COVER_ART_SIZES.map(async (sz) => {
+        const c = drawCoverSquareCanvas(img, sz, bgColor);
+        const blob = await canvasToBlobAsync(c, sz >= 512 ? 0.94 : 0.9);
+        if (!blob) return null;
+        return { sz, blob };
+      })
+    )
+      .then((results) => {
+        if (seq !== coverRenderSeq) return;
+        for (const item of results) {
+          if (!item) continue;
+          const url = URL.createObjectURL(item.blob);
+          createdUrls.push(url);
+          artworkEntries.push({
+            src: url,
+            sizes: `${item.sz}x${item.sz}`,
+            type: 'image/jpeg',
+          });
+        }
+        if (artworkEntries.length === 0) return;
+
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: track.title || 'Untitled Track',
+            artist: track.artist || 'Unknown Artist',
+            album: track.album || 'EchoVault',
+            artwork: artworkEntries,
+          });
+          replaceActiveArtworkUrls(createdUrls);
+        } catch {
+          for (const u of createdUrls) URL.revokeObjectURL(u);
+        }
+      })
+      .catch(() => {
+        for (const u of createdUrls) URL.revokeObjectURL(u);
+      });
+  };
+  img.onerror = () => {
+    // Keep immediate artwork metadata silently
+  };
+  img.src = artUrl;
 }
 
 /**
- * Updates MediaMetadata (title, artist, album, cover artwork) for iPadOS/iOS Lock Screen
- * and Notification Center Now Playing widgets.
+ * Updates MediaMetadata (title, artist, album, crisp high-res 1024px square artwork)
+ * so iPadOS/iOS Lock Screen & Notification Center expand to full-bleed hero artwork
+ * with the song image filling the entire Lock Screen background.
  */
 export function updateMediaSessionMetadata(track: TrackRecord | null): void {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -145,21 +256,41 @@ export function updateMediaSessionMetadata(track: TrackRecord | null): void {
   lastLyricRenderKey = null;
 
   if (!track) {
-    revokeActiveArtworkObjectUrl(true);
+    coverRenderSeq++;
+    lastCoverRenderKey = null;
+    revokeActiveArtworkObjectUrls(true);
     navigator.mediaSession.metadata = null;
     navigator.mediaSession.playbackState = 'none';
     return;
   }
+
+  const coverKey = [
+    track.id,
+    track.title,
+    track.artist,
+    track.album,
+    track.artworkUrl ?? '',
+  ].join('|');
+
+  if (coverKey === lastCoverRenderKey) {
+    return;
+  }
+  lastCoverRenderKey = coverKey;
+  const seq = ++coverRenderSeq;
 
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title || 'Untitled Track',
       artist: track.artist || 'Unknown Artist',
       album: track.album || 'EchoVault',
-      artwork: buildMediaArtwork(track.artworkUrl),
+      artwork: buildMediaArtworkImmediate(track.artworkUrl),
     });
   } catch (err) {
     console.warn('MediaSession metadata update failed:', err);
+  }
+
+  if (track.artworkUrl) {
+    upgradeMediaArtworkToHighRes(track, seq);
   }
 }
 
@@ -246,11 +377,11 @@ function paintGradientBackdrop(
   ctx.fillStyle = g2;
   ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
-  // Dark contrast scrim ensuring >7:1 lyric legibility at both Lock Screen & thumbnail scales
+  // Rich soft contrast scrim keeps album colors vibrant across iPad Lock Screen while preserving legibility
   const scrim = ctx.createLinearGradient(0, 0, 0, CANVAS_SIZE);
-  scrim.addColorStop(0, 'rgba(7, 8, 13, 0.62)');
-  scrim.addColorStop(0.5, 'rgba(7, 8, 13, 0.50)');
-  scrim.addColorStop(1, 'rgba(7, 8, 13, 0.72)');
+  scrim.addColorStop(0, 'rgba(7, 8, 13, 0.34)');
+  scrim.addColorStop(0.5, 'rgba(7, 8, 13, 0.42)');
+  scrim.addColorStop(1, 'rgba(7, 8, 13, 0.56)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 }
@@ -382,34 +513,6 @@ function wrapTextToLines(
   return { lines: result, truncated };
 }
 
-function fitActiveLyricLayout(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): { fontSize: number; lineHeight: number; lines: string[] } {
-  const fontCandidates = [42, 37, 33, 29];
-  for (const fontSize of fontCandidates) {
-    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif`;
-    const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
-    if (!wrapped.truncated && wrapped.lines.length <= (fontSize >= 37 ? 3 : 4)) {
-      return {
-        fontSize,
-        lineHeight: Math.round(fontSize * 1.24),
-        lines: wrapped.lines,
-      };
-    }
-  }
-
-  const fallbackSize = 28;
-  ctx.font = `700 ${fallbackSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif`;
-  const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
-  return {
-    fontSize: fallbackSize,
-    lineHeight: Math.round(fallbackSize * 1.22),
-    lines: wrapped.lines,
-  };
-}
-
 interface ResolvedDisplayState {
   stateKey: string;
   prevText: string;
@@ -507,6 +610,34 @@ function resolveLyricDisplayState(
   };
 }
 
+function fitActiveLyricLayout(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): { fontSize: number; lineHeight: number; lines: string[] } {
+  const fontCandidates = [84, 74, 66, 58];
+  for (const fontSize of fontCandidates) {
+    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
+    const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
+    if (!wrapped.truncated && wrapped.lines.length <= (fontSize >= 74 ? 3 : 4)) {
+      return {
+        fontSize,
+        lineHeight: Math.round(fontSize * 1.24),
+        lines: wrapped.lines,
+      };
+    }
+  }
+
+  const fallbackSize = 54;
+  ctx.font = `700 ${fallbackSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
+  const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
+  return {
+    fontSize: fallbackSize,
+    lineHeight: Math.round(fallbackSize * 1.22),
+    lines: wrapped.lines,
+  };
+}
+
 function drawLyricArtworkFrame(
   backdrop: HTMLCanvasElement,
   track: TrackRecord,
@@ -521,25 +652,24 @@ function drawLyricArtworkFrame(
 
   ctx.drawImage(backdrop, 0, 0);
 
-  const marginX = 36;
+  const marginX = 72;
   const maxWidth = CANVAS_SIZE - marginX * 2;
   const accentColor = palette?.accent || '#E8A44C';
 
   // Subtle top song caption
   ctx.save();
-  ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
+  ctx.font = '600 32px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const headerLabel = (track.title || 'EchoVault Lyrics').trim();
-  const headerWrap = wrapTextToLines(ctx, headerLabel, maxWidth - 28, 1);
-  ctx.fillText(headerWrap.lines[0] || 'Lyrics', CANVAS_SIZE / 2, 38);
+  const headerWrap = wrapTextToLines(ctx, headerLabel, maxWidth - 56, 1);
+  ctx.fillText(headerWrap.lines[0] || 'Lyrics', CANVAS_SIZE / 2, 76);
   ctx.restore();
 
-  // Compute wrapped text blocks so entire stack is balanced vertically around center
   const activeLayout = fitActiveLyricLayout(ctx, display.activeText, maxWidth);
 
-  ctx.font = '500 22px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
+  ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
   const activeBgLines = display.activeBgText
     ? wrapTextToLines(ctx, display.activeBgText, maxWidth, 2).lines
     : [];
@@ -550,11 +680,11 @@ function drawLyricArtworkFrame(
     ? wrapTextToLines(ctx, display.nextText, maxWidth, 2).lines
     : [];
 
-  const secondaryLineHeight = 29;
-  const activeBgLineHeight = 28;
-  const blockGap = 24;
+  const secondaryLineHeight = 58;
+  const activeBgLineHeight = 54;
+  const blockGap = 48;
   const prevHeight = prevLines.length > 0 ? prevLines.length * secondaryLineHeight + blockGap : 0;
-  const activeBgGap = activeBgLines.length > 0 ? 8 : 0;
+  const activeBgGap = activeBgLines.length > 0 ? 16 : 0;
   const activeHeight =
     activeLayout.lines.length * activeLayout.lineHeight +
     activeBgGap +
@@ -562,13 +692,12 @@ function drawLyricArtworkFrame(
   const nextHeight = nextLines.length > 0 ? blockGap + nextLines.length * secondaryLineHeight : 0;
 
   const totalHeight = prevHeight + activeHeight + nextHeight;
-  let y = Math.max(72, Math.round((CANVAS_SIZE - totalHeight) / 2));
+  let y = Math.max(144, Math.round((CANVAS_SIZE - totalHeight) / 2));
 
-  // Previous line (dimmed)
   if (prevLines.length > 0) {
     ctx.save();
-    ctx.font = '500 22px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const line of prevLines) {
@@ -579,27 +708,25 @@ function drawLyricArtworkFrame(
     y += blockGap;
   }
 
-  // Active lyric line (crisp high-contrast center focal point)
   ctx.save();
-  ctx.font = `700 ${activeLayout.fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif`;
+  ctx.font = `700 ${activeLayout.fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
   ctx.fillStyle = display.isBreak ? accentColor : '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 3;
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 6;
   for (const line of activeLayout.lines) {
     ctx.fillText(line, CANVAS_SIZE / 2, y);
     y += activeLayout.lineHeight;
   }
   ctx.restore();
 
-  // Active background vocal (smaller & slightly dimmed directly underneath main vocal)
   if (activeBgLines.length > 0) {
     y += activeBgGap;
     ctx.save();
-    ctx.font = '500 21px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+    ctx.font = '500 40px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const line of activeBgLines) {
@@ -609,12 +736,11 @@ function drawLyricArtworkFrame(
     ctx.restore();
   }
 
-  // Next line (dimmed preview)
   if (nextLines.length > 0) {
     y += blockGap;
     ctx.save();
-    ctx.font = '500 22px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const line of nextLines) {
@@ -624,22 +750,21 @@ function drawLyricArtworkFrame(
     ctx.restore();
   }
 
-  // Subtle bottom lyric progress hairline
-  const barWidth = CANVAS_SIZE - 88;
-  const barX = 44;
-  const barY = CANVAS_SIZE - 28;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.fillRect(barX, barY, barWidth, 3);
+  const barWidth = CANVAS_SIZE - 176;
+  const barX = 88;
+  const barY = CANVAS_SIZE - 56;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.fillRect(barX, barY, barWidth, 6);
   ctx.fillStyle = accentColor;
-  ctx.fillRect(barX, barY, Math.max(12, Math.round(barWidth * display.progressRatio)), 3);
+  ctx.fillRect(barX, barY, Math.max(24, Math.round(barWidth * display.progressRatio)), 6);
 
   return canvas;
 }
 
-function canvasToBlobAsync(canvas: HTMLCanvasElement): Promise<Blob | null> {
+function canvasToBlobAsync(canvas: HTMLCanvasElement, quality = 0.9): Promise<Blob | null> {
   return new Promise((resolve) => {
     try {
-      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.88);
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
     } catch {
       resolve(null);
     }
@@ -718,33 +843,30 @@ export function syncMediaSessionLyricArtwork(options: {
   }
 
   lastLyricRenderKey = renderKey;
+  lastCoverRenderKey = null;
   const seq = ++lyricRenderSeq;
 
   const frameCanvas = drawLyricArtworkFrame(backdrop.canvas, track, display, palette);
 
-  void canvasToBlobAsync(frameCanvas).then((blob) => {
+  void canvasToBlobAsync(frameCanvas, 0.9).then((blob) => {
     if (seq !== lyricRenderSeq) return;
     if (!blob) return;
 
     const objectUrl = URL.createObjectURL(blob);
-    const prevUrl = activeMediaArtworkObjectUrl;
-    activeMediaArtworkObjectUrl = objectUrl;
 
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title || 'Untitled Track',
         artist: track.artist || 'Unknown Artist',
         album: track.album || 'EchoVault',
-        artwork: [{ src: objectUrl, sizes: `${CANVAS_SIZE}x${CANVAS_SIZE}`, type: 'image/jpeg' }],
+        artwork: [
+          { src: objectUrl, sizes: `${CANVAS_SIZE}x${CANVAS_SIZE}`, type: 'image/jpeg' },
+          { src: objectUrl, sizes: '512x512', type: 'image/jpeg' },
+        ],
       });
+      replaceActiveArtworkUrls([objectUrl]);
     } catch {
       URL.revokeObjectURL(objectUrl);
-      activeMediaArtworkObjectUrl = prevUrl;
-      return;
-    }
-
-    if (prevUrl && prevUrl !== objectUrl) {
-      scheduleRevokeObjectUrl(prevUrl, 4000);
     }
   });
 }
@@ -795,7 +917,9 @@ export function syncMediaSessionPositionState(
 export function cleanupMediaSessionArtwork(): void {
   lyricRenderSeq++;
   lastLyricRenderKey = null;
-  revokeActiveArtworkObjectUrl(true);
+  coverRenderSeq++;
+  lastCoverRenderKey = null;
+  revokeActiveArtworkObjectUrls(true);
   for (const [url, timerId] of pendingRevokeTimers.entries()) {
     if (typeof window !== 'undefined') window.clearTimeout(timerId);
     URL.revokeObjectURL(url);

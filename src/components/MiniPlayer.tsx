@@ -6,6 +6,7 @@ import {
   ListMusic,
   MicVocal,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -15,18 +16,29 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { BeatAnimationTrack, RepeatMode, TrackRecord } from '../types/music';
+import { BeatAnimationTrack, LyricRecord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
+import { ensureStructuredLyricRecord } from '../utils/lyricsParser';
 import { ArtworkTile } from './ArtworkTile';
 import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
+import {
+  AnimatedWordTrack,
+  buildLineRomanizationMaps,
+  DEFAULT_LYRIC_LEAD_SEC,
+  getStoredShowRomanization,
+  resolveActiveLyricState,
+  useLiveLyricTime,
+} from './AnimatedLyricText';
 
 interface MiniPlayerProps {
   track: TrackRecord | null;
+  lyric?: LyricRecord | null;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   preloadedAnimation?: BeatAnimationTrack | null;
   isPlaying: boolean;
   visualizerOpen: boolean;
+  floatingMiniPlayerOpen?: boolean;
   duration: number;
   volume: number;
   isMuted: boolean;
@@ -45,15 +57,243 @@ interface MiniPlayerProps {
   onToggleFavorite: (trackId: string) => void;
   onOpenNowPlaying: () => void;
   onOpenVisualizer: () => void;
+  onToggleFloatingMiniPlayer?: () => void;
+  onOpenFullscreenLyrics?: () => void;
   onToggleInspector: (mode: 'queue' | 'lyrics') => void;
 }
 
+interface MiniPlayerLyricsStripProps {
+  trackId: string;
+  lyric: LyricRecord;
+  audioRef: React.RefObject<HTMLAudioElement | null>;
+  isPlaying: boolean;
+  onSeek: (time: number) => void;
+  onOpenFullscreenLyrics?: () => void;
+}
+
+/**
+ * Isolated slim live-lyrics strip inside the bottom MiniPlayer dock.
+ * Subscribes to high-frequency playback time independently so transport buttons
+ * never re-render 42x/sec on iPadOS Safari.
+ */
+const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo(({
+  trackId,
+  lyric,
+  audioRef,
+  isPlaying,
+  onSeek,
+  onOpenFullscreenLyrics,
+}) => {
+  const structuredLyric = React.useMemo(() => ensureStructuredLyricRecord(lyric), [lyric]);
+  const { romanizedWordsMap, bgRomanizedWordsMap } = React.useMemo(
+    () => buildLineRomanizationMaps(structuredLyric),
+    [structuredLyric]
+  );
+  const showRomanization = getStoredShowRomanization();
+  const liveBaseTime = useLiveLyricTime(audioRef, isPlaying, structuredLyric.syncMode, trackId);
+  const effectiveTime = liveBaseTime + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
+
+  const {
+    activeLineIndex,
+    activeLine,
+    isInterlude,
+    lineProgress,
+    isMainTrackActive,
+    isBgTrackActive,
+  } = React.useMemo(
+    () => resolveActiveLyricState(structuredLyric, effectiveTime),
+    [structuredLyric, effectiveTime]
+  );
+
+  const seekWordTo = React.useCallback(
+    (startTime: number) => {
+      onSeek(Math.max(0, startTime + structuredLyric.offsetMs / 1000));
+    },
+    [onSeek, structuredLyric.offsetMs]
+  );
+
+  const prevIdxRef = React.useRef<number>(activeLineIndex);
+  const directionRef = React.useRef<number>(1);
+  if (activeLineIndex !== prevIdxRef.current) {
+    if (activeLineIndex >= 0 && prevIdxRef.current >= 0) {
+      directionRef.current = activeLineIndex > prevIdxRef.current ? 1 : -1;
+    }
+    prevIdxRef.current = activeLineIndex;
+  }
+  const slideDir = directionRef.current;
+
+  const mainWords = activeLine?.words && activeLine.words.length > 0 ? activeLine.words : null;
+  const bgWords =
+    activeLine?.backgroundWords && activeLine.backgroundWords.length > 0
+      ? activeLine.backgroundWords
+      : null;
+  const romWords = activeLine ? romanizedWordsMap[activeLine.id] : undefined;
+  const bgRomWords = activeLine ? bgRomanizedWordsMap[activeLine.id] : undefined;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpenFullscreenLyrics}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && onOpenFullscreenLyrics) {
+          e.preventDefault();
+          onOpenFullscreenLyrics();
+        }
+      }}
+      aria-label="Open full-screen animated lyrics"
+      className="group relative flex min-h-[38px] w-full cursor-pointer items-center justify-center overflow-hidden border-b border-ev-border/70 bg-ev-bg/45 px-4 py-1.5 text-center transition-colors hover:bg-ev-hover/60"
+    >
+      <AnimatePresence mode="wait" initial={false} custom={slideDir}>
+        {isInterlude ? (
+          <motion.div
+            key="mini-interlude"
+            custom={slideDir}
+            initial={{ opacity: 0, y: slideDir * 14, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: slideDir * -14, scale: 0.94 }}
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+            className="flex items-center gap-2 py-1"
+            aria-label="Instrumental interlude"
+          >
+            {[0, 1, 2].map((dot) => (
+              <span
+                key={dot}
+                className="ev-interlude-dot h-2 w-2 rounded-full bg-ev-accent"
+                style={{ animationDelay: `${dot * 0.2}s` }}
+              />
+            ))}
+          </motion.div>
+        ) : activeLine ? (
+          <motion.div
+            key={`${trackId}_strip_${activeLine.id}_${activeLineIndex}`}
+            custom={slideDir}
+            initial={{ opacity: 0, y: slideDir * 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: slideDir * -18 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className="flex max-w-full flex-col items-center justify-center leading-tight"
+          >
+            <div className="flex max-w-full items-baseline justify-center gap-x-2.5 overflow-hidden text-ellipsis whitespace-nowrap">
+              {/* Main vocal line */}
+              <span
+                className={`font-display text-[13.5px] tracking-[-0.01em] sm:text-[14.5px] ${
+                  activeLine.isBackgroundOnly
+                    ? 'font-medium text-ev-muted'
+                    : 'font-bold text-ev-text'
+                }`}
+              >
+                {mainWords ? (
+                  <AnimatedWordTrack
+                    keyPrefix={`ms_${activeLine.id}_m`}
+                    words={mainWords}
+                    effectiveTime={effectiveTime}
+                    trackActive={isMainTrackActive}
+                    isPrimaryMain={!activeLine.isBackgroundOnly}
+                    dimClass="text-ev-muted"
+                    compact
+                    onWordClick={structuredLyric.syncMode !== 'plain' ? seekWordTo : undefined}
+                  />
+                ) : isMainTrackActive ? (
+                  <span
+                    className="ev-word-fill inline"
+                    style={{
+                      backgroundImage: `linear-gradient(90deg, var(--ev-word-past) 0%, var(--ev-word-past) ${Math.max(
+                        0,
+                        Math.round(lineProgress * 100) - 24
+                      )}%, var(--ev-word-lit) ${Math.round(
+                        lineProgress * 100
+                      )}%, var(--ev-word-dim) ${Math.min(
+                        100,
+                        Math.round(lineProgress * 100) + 18
+                      )}%, var(--ev-word-dim) 100%)`,
+                      filter: 'drop-shadow(0 0 8px var(--ev-word-glow))',
+                    }}
+                  >
+                    {activeLine.text}
+                  </span>
+                ) : (
+                  <span>{activeLine.text}</span>
+                )}
+              </span>
+
+              {/* Inline background vocal (desktop & wide iPad) */}
+              {(bgWords || activeLine.backgroundText) && (
+                <span className="font-display hidden text-[11.5px] font-medium text-ev-muted/90 sm:inline">
+                  {bgWords ? (
+                    <AnimatedWordTrack
+                      keyPrefix={`ms_${activeLine.id}_bg`}
+                      words={bgWords}
+                      effectiveTime={effectiveTime}
+                      trackActive={isBgTrackActive}
+                      isPrimaryMain={false}
+                      dimClass="text-ev-muted/70"
+                      compact
+                      onWordClick={structuredLyric.syncMode !== 'plain' ? seekWordTo : undefined}
+                    />
+                  ) : (
+                    <span>{activeLine.backgroundText}</span>
+                  )}
+                </span>
+              )}
+            </div>
+
+            {/* Compact animated romanization line underneath */}
+            {showRomanization && (romWords?.length || bgRomWords?.length) ? (
+              <div className="mt-0.5 flex max-w-full items-baseline justify-center gap-x-2 overflow-hidden whitespace-nowrap text-[10.5px] font-medium text-ev-muted">
+                {romWords && romWords.length > 0 && (
+                  <AnimatedWordTrack
+                    keyPrefix={`ms_${activeLine.id}_mr`}
+                    words={romWords}
+                    effectiveTime={effectiveTime}
+                    trackActive={isMainTrackActive}
+                    isPrimaryMain={false}
+                    dimClass="text-ev-muted/70"
+                    compact
+                    onWordClick={structuredLyric.syncMode !== 'plain' ? seekWordTo : undefined}
+                  />
+                )}
+                {bgRomWords && bgRomWords.length > 0 && (
+                  <span className="hidden sm:inline">
+                    <AnimatedWordTrack
+                      keyPrefix={`ms_${activeLine.id}_bgr`}
+                      words={bgRomWords}
+                      effectiveTime={effectiveTime}
+                      trackActive={isBgTrackActive}
+                      isPrimaryMain={false}
+                      dimClass="text-ev-muted/60"
+                      compact
+                      onWordClick={structuredLyric.syncMode !== 'plain' ? seekWordTo : undefined}
+                    />
+                  </span>
+                )}
+              </div>
+            ) : null}
+          </motion.div>
+        ) : (
+          <motion.span
+            key="mini-waiting"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 0.7 }}
+            exit={{ opacity: 0 }}
+            className="text-[11.5px] text-ev-muted"
+          >
+            Lyrics ready · Tap to expand
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+});
+
 export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
   track,
+  lyric = null,
   audioRef,
   preloadedAnimation = null,
   isPlaying,
   visualizerOpen,
+  floatingMiniPlayerOpen = false,
   duration,
   volume,
   isMuted,
@@ -72,6 +312,8 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
   onToggleFavorite,
   onOpenNowPlaying,
   onOpenVisualizer,
+  onToggleFloatingMiniPlayer,
+  onOpenFullscreenLyrics,
   onToggleInspector,
 }) => {
   const currentTime = usePlaybackTime();
@@ -120,6 +362,18 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
           className="ev-slider absolute -top-3 left-0 h-8 w-full cursor-pointer opacity-0 md:hidden"
         />
       </div>
+
+      {/* Slim Synchronized Animated Lyrics Strip */}
+      {lyric && lyric.lines.length > 0 && (
+        <MiniPlayerLyricsStrip
+          trackId={track.id}
+          lyric={lyric}
+          audioRef={audioRef}
+          isPlaying={isPlaying}
+          onSeek={onSeek}
+          onOpenFullscreenLyrics={onOpenFullscreenLyrics}
+        />
+      )}
 
       <div className="mx-auto flex h-[72px] items-center justify-between gap-3 px-3 sm:px-5">
         {/* Left: Track Info & Expand Trigger */}
@@ -287,6 +541,23 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
               )}
             </motion.button>
 
+            {onToggleFloatingMiniPlayer && (
+              <button
+                type="button"
+                onClick={onToggleFloatingMiniPlayer}
+                aria-label="Toggle Picture-in-Picture lyrics (stays on top of every app)"
+                aria-pressed={floatingMiniPlayerOpen}
+                title="Picture-in-Picture (Always on Top)"
+                className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors md:hidden ${
+                  floatingMiniPlayerOpen
+                    ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                    : 'text-ev-muted hover:bg-ev-hover hover:text-ev-accent'
+                }`}
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleInspector('lyrics')}
@@ -334,8 +605,25 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
           </div>
         </div>
 
-        {/* Right: Lyrics, Queue & Volume */}
-        <div className="hidden items-center justify-end gap-1.5 md:flex md:w-[110px] lg:w-[260px]">
+        {/* Right: Floating Miniplayer, Lyrics, Queue & Volume */}
+        <div className="hidden items-center justify-end gap-1.5 md:flex md:w-[160px] lg:w-[300px]">
+          {onToggleFloatingMiniPlayer && (
+            <button
+              type="button"
+              onClick={onToggleFloatingMiniPlayer}
+              className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                floatingMiniPlayerOpen
+                  ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                  : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
+              }`}
+              aria-label="Toggle Picture-in-Picture lyrics (stays on top of every app)"
+              aria-pressed={floatingMiniPlayerOpen}
+              title="Picture-in-Picture (Always on Top)"
+            >
+              <PictureInPicture2 className="h-4 w-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onToggleInspector('lyrics')}

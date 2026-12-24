@@ -867,10 +867,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-4 rounded-xl border border-ev-border bg-ev-bg/40 px-4 py-3">
               <div className="min-w-0">
                 <div className="text-sm font-medium text-ev-text">
-                  Show lyrics in iPad Control Center &amp; Lock Screen
+                  Show live lyrics in iPad Control Center &amp; Lock Screen
                 </div>
                 <p className="mt-0.5 text-xs text-ev-muted">
-                  Displays live synchronized lyrics in place of the album cover in iPadOS Notification Center and Control Center. Falls back to cover art when a song has no lyrics.
+                  Off by default so iPadOS shows the big full-bleed album cover and full Lock Screen background like Files. Turn on to display live synchronized lyrics in place of the cover art.
                 </p>
               </div>
               <button
