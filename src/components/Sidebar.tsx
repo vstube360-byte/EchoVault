@@ -818,9 +818,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <MicVocal className="h-5 w-5 text-ev-accent" />
                 </div>
                 <p className="text-sm font-medium text-ev-text">No song playing</p>
-                <p className="mt-1 text-xs leading-relaxed text-ev-muted">
-                  Play any track from your library to view synchronized lyrics here.
-                </p>
               </div>
             )}
           </div>
@@ -834,9 +831,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <ListMusic className="h-5 w-5 text-ev-accent" />
                 </div>
                 <p className="text-sm font-medium text-ev-text">Queue is empty</p>
-                <p className="mt-1 text-xs leading-relaxed text-ev-muted">
-                  Select a song or album to build your listening queue.
-                </p>
               </div>
             ) : (
               <div className="ev-scroll min-h-0 flex-1 overflow-y-auto touch-pan-y px-4 py-3.5">

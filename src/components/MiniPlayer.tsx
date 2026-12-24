@@ -278,7 +278,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
             exit={{ opacity: 0 }}
             className="text-[11.5px] text-ev-muted"
           >
-            Lyrics ready · Tap to expand
+            Lyrics
           </motion.span>
         )}
       </AnimatePresence>
@@ -324,8 +324,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
     return (
       <footer className="pb-safe-sm relative z-30 border-t border-ev-border bg-ev-sidebar/95 px-5 pt-3 backdrop-blur-xl transition-colors duration-200">
         <div className="flex h-12 items-center justify-between text-xs text-ev-muted">
-          <span>Select a track from your offline library to start listening.</span>
-          <span className="hidden sm:inline">Space to Play/Pause · Arrow keys to seek</span>
+          <span>Select a track</span>
         </div>
       </footer>
     );

@@ -838,7 +838,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Combine Music Circle &amp; Lyrics
                 </div>
                 <p className="mt-0.5 text-xs text-ev-muted">
-                  Show the live reactive Music Circle together with synchronized lyrics in the Lyrics tab, Visualizer, and Fullscreen Lyrics.
+                  Show Music Circle alongside lyrics.
                 </p>
               </div>
               <button
@@ -867,10 +867,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-4 rounded-xl border border-ev-border bg-ev-bg/40 px-4 py-3">
               <div className="min-w-0">
                 <div className="text-sm font-medium text-ev-text">
-                  Show live lyrics in iPad Control Center &amp; Lock Screen
+                  Lock Screen live lyrics
                 </div>
                 <p className="mt-0.5 text-xs text-ev-muted">
-                  Off by default so iPadOS shows the big full-bleed album cover and full Lock Screen background like Files. Turn on to display live synchronized lyrics in place of the cover art.
+                  Show lyrics instead of full-bleed cover art on iPad Lock Screen.
                 </p>
               </div>
               <button

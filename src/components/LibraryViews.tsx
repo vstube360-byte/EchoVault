@@ -270,8 +270,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
             {options?.emptyHeading || 'No tracks found'}
           </h3>
           <p className="mt-2 max-w-md text-sm text-ev-muted">
-            {options?.emptySub ||
-              'Import MP3, WAV, M4A, OGG, or FLAC audio files from your device to store them offline in EchoVault.'}
+            {options?.emptySub || 'Import audio files to get started.'}
           </p>
           <button
             type="button"
@@ -1418,8 +1417,8 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
                 : 'Your offline vault is empty',
           emptySub:
             section === 'favorites'
-              ? 'Tap the heart icon on any song to bookmark it for quick offline playback.'
-              : 'Import local audio files to build your offline collection.',
+              ? 'Tap the heart on any song to save it here.'
+              : 'Import audio files to build your library.',
         })
       )}
     </div>

@@ -441,7 +441,7 @@ const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
               iconSize="lg"
               className="h-28 w-28 rounded-2xl shadow-2xl"
             />
-            <p className="text-xs text-white/60">No lyrics attached yet</p>
+            <p className="text-xs text-white/60">No lyrics</p>
           </div>
         )}
       </main>

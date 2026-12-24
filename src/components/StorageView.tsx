@@ -89,12 +89,10 @@ export const StorageView: React.FC<StorageViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-ev-text sm:text-3xl">
-            Offline Vault & Storage
+            Storage
           </h1>
           <p className="mt-1 text-sm text-ev-muted">
-            {isOnline
-              ? 'Connected · Load the offline bundle to open EchoVault without Wi-Fi'
-              : 'Offline mode active · Playing directly from local storage'}
+            {isOnline ? 'Online' : 'Offline'}
           </p>
         </div>
 
@@ -351,7 +349,7 @@ export const StorageView: React.FC<StorageViewProps> = ({
         {sortedBySize.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-ev-border bg-ev-surface py-12 text-center">
             <HardDrive className="h-8 w-8 text-ev-muted" />
-            <p className="mt-3 text-sm text-ev-muted">No audio files stored in IndexedDB.</p>
+            <p className="mt-3 text-sm text-ev-muted">No files stored.</p>
           </div>
         ) : (
           <div className="divide-y divide-ev-border rounded-2xl border border-ev-border bg-ev-surface">

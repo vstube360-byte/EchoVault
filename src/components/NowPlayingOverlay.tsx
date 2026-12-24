@@ -192,7 +192,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
             </button>
 
             <div className="min-w-0 text-center">
-              <div className="text-xs font-medium text-[#989BA6]">Playing from Offline Vault</div>
+              <div className="text-xs font-medium text-[#989BA6]">Now Playing</div>
               <div className="truncate text-sm font-medium text-[#F2EFEA]">{track.album}</div>
             </div>
 

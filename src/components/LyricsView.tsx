@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronDown,
+  Clock,
   Download,
   FileText,
   Globe,
@@ -17,7 +18,6 @@ import {
   Upload,
 } from 'lucide-react';
 import { LyricLine, LyricRecord, LyricsSourceId, LyricWord, TrackRecord } from '../types/music';
-import { formatTime } from '../utils/audioMetadata';
 import {
   downloadLyricsFile,
   ensureStructuredLyricRecord,
@@ -482,7 +482,7 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
           className="absolute right-3 top-3 z-20 flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 py-1 text-[11px] font-medium text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-ev-accent" />
-          Sync to live line
+          Sync
         </button>
       )}
 
@@ -745,16 +745,6 @@ const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
                   </div>
                 )}
 
-                {isSeekable && (
-                  <span
-                    className={`font-mono-tabular mt-1 block text-[11px] opacity-50 transition-opacity group-hover:opacity-95 ${
-                      isActive ? 'pl-1.5' : ''
-                    } ${textMuted}`}
-                  >
-                    {formatTime(Math.max(0, line.startTime + lyric.offsetMs / 1000))}
-                  </span>
-                )}
-
                 {/* Subtle progress sweep along bottom edge of active line */}
                 {isActive && lyric.syncMode !== 'plain' && (
                   <span
@@ -801,6 +791,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
 
   const [sourceMenuAnchor, setSourceMenuAnchor] = useState<MenuAnchor | null>(null);
   const [downloadMenuAnchor, setDownloadMenuAnchor] = useState<MenuAnchor | null>(null);
+  const [showOffsetBar, setShowOffsetBar] = useState(false);
 
   const [showRomanization, setShowRomanization] = useState<boolean>(() => {
     try {
@@ -813,6 +804,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   useEffect(() => {
     setSourceMenuAnchor(null);
     setDownloadMenuAnchor(null);
+    setShowOffsetBar(false);
   }, [track.id]);
 
   useEffect(() => {
@@ -953,14 +945,6 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
     setDownloadMenuAnchor(computeMenuPosition(downloadTriggerRef.current, 196, 210));
   };
 
-  const syncLabel = lyric
-    ? lyric.syncMode === 'word'
-      ? 'Word-synced'
-      : lyric.syncMode === 'line'
-        ? 'Line-synced'
-        : 'Unsynced text'
-    : 'No lyrics attached';
-
   const isBlurredCinema = cinemaMode || fullscreenMode;
   const textPrimary = isBlurredCinema ? 'text-[#F5F3EE]' : 'text-ev-text';
   const textMuted = isBlurredCinema ? 'text-[#C8CBD4]' : 'text-ev-muted';
@@ -976,82 +960,95 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
         type="file"
         onChange={handleFileChange}
         className="hidden"
-        aria-label="Import lyric file (.lrc, .ttml, .yrc, .srt, .txt, .xml)"
+        aria-label="Import lyric file"
       />
 
-      {/* Top Lyric Utility Bar (isolated from playback rAF updates so Safari taps never freeze) */}
+      {/* Minimal Single-Row Lyric Toolbar */}
       <div
-        className={`relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b pb-3.5 ${borderClass}`}
+        className={`relative z-20 flex shrink-0 items-center justify-between gap-2 border-b pb-2.5 ${borderClass}`}
       >
-        <div className="min-w-0">
-          <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMuted}`}>
-            <span className={`font-medium ${textPrimary}`}>Lyrics</span>
-            <span aria-hidden="true">·</span>
-            <span>{syncLabel}</span>
-            {lyric?.source && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{lyric.source}</span>
-              </>
-            )}
-            {lyric && !lyric.source && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="uppercase">{lyric.format}</span>
-              </>
-            )}
-          </div>
-          {lyric && (
-            <p className={`mt-0.5 truncate text-xs opacity-75 ${textMuted}`}>
-              {lyric.fileName}
-            </p>
+        <div className={`flex min-w-0 items-center gap-1.5 text-xs ${textMuted}`}>
+          <span className={`font-medium ${textPrimary}`}>Lyrics</span>
+          {lyric?.syncMode === 'word' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">Word</span>
+            </>
+          )}
+          {lyric?.syncMode === 'line' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">Synced</span>
+            </>
           )}
         </div>
 
-        <div className="relative flex flex-wrap items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center gap-1">
           {hasOtherLanguageLyrics && (
             <button
               type="button"
               onClick={toggleRomanization}
               aria-pressed={showRomanization}
-              className={`flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              aria-label="Toggle romanization"
+              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${
                 showRomanization
                   ? 'border-ev-accent/45 bg-ev-accent/15 text-ev-accent hover:bg-ev-accent/25'
                   : chipBg
               }`}
-              title="Show or hide pronunciation guide for non-Latin lyrics"
+              title="Romanize"
             >
               <Languages className="h-3.5 w-3.5" />
-              <span>Romanize</span>
             </button>
           )}
 
-          {/* Split Find Lyrics + Try Source Picker */}
+          {lyric && lyric.syncMode !== 'plain' && (
+            <button
+              type="button"
+              onClick={() => setShowOffsetBar((v) => !v)}
+              aria-pressed={showOffsetBar}
+              aria-label="Timing offset"
+              title="Timing offset"
+              className={`flex h-9 min-w-[36px] cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors ${
+                showOffsetBar || lyric.offsetMs !== 0
+                  ? 'border-ev-accent/45 bg-ev-accent/15 text-ev-accent'
+                  : chipBg
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {lyric.offsetMs !== 0 && (
+                <span className="font-mono-tabular">
+                  {lyric.offsetMs > 0 ? `+${lyric.offsetMs}` : lyric.offsetMs}
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* Split Find + Source Picker */}
           <div className="relative flex items-center">
             <button
               type="button"
               disabled={isFetchingOnlineLyrics}
               onClick={() => onFetchOnlineLyrics(track)}
-              className="flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-l-lg bg-ev-accent px-3 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
-              title={`Find lyrics using default source (${getLyricsSourceLabel(defaultLyricsSource)})`}
+              className="flex h-9 cursor-pointer items-center gap-1.5 rounded-l-lg bg-ev-accent px-2.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+              title={`Find lyrics (${getLyricsSourceLabel(defaultLyricsSource)})`}
             >
               {isFetchingOnlineLyrics ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Globe className="h-3.5 w-3.5" />
               )}
-              <span>{isFetchingOnlineLyrics ? 'Finding...' : 'Find Lyrics'}</span>
+              <span className="hidden sm:inline">{isFetchingOnlineLyrics ? 'Finding…' : 'Find'}</span>
             </button>
             <button
               ref={sourceTriggerRef}
               type="button"
               disabled={isFetchingOnlineLyrics}
               onClick={toggleSourceMenu}
-              aria-label="Choose online lyrics source"
+              aria-label="Lyrics source"
               aria-expanded={Boolean(sourceMenuAnchor)}
               aria-haspopup="menu"
-              title="Try a different online lyrics source"
-              className="flex min-h-[40px] min-w-[34px] cursor-pointer items-center justify-center rounded-r-lg border-l border-black/15 bg-ev-accent px-2 text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 shrink-0"
+              title="Sources"
+              className="flex h-9 w-7 cursor-pointer items-center justify-center rounded-r-lg border-l border-black/15 bg-ev-accent text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <ChevronDown
                 className={`h-3.5 w-3.5 transition-transform ${sourceMenuAnchor ? 'rotate-180' : ''}`}
@@ -1062,21 +1059,21 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className={`flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${chipBg}`}
-            title="Import .ttml, .lrc, .srt, or .txt lyric file"
+            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+            aria-label="Import lyrics"
+            title="Import"
           >
             <Upload className="h-3.5 w-3.5 text-ev-accent" />
-            <span>Import</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenSyncEditor}
-            className={`flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${chipBg}`}
-            title="Open manual Sync Lyrics studio"
+            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+            aria-label="Edit lyrics"
+            title="Edit"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
-            <span>Edit</span>
           </button>
 
           {lyric && (
@@ -1085,11 +1082,11 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                 ref={downloadTriggerRef}
                 type="button"
                 onClick={toggleDownloadMenu}
-                className={`flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
                 aria-label="Download lyrics"
                 aria-expanded={Boolean(downloadMenuAnchor)}
                 aria-haspopup="menu"
-                title="Download lyrics (.lrc, .ttml, .srt, .txt)"
+                title="Download"
               >
                 <Download className="h-3.5 w-3.5 text-ev-accent" />
               </button>
@@ -1097,9 +1094,9 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => onRemoveLyrics(track.id)}
-                className={`flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-lg border transition-colors hover:border-red-400/35 hover:bg-red-500/12 hover:text-red-400 ${chipBg}`}
+                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors hover:border-red-400/35 hover:bg-red-500/12 hover:text-red-400 ${chipBg}`}
                 aria-label="Remove lyrics"
-                title="Remove lyrics from track"
+                title="Remove"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -1110,52 +1107,49 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             <button
               type="button"
               onClick={onOpenFullscreenLyrics}
-              className={`flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${chipBg}`}
-              aria-label="Open fullscreen lyrics"
-              title="Fullscreen Lyrics"
+              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+              aria-label="Fullscreen lyrics"
+              title="Fullscreen"
             >
               <Maximize2 className="h-3.5 w-3.5 text-ev-accent" />
-              {!compact && <span>Fullscreen</span>}
             </button>
           )}
         </div>
       </div>
 
-      {/* Timing Offset Bar (when synced lyrics exist) */}
-      {lyric && lyric.syncMode !== 'plain' && (
+      {/* Collapsible Timing Offset Control (hidden by default to keep lyrics clean) */}
+      {lyric && lyric.syncMode !== 'plain' && showOffsetBar && (
         <div
-          className={`mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-2 ${
+          className={`mt-2 flex shrink-0 items-center justify-between gap-3 rounded-xl border px-3 py-1.5 ${
             cinemaMode ? 'border-white/[0.08] bg-black/25' : 'border-ev-border bg-ev-elevated/60'
           }`}
         >
-          <span className={`text-xs ${textMuted}`}>Timing offset</span>
+          <span className={`text-xs ${textMuted}`}>Offset</span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => onUpdateOffset(track.id, lyric.offsetMs - 200)}
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                 cinemaMode
                   ? 'bg-white/[0.08] text-[#F2EFEA] hover:bg-white/[0.16]'
                   : 'bg-ev-hover text-ev-text hover:opacity-80'
               }`}
-              aria-label="Earlier by 200 milliseconds"
-              title="-200 ms"
+              aria-label="-200 ms"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <span className={`font-mono-tabular min-w-[74px] text-center text-xs font-medium ${textPrimary}`}>
+            <span className={`font-mono-tabular min-w-[66px] text-center text-xs font-medium ${textPrimary}`}>
               {lyric.offsetMs > 0 ? `+${lyric.offsetMs}` : lyric.offsetMs} ms
             </span>
             <button
               type="button"
               onClick={() => onUpdateOffset(track.id, lyric.offsetMs + 200)}
-              className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                 cinemaMode
                   ? 'bg-white/[0.08] text-[#F2EFEA] hover:bg-white/[0.16]'
                   : 'bg-ev-hover text-ev-text hover:opacity-80'
               }`}
-              aria-label="Later by 200 milliseconds"
-              title="+200 ms"
+              aria-label="+200 ms"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -1163,9 +1157,8 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => onUpdateOffset(track.id, 0)}
-                className={`ml-1 flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors ${textMuted} hover:bg-ev-hover`}
-                aria-label="Reset timing offset"
-                title="Reset to 0 ms"
+                className={`ml-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${textMuted} hover:bg-ev-hover`}
+                aria-label="Reset offset"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </button>
@@ -1174,101 +1167,81 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
         </div>
       )}
 
-      {/* Online Lookup Active Banner */}
+      {/* Compact Online Lookup Status */}
       {isFetchingOnlineLyrics && (
-        <div className="mt-3 flex shrink-0 items-center gap-2.5 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3.5 py-2.5 text-xs font-medium text-ev-accent">
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-          <span>
-            {fetchingSourceLabel
-              ? `Searching ${fetchingSourceLabel} for lyrics...`
-              : `Searching ${getLyricsSourceLabel(defaultLyricsSource)} and backup sources...`}
-          </span>
+        <div className="mt-2.5 flex shrink-0 items-center gap-2 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3 py-2 text-xs font-medium text-ev-accent">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <span>{fetchingSourceLabel ? `${fetchingSourceLabel}…` : 'Searching…'}</span>
         </div>
       )}
 
       {/* Lyrics Body */}
       {!structuredLyric || structuredLyric.lines.length === 0 ? (
         <div className="ev-scroll min-h-0 flex-1 overflow-y-auto touch-pan-y px-2 py-5">
-          <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center text-center">
+          <div className="mx-auto flex min-h-full max-w-xs flex-col items-center justify-center text-center">
             <div
-              className={`mb-4 flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${borderClass} ${
+              className={`mb-3 flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border ${borderClass} ${
                 cinemaMode ? 'bg-white/[0.05]' : 'bg-ev-elevated'
               }`}
             >
               <FileText className="h-5 w-5 text-ev-accent" />
             </div>
-            <h4 className={`font-display text-lg font-semibold ${textPrimary}`}>
-              No lyrics stored for this track
+            <h4 className={`font-display text-base font-semibold ${textPrimary}`}>
+              No lyrics
             </h4>
-            <p className={`mt-1.5 max-w-sm text-sm ${textMuted}`}>
-              {failedSources.length > 0
-                ? `No match found on ${failedSources.map(getLyricsSourceLabel).join(', ')}. Try another source below — whichever works will be saved as your default.`
-                : `Fetch lyrics using your default source (${getLyricsSourceLabel(defaultLyricsSource)}), try another catalog below, or import a file.`}
-            </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            {failedSources.length > 0 && (
+              <p className={`mt-1 text-xs ${textMuted}`}>
+                No match on {failedSources.map(getLyricsSourceLabel).join(', ')}
+              </p>
+            )}
+            <div className="mt-4 flex items-center justify-center gap-2">
               <button
                 type="button"
                 disabled={isFetchingOnlineLyrics}
                 onClick={() => onFetchOnlineLyrics(track)}
-                className="flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl bg-ev-accent px-4 py-2 text-sm font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                className="flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-4 text-sm font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
               >
                 {isFetchingOnlineLyrics ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <Globe className="h-4 w-4" />
                 )}
-                {isFetchingOnlineLyrics
-                  ? 'Finding Lyrics...'
-                  : `Fetch via ${getLyricsSourceLabel(defaultLyricsSource)}`}
+                {isFetchingOnlineLyrics ? 'Finding…' : 'Find Lyrics'}
               </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className={`min-h-[44px] cursor-pointer rounded-xl border px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap ${chipBg}`}
+                className={`min-h-[42px] cursor-pointer rounded-xl border px-4 text-sm font-medium transition-colors whitespace-nowrap ${chipBg}`}
               >
-                Import File
+                Import
               </button>
             </div>
 
-            {/* Direct Source Switcher Buttons */}
-            <div className="mt-6 w-full max-w-sm pb-4">
-              <div className={`mb-2 text-xs font-medium ${textMuted}`}>
-                Or try a specific source
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {LYRICS_SOURCES.map((src) => {
-                  const isDefault = src.id === defaultLyricsSource;
-                  const didFail = failedSources.includes(src.id);
-                  return (
-                    <button
-                      key={src.id}
-                      type="button"
-                      disabled={isFetchingOnlineLyrics}
-                      onClick={() =>
-                        onFetchOnlineLyrics(track, {
-                          preferredSource: src.id,
-                          sourceOnly: true,
-                        })
-                      }
-                      className={`flex min-h-[46px] cursor-pointer flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                        isDefault
-                          ? 'border-ev-accent/45 bg-ev-accent/12 hover:bg-ev-accent/18'
-                          : chipBg
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-1 text-xs font-semibold">
-                        <span className={textPrimary}>{src.label}</span>
-                        {isDefault && (
-                          <span className="text-[10px] font-medium text-ev-accent">Default</span>
-                        )}
-                      </div>
-                      <span className={`w-full truncate text-[11px] ${textMuted}`}>
-                        {didFail ? 'No match · Retry' : src.supportsSync ? 'Synced' : 'Plain text'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Compact Source Picker */}
+            <div className="mt-5 grid w-full grid-cols-2 gap-1.5 pb-4">
+              {LYRICS_SOURCES.map((src) => {
+                const isDefault = src.id === defaultLyricsSource;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    disabled={isFetchingOnlineLyrics}
+                    onClick={() =>
+                      onFetchOnlineLyrics(track, {
+                        preferredSource: src.id,
+                        sourceOnly: true,
+                      })
+                    }
+                    className={`flex min-h-[40px] cursor-pointer items-center justify-center rounded-xl border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isDefault
+                        ? 'border-ev-accent/45 bg-ev-accent/12 text-ev-accent hover:bg-ev-accent/18'
+                        : `${chipBg} ${textPrimary}`
+                    }`}
+                  >
+                    {src.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -1308,18 +1281,10 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                 transform: sourceMenuAnchor.openUp ? 'translateY(-100%)' : undefined,
               }}
               onClick={(e) => e.stopPropagation()}
-              className="ev-scroll fixed z-[9991] max-h-[72dvh] w-[260px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl"
+              className="ev-scroll fixed z-[9991] max-h-[72dvh] w-[200px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl"
             >
-              <div className="px-2.5 py-1.5">
-                <div className="text-xs font-semibold text-ev-text">Try Lyrics Source</div>
-                <div className="mt-0.5 text-[11px] text-ev-muted">
-                  Working source is automatically saved as default
-                </div>
-              </div>
-              <div className="my-1 border-t border-ev-border" />
               {LYRICS_SOURCES.map((src) => {
                 const isDefault = src.id === defaultLyricsSource;
-                const didFail = failedSources.includes(src.id);
                 const isCurrentLyricSource = lyric?.sourceId === src.id;
                 return (
                   <button
@@ -1333,25 +1298,12 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                         sourceOnly: true,
                       });
                     }}
-                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-ev-hover"
+                    className="flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-ev-text">
-                        <span>{src.label}</span>
-                        {isDefault && (
-                          <span className="text-[11px] font-normal text-ev-accent">
-                            · Default
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-[11px] text-ev-muted">
-                        {didFail
-                          ? 'No match on last try · Retry'
-                          : isCurrentLyricSource
-                            ? 'Currently loaded'
-                            : src.description}
-                      </div>
-                    </div>
+                    <span className="truncate">
+                      {src.label}
+                      {isDefault && <span className="ml-1 text-[10px] text-ev-accent">· Default</span>}
+                    </span>
                     {isCurrentLyricSource && (
                       <Check className="h-3.5 w-3.5 shrink-0 text-ev-accent" />
                     )}
@@ -1369,9 +1321,9 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                     sourceOnly: false,
                   });
                 }}
-                className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-accent transition-colors hover:bg-ev-hover"
+                className="flex min-h-[38px] w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-accent transition-colors hover:bg-ev-hover"
               >
-                <span>Try All Sources (Auto)</span>
+                <span>Auto</span>
                 <Globe className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1398,17 +1350,14 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                 transform: downloadMenuAnchor.openUp ? 'translateY(-100%)' : undefined,
               }}
               onClick={(e) => e.stopPropagation()}
-              className="ev-scroll fixed z-[9991] max-h-[68dvh] w-[196px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl"
+              className="ev-scroll fixed z-[9991] max-h-[68dvh] w-[140px] overflow-y-auto rounded-xl border border-ev-border bg-ev-elevated p-1.5 text-ev-text shadow-2xl"
             >
-              <div className="px-2.5 py-1 text-[11px] font-medium text-ev-muted">
-                Download Lyrics
-              </div>
               {(
                 [
-                  { fmt: 'lrc', label: 'Synced LRC (.lrc)' },
-                  { fmt: 'ttml', label: 'Word TTML (.ttml)' },
-                  { fmt: 'srt', label: 'SubRip (.srt)' },
-                  { fmt: 'txt', label: 'Plain Text (.txt)' },
+                  { fmt: 'lrc', label: 'LRC' },
+                  { fmt: 'ttml', label: 'TTML' },
+                  { fmt: 'srt', label: 'SRT' },
+                  { fmt: 'txt', label: 'TXT' },
                 ] as Array<{ fmt: LyricDownloadFormat; label: string }>
               ).map((opt) => (
                 <button
@@ -1416,7 +1365,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                   type="button"
                   role="menuitem"
                   onClick={() => handleDownload(opt.fmt)}
-                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                  className="flex min-h-[38px] w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
                 >
                   <span>{opt.label}</span>
                   <Download className="h-3.5 w-3.5 text-ev-accent" />
