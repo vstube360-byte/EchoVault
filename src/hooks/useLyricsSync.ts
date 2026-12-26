@@ -1,0 +1,696 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import {
+  LyricRecord,
+  LyricsSourceId,
+  StorageBreakdown,
+  TrackRecord,
+} from '../types/music';
+import {
+  clearAllLyrics,
+  deleteLyric,
+  getStorageBreakdown,
+  saveLyric,
+  updateTrack,
+} from '../db/vaultDb';
+import { matchLyricToTrack, parseLyricsFile } from '../utils/lyricsParser';
+import {
+  fetchOnlineLyricsForTrack,
+  getDefaultLyricsSource,
+  getLyricsAutoFallback,
+  getLyricsSourceLabel,
+  getPreferWordLyrics,
+  saveDefaultLyricsSource,
+  saveLyricsAutoFallback,
+  savePreferWordLyrics,
+} from '../utils/onlineLyrics';
+import { enrichLyricRomanization, needsServerRomanization } from '../utils/romanize';
+import { updateLyricsQueueState, waitForUiIdle } from '../utils/backgroundStore';
+import {
+  getShowLyricsInMediaPlayer,
+  saveShowLyricsInMediaPlayer,
+} from '../utils/mediaSession';
+import { runWorkerFetchLyrics } from '../workers/backgroundClient';
+
+interface UseLyricsSyncOptions {
+  activeTracks: TrackRecord[];
+  lyricsMap: Record<string, LyricRecord>;
+  setLyricsMap: React.Dispatch<React.SetStateAction<Record<string, LyricRecord>>>;
+  lyricsMapRef: React.MutableRefObject<Record<string, LyricRecord>>;
+  tracksRef: React.MutableRefObject<TrackRecord[]>;
+  setTracks: React.Dispatch<React.SetStateAction<TrackRecord[]>>;
+  setStorageBreakdown: React.Dispatch<React.SetStateAction<StorageBreakdown>>;
+  currentTrack: TrackRecord | null;
+  isOnline: boolean;
+  isLoadingLibrary: boolean;
+  isMountedRef: React.MutableRefObject<boolean>;
+  refreshLibraryFromDb: () => Promise<TrackRecord[]>;
+  showToast: (text: string, tone?: 'info' | 'error') => void;
+}
+
+export function useLyricsSync({
+  activeTracks,
+  lyricsMap,
+  setLyricsMap,
+  lyricsMapRef,
+  tracksRef,
+  setTracks,
+  setStorageBreakdown,
+  currentTrack,
+  isOnline,
+  isLoadingLibrary,
+  isMountedRef,
+  refreshLibraryFromDb,
+  showToast,
+}: UseLyricsSyncOptions) {
+  const [defaultLyricsSource, setDefaultLyricsSource] = useState<LyricsSourceId>(() =>
+    getDefaultLyricsSource()
+  );
+  const [lyricsAutoFallback, setLyricsAutoFallback] = useState<boolean>(() =>
+    getLyricsAutoFallback()
+  );
+  const [preferWordLyrics, setPreferWordLyrics] = useState<boolean>(() =>
+    getPreferWordLyrics()
+  );
+  const [showLyricsInMediaPlayer, setShowLyricsInMediaPlayer] = useState<boolean>(() =>
+    getShowLyricsInMediaPlayer()
+  );
+  const [fetchingLyricsTrackId, setFetchingLyricsTrackId] = useState<string | null>(null);
+  const [fetchingLyricsSourceLabel, setFetchingLyricsSourceLabel] = useState<string | null>(null);
+  const [failedSourcesByTrack, setFailedSourcesByTrack] = useState<
+    Record<string, LyricsSourceId[]>
+  >({});
+  const [lyricsQueuePaused, setLyricsQueuePaused] = useState(false);
+  const [lyricsSyncTrigger, setLyricsSyncTrigger] = useState(0);
+
+  const autoLyricAttemptedRef = useRef<Set<string>>(new Set());
+  const autoLyricInFlightRef = useRef<Set<string>>(new Set());
+  const manualLyricInFlightRef = useRef<Set<string>>(new Set());
+  const lyricFetchSeqRef = useRef<Record<string, number>>({});
+  const romanizeCheckedRef = useRef<Set<string>>(new Set());
+  const batchAutoSyncRunningRef = useRef(false);
+  const lyricsQueuePausedRef = useRef(false);
+
+  const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
+  const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
+  const preferWordLyricsRef = useRef<boolean>(preferWordLyrics);
+  const showLyricsInMediaPlayerRef = useRef<boolean>(showLyricsInMediaPlayer);
+
+  lyricsQueuePausedRef.current = lyricsQueuePaused;
+  defaultLyricsSourceRef.current = defaultLyricsSource;
+  lyricsAutoFallbackRef.current = lyricsAutoFallback;
+  preferWordLyricsRef.current = preferWordLyrics;
+  showLyricsInMediaPlayerRef.current = showLyricsInMediaPlayer;
+
+  const handleSelectDefaultLyricsSource = useCallback(
+    (sourceId: LyricsSourceId) => {
+      setDefaultLyricsSource(sourceId);
+      defaultLyricsSourceRef.current = sourceId;
+      saveDefaultLyricsSource(sourceId);
+      showToast(`Default lyrics source set to ${getLyricsSourceLabel(sourceId)}.`);
+    },
+    [showToast]
+  );
+
+  const handleToggleLyricsAutoFallback = useCallback((enabled: boolean) => {
+    setLyricsAutoFallback(enabled);
+    lyricsAutoFallbackRef.current = enabled;
+    saveLyricsAutoFallback(enabled);
+  }, []);
+
+  const handleTogglePreferWordLyrics = useCallback((enabled: boolean) => {
+    setPreferWordLyrics(enabled);
+    preferWordLyricsRef.current = enabled;
+    savePreferWordLyrics(enabled);
+  }, []);
+
+  const handleToggleShowLyricsInMediaPlayer = useCallback((enabled: boolean) => {
+    setShowLyricsInMediaPlayer(enabled);
+    showLyricsInMediaPlayerRef.current = enabled;
+    saveShowLyricsInMediaPlayer(enabled);
+  }, []);
+
+  // Automatic Song Recognition + Multi-Source Online Lyrics (auto-saves working source as default)
+  const handleFetchOnlineLyrics = useCallback(
+    async (
+      track: TrackRecord,
+      options?: {
+        silent?: boolean;
+        preferredSource?: LyricsSourceId;
+        sourceOnly?: boolean;
+      }
+    ) => {
+      const targetSource = options?.preferredSource ?? defaultLyricsSourceRef.current;
+      const strictSingle =
+        typeof options?.sourceOnly === 'boolean'
+          ? options.sourceOnly
+          : !lyricsAutoFallbackRef.current;
+
+      if (!navigator.onLine) {
+        if (!options?.silent) {
+          showToast(
+            `Offline — connect to the internet once to fetch lyrics from ${getLyricsSourceLabel(targetSource)}.`,
+            'error'
+          );
+        }
+        return false;
+      }
+      if (options?.silent) {
+        if (
+          autoLyricInFlightRef.current.has(track.id) ||
+          manualLyricInFlightRef.current.has(track.id)
+        ) {
+          return false;
+        }
+      } else if (manualLyricInFlightRef.current.has(track.id)) {
+        return false;
+      }
+
+      const fetchSeq = (lyricFetchSeqRef.current[track.id] ?? 0) + 1;
+      lyricFetchSeqRef.current[track.id] = fetchSeq;
+
+      autoLyricAttemptedRef.current.add(track.id);
+      if (options?.silent) {
+        autoLyricInFlightRef.current.add(track.id);
+      } else {
+        manualLyricInFlightRef.current.add(track.id);
+        setFetchingLyricsTrackId(track.id);
+        setFetchingLyricsSourceLabel(
+          strictSingle
+            ? getLyricsSourceLabel(targetSource)
+            : `${getLyricsSourceLabel(targetSource)} & backup sources`
+        );
+      }
+      updateLyricsQueueState((prev) => ({
+        ...prev,
+        activeTrackId: track.id,
+        statusMap: { ...prev.statusMap, [track.id]: 'syncing' },
+      }));
+
+      try {
+        if (options?.silent) {
+          const wRes = await runWorkerFetchLyrics(track, {
+            preferredSource: targetSource,
+            sourceOnly: strictSingle,
+            preferWordLyrics: preferWordLyricsRef.current,
+          });
+          if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
+            return false;
+          }
+          if (wRes.updatedTrack) {
+            const finalized = wRes.updatedTrack;
+            setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
+          }
+          if (wRes.found && wRes.lyric) {
+            setLyricsMap((prev) => ({ ...prev, [track.id]: wRes.lyric! }));
+            if (wRes.sourceId && wRes.sourceId !== defaultLyricsSourceRef.current) {
+              setDefaultLyricsSource(wRes.sourceId);
+              defaultLyricsSourceRef.current = wRes.sourceId;
+              saveDefaultLyricsSource(wRes.sourceId);
+            }
+            updateLyricsQueueState((prev) => ({
+              ...prev,
+              statusMap: { ...prev.statusMap, [track.id]: 'saved' },
+            }));
+            return true;
+          }
+          updateLyricsQueueState((prev) => ({
+            ...prev,
+            statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+          }));
+          return false;
+        }
+
+        let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
+        let lastErr: unknown = null;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            result = await fetchOnlineLyricsForTrack(track, {
+              preferredSource: targetSource,
+              sourceOnly: strictSingle,
+              preferWordLyrics: preferWordLyricsRef.current,
+            });
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (attempt < 2 && isMountedRef.current && navigator.onLine) {
+              await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+            }
+          }
+        }
+        if (!result) {
+          throw lastErr instanceof Error ? lastErr : new Error('Failed to fetch online lyrics.');
+        }
+
+        let didUpdateTrackMeta = false;
+        let updatedTrackRecord: TrackRecord | null = null;
+
+        if (result.recognized) {
+          const isUnknownArtist =
+            !track.artist || /^unknown(\s+artist)?$/i.test(track.artist.trim());
+          const isGenericAlbum =
+            !track.album || /^local\s*import$/i.test(track.album.trim());
+
+          const resolvedArt = track.artworkUrl || result.recognized.artworkUrl;
+          const nextTrack: TrackRecord = {
+            ...track,
+            title:
+              isUnknownArtist && result.recognized.title
+                ? result.recognized.title
+                : track.title,
+            artist:
+              isUnknownArtist &&
+              result.recognized.artist &&
+              !/^unknown/i.test(result.recognized.artist)
+                ? result.recognized.artist
+                : track.artist,
+            album:
+              isGenericAlbum && result.recognized.album
+                ? result.recognized.album
+                : track.album,
+            artworkUrl: resolvedArt,
+            artworkBytes:
+              !track.artworkBytes && resolvedArt?.startsWith('data:')
+                ? new Blob([resolvedArt]).size
+                : track.artworkBytes,
+          };
+
+          if (
+            nextTrack.title !== track.title ||
+            nextTrack.artist !== track.artist ||
+            nextTrack.album !== track.album ||
+            nextTrack.artworkUrl !== track.artworkUrl
+          ) {
+            await updateTrack(nextTrack);
+            updatedTrackRecord = nextTrack;
+            didUpdateTrackMeta = true;
+          }
+        }
+
+        if (result.found && result.lyric) {
+          await saveLyric(result.lyric);
+          setLyricsMap((prev) => ({ ...prev, [track.id]: result.lyric! }));
+          setFailedSourcesByTrack((prev) => {
+            if (!prev[track.id]) return prev;
+            const copy = { ...prev };
+            delete copy[track.id];
+            return copy;
+          });
+
+          const switchedDefault =
+            Boolean(result.sourceId) && result.sourceId !== defaultLyricsSourceRef.current;
+          if (switchedDefault) {
+            setDefaultLyricsSource(result.sourceId);
+            defaultLyricsSourceRef.current = result.sourceId;
+            saveDefaultLyricsSource(result.sourceId);
+          }
+
+          updateLyricsQueueState((prev) => ({
+            ...prev,
+            statusMap: { ...prev.statusMap, [track.id]: 'saved' },
+          }));
+          if (didUpdateTrackMeta && updatedTrackRecord) {
+            const finalized = updatedTrackRecord;
+            setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
+          }
+          await refreshLibraryFromDb();
+          const lyricKind =
+            result.lyric.syncMode === 'word'
+              ? 'word-synced lyrics'
+              : result.lyric.syncMode === 'plain'
+                ? 'lyrics'
+                : 'synced lyrics';
+          showToast(
+            switchedDefault
+              ? `Saved ${lyricKind} via ${result.source} — set ${result.source} as your default source.`
+              : `Saved ${lyricKind} offline for "${
+                  result.recognized?.title || track.title
+                }" (${result.source}).`
+          );
+          return true;
+        }
+
+        if (didUpdateTrackMeta && updatedTrackRecord) {
+          const finalized = updatedTrackRecord;
+          setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
+          await refreshLibraryFromDb();
+        }
+        setFailedSourcesByTrack((prev) => {
+          const existing = prev[track.id] || [];
+          const merged = Array.from(
+            new Set([...existing, ...(result?.triedSources ?? [targetSource])])
+          );
+          return { ...prev, [track.id]: merged };
+        });
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
+        showToast(
+          result.instrumental
+            ? `"${track.title}" is marked as instrumental.`
+            : strictSingle
+              ? `No lyrics on ${getLyricsSourceLabel(targetSource)} for "${track.title}" — try another source.`
+              : `No lyrics found online for "${track.title}" — try another source or import a file.`
+        );
+        return false;
+      } catch (err) {
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
+        if (!options?.silent) {
+          const msg = err instanceof Error ? err.message : 'Failed to fetch online lyrics.';
+          showToast(msg, 'error');
+        }
+        return false;
+      } finally {
+        if (options?.silent) {
+          autoLyricInFlightRef.current.delete(track.id);
+        } else {
+          manualLyricInFlightRef.current.delete(track.id);
+          setFetchingLyricsTrackId((prev) => (prev === track.id ? null : prev));
+          setFetchingLyricsSourceLabel(null);
+        }
+        if (
+          !autoLyricInFlightRef.current.has(track.id) &&
+          !manualLyricInFlightRef.current.has(track.id)
+        ) {
+          updateLyricsQueueState((prev) =>
+            prev.activeTrackId === track.id ? { ...prev, activeTrackId: null } : prev
+          );
+        }
+      }
+    },
+    [isMountedRef, refreshLibraryFromDb, setLyricsMap, setTracks, showToast]
+  );
+
+  const hasLyricsMap = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    for (const id of Object.keys(lyricsMap)) {
+      map[id] = true;
+    }
+    return map;
+  }, [lyricsMap]);
+
+  const handleToggleLyricsQueuePause = useCallback(() => {
+    setLyricsQueuePaused((prev) => {
+      const next = !prev;
+      updateLyricsQueueState({ isPaused: next });
+      return next;
+    });
+  }, []);
+
+  const handleRetryMissingLyrics = useCallback(() => {
+    const missingIds: string[] = [];
+    for (const t of tracksRef.current) {
+      if (!t.isSample && !t.deletedAt && !lyricsMapRef.current[t.id]) {
+        autoLyricAttemptedRef.current.delete(t.id);
+        missingIds.push(t.id);
+      }
+    }
+    if (missingIds.length === 0) return;
+    updateLyricsQueueState((prev) => {
+      const nextStatus = { ...prev.statusMap };
+      for (const id of missingIds) {
+        nextStatus[id] = 'pending';
+      }
+      return { ...prev, statusMap: nextStatus, isPaused: false };
+    });
+    setLyricsQueuePaused(false);
+    setLyricsSyncTrigger((n) => n + 1);
+  }, [lyricsMapRef, tracksRef]);
+
+  // Automatically search and save lyrics offline in background worker (never blocks UI scroll/animations)
+  useEffect(() => {
+    if (isLoadingLibrary || !isOnline || activeTracks.length === 0) return;
+    if (lyricsQueuePaused) return;
+    if (batchAutoSyncRunningRef.current) return;
+
+    const hasPending = activeTracks.some(
+      (t) =>
+        !t.isSample &&
+        !lyricsMapRef.current[t.id] &&
+        !autoLyricAttemptedRef.current.has(t.id)
+    );
+    if (!hasPending) return;
+
+    batchAutoSyncRunningRef.current = true;
+    updateLyricsQueueState({ isSyncing: true });
+
+    (async () => {
+      let savedCount = 0;
+      try {
+        while (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
+          if (document.hidden) {
+            await new Promise<void>((resolve) => {
+              const onVis = () => {
+                if (!document.hidden) {
+                  document.removeEventListener('visibilitychange', onVis);
+                  resolve();
+                }
+              };
+              document.addEventListener('visibilitychange', onVis);
+            });
+          }
+          await waitForUiIdle();
+          if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
+
+          const nextTrack = tracksRef.current.find(
+            (t) =>
+              !t.isSample &&
+              !t.deletedAt &&
+              !lyricsMapRef.current[t.id] &&
+              !autoLyricAttemptedRef.current.has(t.id)
+          );
+          if (!nextTrack) break;
+          const ok = await handleFetchOnlineLyrics(nextTrack, { silent: true });
+          if (ok) savedCount++;
+          if (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+        }
+        if (isMountedRef.current) {
+          getStorageBreakdown()
+            .then((bd) => {
+              if (isMountedRef.current) setStorageBreakdown(bd);
+            })
+            .catch(() => {});
+        }
+        if (isMountedRef.current && savedCount > 0) {
+          showToast(
+            `Saved offline lyrics for ${savedCount} ${savedCount === 1 ? 'song' : 'songs'}.`
+          );
+        }
+      } finally {
+        batchAutoSyncRunningRef.current = false;
+        updateLyricsQueueState({ isSyncing: false, activeTrackId: null });
+      }
+    })();
+  }, [
+    isLoadingLibrary,
+    isOnline,
+    activeTracks,
+    lyricsQueuePaused,
+    lyricsSyncTrigger,
+    handleFetchOnlineLyrics,
+    isMountedRef,
+    lyricsMapRef,
+    setStorageBreakdown,
+    showToast,
+    tracksRef,
+  ]);
+
+  const handleImportSingleLyricFile = useCallback(
+    async (file: File, trackId: string) => {
+      const targetTrack = tracksRef.current.find((t) => t.id === trackId);
+      if (!targetTrack) return;
+
+      if (
+        /\.(mp3|wav|m4a|ogg|flac|aac|opus|webm|zip|png|jpg|jpeg|gif|webp|pdf)$/i.test(file.name)
+      ) {
+        showToast(
+          'Please select a lyric file (.lrc, .ttml, .yrc, .srt, .txt, or .xml).',
+          'error'
+        );
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        showToast('Lyric file is too large (maximum 5 MB).', 'error');
+        return;
+      }
+
+      try {
+        const rawText = await file.text();
+        if (!rawText.trim()) {
+          showToast('The selected lyric file is empty.', 'error');
+          return;
+        }
+        const parsed = parseLyricsFile(rawText, file.name, targetTrack.id, targetTrack.duration);
+        const enriched = await enrichLyricRomanization(parsed);
+        await saveLyric(enriched);
+        await refreshLibraryFromDb();
+        showToast(`Attached ${enriched.format.toUpperCase()} lyrics to "${targetTrack.title}".`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to parse lyric file.';
+        showToast(msg, 'error');
+      }
+    },
+    [refreshLibraryFromDb, showToast, tracksRef]
+  );
+
+  const handleBatchImportLyricFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const fileArray = Array.from(files);
+      let matchedCount = 0;
+
+      for (const file of fileArray) {
+        if (!/\.(ttml|lrc|yrc|srt|txt|xml)$/i.test(file.name)) continue;
+        if (file.size > 5 * 1024 * 1024) continue;
+        try {
+          const rawText = await file.text();
+          const probe = parseLyricsFile(rawText, file.name, '__probe__', 180);
+          const matchedTrack = matchLyricToTrack(file.name, probe.metadata, activeTracks);
+          if (matchedTrack) {
+            const finalRec = parseLyricsFile(
+              rawText,
+              file.name,
+              matchedTrack.id,
+              matchedTrack.duration
+            );
+            const enriched = await enrichLyricRomanization(finalRec);
+            await saveLyric(enriched);
+            matchedCount++;
+          }
+        } catch (err) {
+          console.error('Batch lyric parse error:', err);
+        }
+      }
+
+      if (matchedCount > 0) {
+        await refreshLibraryFromDb();
+        showToast(
+          `Matched and stored lyrics for ${matchedCount} ${matchedCount === 1 ? 'track' : 'tracks'}.`
+        );
+      } else {
+        showToast(
+          'No matching tracks found by ID or metadata. Attach lyrics directly from a track menu.',
+          'error'
+        );
+      }
+    },
+    [activeTracks, refreshLibraryFromDb, showToast]
+  );
+
+  const handleUpdateLyricOffset = useCallback(
+    async (trackId: string, offsetMs: number) => {
+      const existing = lyricsMap[trackId];
+      if (!existing) return;
+      const updated: LyricRecord = { ...existing, offsetMs, updatedAt: Date.now() };
+      setLyricsMap((prev) => ({ ...prev, [trackId]: updated }));
+      await saveLyric(updated);
+    },
+    [lyricsMap, setLyricsMap]
+  );
+
+  const handleRemoveLyrics = useCallback(
+    async (trackId: string) => {
+      await deleteLyric(trackId);
+      await refreshLibraryFromDb();
+      showToast('Lyrics removed from offline vault.');
+    },
+    [refreshLibraryFromDb, showToast]
+  );
+
+  const handleDeleteAllLyrics = useCallback(async () => {
+    const count = Object.keys(lyricsMapRef.current).length;
+    setLyricsQueuePaused(true);
+    lyricsQueuePausedRef.current = true;
+    autoLyricAttemptedRef.current.clear();
+    romanizeCheckedRef.current.clear();
+    lyricFetchSeqRef.current = {};
+    setFailedSourcesByTrack({});
+    setLyricsMap({});
+    updateLyricsQueueState({
+      isPaused: true,
+      isSyncing: false,
+      activeTrackId: null,
+      statusMap: {},
+    });
+    await clearAllLyrics();
+    await refreshLibraryFromDb();
+    showToast(
+      count > 0
+        ? `Deleted lyrics from all ${count} ${count === 1 ? 'song' : 'songs'}.`
+        : 'No stored lyrics to delete.'
+    );
+  }, [lyricsMapRef, refreshLibraryFromDb, setLyricsMap, showToast]);
+
+  const handleSaveManualLyrics = useCallback(
+    async (lyric: LyricRecord) => {
+      const enriched = await enrichLyricRomanization(lyric);
+      await saveLyric(enriched);
+      await refreshLibraryFromDb();
+      showToast('Synchronized lyrics saved offline.');
+    },
+    [refreshLibraryFromDb, showToast]
+  );
+
+  // Upgrade previously-cached non-Latin lyrics (e.g., Japanese Kanji) with server/offline romanization
+  useEffect(() => {
+    if (!currentTrack || !isOnline) return;
+    const existing = lyricsMap[currentTrack.id];
+    if (!existing) return;
+    const checkKey = `${existing.trackId}:${existing.updatedAt}`;
+    if (romanizeCheckedRef.current.has(checkKey)) return;
+    if (!needsServerRomanization(existing.lines)) {
+      romanizeCheckedRef.current.add(checkKey);
+      return;
+    }
+
+    romanizeCheckedRef.current.add(checkKey);
+    let cancelled = false;
+    enrichLyricRomanization(existing)
+      .then(async (enriched) => {
+        if (cancelled || enriched === existing) return;
+        romanizeCheckedRef.current.add(`${enriched.trackId}:${enriched.updatedAt}`);
+        await saveLyric(enriched);
+        if (!cancelled && isMountedRef.current) {
+          setLyricsMap((prev) => ({ ...prev, [enriched.trackId]: enriched }));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack, isOnline, lyricsMap, isMountedRef, setLyricsMap]);
+
+  return {
+    defaultLyricsSource,
+    lyricsAutoFallback,
+    preferWordLyrics,
+    showLyricsInMediaPlayer,
+    showLyricsInMediaPlayerRef,
+    fetchingLyricsTrackId,
+    fetchingLyricsSourceLabel,
+    failedSourcesByTrack,
+    setFailedSourcesByTrack,
+    hasLyricsMap,
+    autoLyricAttemptedRef,
+    handleSelectDefaultLyricsSource,
+    handleToggleLyricsAutoFallback,
+    handleTogglePreferWordLyrics,
+    handleToggleShowLyricsInMediaPlayer,
+    handleFetchOnlineLyrics,
+    handleToggleLyricsQueuePause,
+    handleRetryMissingLyrics,
+    handleImportSingleLyricFile,
+    handleBatchImportLyricFiles,
+    handleUpdateLyricOffset,
+    handleRemoveLyrics,
+    handleDeleteAllLyrics,
+    handleSaveManualLyrics,
+  };
+}

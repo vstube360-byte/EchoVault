@@ -6,11 +6,14 @@ import {
   Maximize2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
   SkipBack,
   SkipForward,
   X,
 } from 'lucide-react';
-import { LyricRecord, TrackRecord } from '../types/music';
+import { LyricRecord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
 import { ensureStructuredLyricRecord } from '../utils/lyricsParser';
@@ -32,10 +35,14 @@ interface FloatingLyricsMiniPlayerProps {
   audioRef: React.RefObject<HTMLAudioElement | null>;
   isPlaying: boolean;
   duration: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
   onSeek: (time: number) => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
   onClose: () => void;
   onExpandFullscreen: () => void;
 }
@@ -306,10 +313,14 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
   audioRef,
   isPlaying,
   duration,
+  shuffle,
+  repeatMode,
   onSeek,
   onTogglePlay,
   onPrev,
   onNext,
+  onToggleShuffle,
+  onCycleRepeat,
   onClose,
   onExpandFullscreen,
 }) => {
@@ -522,13 +533,13 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
               />
             ) : (
               <div className="flex min-h-[120px] flex-col items-center justify-center px-4 py-5 text-center">
-                <p className="text-sm font-medium text-white/75">No lyrics for this song yet</p>
+                <p className="text-sm font-medium text-white/75">No lyrics</p>
                 <button
                   type="button"
                   onClick={onExpandFullscreen}
                   className="mt-2.5 min-h-[38px] rounded-xl bg-white/14 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/22"
                 >
-                  Open Lyrics View
+                  Open Lyrics
                 </button>
               </div>
             )}
@@ -561,7 +572,22 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
               </span>
             </div>
 
-            <div className="mt-1 flex items-center justify-center gap-3">
+            <div className="mt-1 flex items-center justify-center gap-2">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.88 }}
+                onClick={onToggleShuffle}
+                aria-label="Toggle shuffle"
+                aria-pressed={shuffle}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                  shuffle
+                    ? 'bg-ev-accent/20 text-ev-accent'
+                    : 'text-white/65 hover:bg-white/12 hover:text-white'
+                }`}
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+              </motion.button>
+
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.86 }}
@@ -594,6 +620,24 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
                 className="flex h-10 w-10 items-center justify-center rounded-xl text-white/85 transition-colors hover:bg-white/12 hover:text-white"
               >
                 <SkipForward className="h-4 w-4 fill-current" />
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.88 }}
+                onClick={onCycleRepeat}
+                aria-label={`Repeat mode: ${repeatMode}`}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                  repeatMode !== 'off'
+                    ? 'bg-ev-accent/20 text-ev-accent'
+                    : 'text-white/65 hover:bg-white/12 hover:text-white'
+                }`}
+              >
+                {repeatMode === 'one' ? (
+                  <Repeat1 className="h-3.5 w-3.5" />
+                ) : (
+                  <Repeat className="h-3.5 w-3.5" />
+                )}
               </motion.button>
             </div>
           </div>
