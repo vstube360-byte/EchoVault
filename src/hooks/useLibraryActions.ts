@@ -151,23 +151,49 @@ export function useLibraryActions({
   const handleRenameTrack = useCallback(
     async (
       trackId: string,
-      updates: { title: string; artist: string; album: string }
+      updates: {
+        title: string;
+        artist: string;
+        album: string;
+        genre?: string;
+        year?: number;
+        artworkUrl?: string | null;
+        artworkBytes?: number;
+        dominantColor?: string;
+      }
     ) => {
       const target = tracksRef.current.find((t) => t.id === trackId);
       if (!target) return;
       const trimmedTitle = updates.title.trim();
       if (!trimmedTitle) return;
+      const nextArtworkUrl =
+        updates.artworkUrl === null
+          ? undefined
+          : updates.artworkUrl !== undefined
+            ? updates.artworkUrl
+            : target.artworkUrl;
+      const nextArtworkBytes =
+        updates.artworkUrl === null
+          ? undefined
+          : updates.artworkBytes !== undefined
+            ? updates.artworkBytes
+            : target.artworkBytes;
       const updated: TrackRecord = {
         ...target,
         title: trimmedTitle,
         artist: updates.artist.trim() || 'Unknown Artist',
         album: updates.album.trim() || 'Unknown Album',
+        genre: updates.genre !== undefined ? (updates.genre.trim() || undefined) : target.genre,
+        year: updates.year !== undefined ? updates.year : target.year,
+        artworkUrl: nextArtworkUrl,
+        artworkBytes: nextArtworkBytes,
+        dominantColor: updates.dominantColor || target.dominantColor,
       };
       await updateTrack(updated);
       setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
       setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
       setSyncEditorTrack((prev) => (prev?.id === trackId ? updated : prev));
-      showToast(`Renamed to "${updated.title}".`);
+      showToast(`Saved "${updated.title}".`);
     },
     [setQueue, setSyncEditorTrack, setTracks, showToast, tracksRef]
   );

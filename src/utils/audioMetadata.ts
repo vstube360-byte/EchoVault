@@ -214,13 +214,10 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
 const MAX_ARTWORK_DIM = 512;
 const MAX_ARTWORK_BYTES = 200 * 1024;
 
-async function optimizeArtworkBlob(blob: Blob): Promise<{ dataUrl: string; byteLength: number }> {
+export async function optimizeArtworkBlob(blob: Blob): Promise<{ dataUrl: string; byteLength: number }> {
   const rawDataUrl = await blobToDataUrl(blob);
-  if (typeof document === 'undefined' || blob.size <= MAX_ARTWORK_BYTES) {
-    // Still check dimensions only when oversized or potentially huge
-    if (blob.size <= 96 * 1024) {
-      return { dataUrl: rawDataUrl, byteLength: blob.size };
-    }
+  if (typeof document === 'undefined' || blob.size <= 96 * 1024) {
+    return { dataUrl: rawDataUrl, byteLength: blob.size };
   }
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -256,6 +253,322 @@ async function optimizeArtworkBlob(blob: Blob): Promise<{ dataUrl: string; byteL
   }
 }
 
+function parseUint32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+function readAscii(bytes: Uint8Array, start: number, len: number): string {
+  let out = '';
+  for (let i = 0; i < len && start + i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[start + i]);
+  }
+  return out;
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array | null {
+  try {
+    const bin = atob(b64.replace(/\s+/g, ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function parseFlacPictureBlock(bytes: Uint8Array): Promise<{ dataUrl: string; byteLength: number } | null> {
+  if (bytes.length < 32) return null;
+  let offset = 4; // skip picture type
+  const mimeLen = parseUint32BE(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+  offset += 4;
+  if (offset + mimeLen + 4 > bytes.length) return null;
+  const mime = readAscii(bytes, offset, mimeLen).toLowerCase();
+  offset += mimeLen;
+
+  const descLen = parseUint32BE(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+  offset += 4 + descLen + 16; // skip description + width/height/depth/colors
+  if (offset + 4 > bytes.length) return null;
+
+  const dataLen = parseUint32BE(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+  offset += 4;
+  if (dataLen <= 0 || offset + dataLen > bytes.length) return null;
+
+  const safeMime = mime && mime.startsWith('image/') ? mime : 'image/jpeg';
+  const imgBytes = bytes.slice(offset, offset + dataLen);
+  return optimizeArtworkBlob(new Blob([imgBytes], { type: safeMime }));
+}
+
+async function parseVorbisComments(bytes: Uint8Array, target: ParsedID3): Promise<void> {
+  if (bytes.length < 8) return;
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const vendorLen = parseUint32LE(bytes, 0);
+  let offset = 4 + vendorLen;
+  if (offset + 4 > bytes.length) return;
+  const count = Math.min(512, parseUint32LE(bytes, offset));
+  offset += 4;
+
+  for (let i = 0; i < count; i++) {
+    if (offset + 4 > bytes.length) break;
+    const len = parseUint32LE(bytes, offset);
+    offset += 4;
+    if (len <= 0 || offset + len > bytes.length) break;
+    const entry = decoder.decode(bytes.subarray(offset, offset + len));
+    offset += len;
+
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = entry.slice(0, eqIdx).trim().toUpperCase();
+    const val = entry.slice(eqIdx + 1).trim();
+    if (!val) continue;
+
+    if (key === 'TITLE' && !target.title) target.title = val;
+    else if (key === 'ARTIST' && !target.artist) target.artist = val;
+    else if (key === 'ALBUM' && !target.album) target.album = val;
+    else if (key === 'GENRE' && !target.genre) target.genre = val;
+    else if ((key === 'DATE' || key === 'YEAR') && !target.year) {
+      const y = parseInt(val.slice(0, 4), 10);
+      if (!Number.isNaN(y) && y > 1900 && y < 2100) target.year = y;
+    } else if (key === 'METADATA_BLOCK_PICTURE' && !target.artworkDataUrl) {
+      const decoded = decodeBase64ToBytes(val);
+      if (decoded) {
+        const pic = await parseFlacPictureBlock(decoded);
+        if (pic) {
+          target.artworkDataUrl = pic.dataUrl;
+          target.artworkBytes = pic.byteLength;
+        }
+      }
+    }
+  }
+}
+
+async function parseFlacTags(file: File): Promise<ParsedID3> {
+  const result: ParsedID3 = {};
+  const INITIAL_READ = 768 * 1024;
+  const MAX_READ = 6 * 1024 * 1024;
+  let bytes = new Uint8Array(await file.slice(0, Math.min(file.size, INITIAL_READ)).arrayBuffer());
+  if (bytes.length < 8 || readAscii(bytes, 0, 4) !== 'fLaC') return result;
+
+  let offset = 4;
+  for (let guard = 0; guard < 128 && offset + 4 <= bytes.length; guard++) {
+    const header = bytes[offset];
+    const isLast = (header & 0x80) !== 0;
+    const blockType = header & 0x7f;
+    const blockLen = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+    const payloadStart = offset + 4;
+    const payloadEnd = payloadStart + blockLen;
+
+    if (payloadEnd > bytes.length && payloadEnd <= MAX_READ && file.size > bytes.length) {
+      const readLen = Math.min(file.size, MAX_READ, Math.max(payloadEnd + 65536, bytes.length * 2));
+      bytes = new Uint8Array(await file.slice(0, readLen).arrayBuffer());
+    }
+    if (payloadEnd > bytes.length) break;
+
+    if (blockType === 4) {
+      await parseVorbisComments(bytes.subarray(payloadStart, payloadEnd), result);
+    } else if (blockType === 6 && !result.artworkDataUrl) {
+      const pic = await parseFlacPictureBlock(bytes.subarray(payloadStart, payloadEnd));
+      if (pic) {
+        result.artworkDataUrl = pic.dataUrl;
+        result.artworkBytes = pic.byteLength;
+      }
+    }
+
+    offset = payloadEnd;
+    if (isLast) break;
+  }
+  return result;
+}
+
+async function parseOggTags(file: File): Promise<ParsedID3> {
+  const result: ParsedID3 = {};
+  const MAX_READ = 2 * 1024 * 1024;
+  const bytes = new Uint8Array(await file.slice(0, Math.min(file.size, MAX_READ)).arrayBuffer());
+  if (bytes.length < 28 || readAscii(bytes, 0, 4) !== 'OggS') return result;
+
+  // Assemble logical packets for the first bitstream serial number
+  let offset = 0;
+  let targetSerial: number | null = null;
+  let currentPacket: number[] = [];
+  const packets: Uint8Array[] = [];
+
+  for (let page = 0; page < 128 && offset + 27 <= bytes.length && packets.length < 4; page++) {
+    if (readAscii(bytes, offset, 4) !== 'OggS') break;
+    const serial = parseUint32LE(bytes, offset + 14);
+    const segCount = bytes[offset + 26];
+    const segStart = offset + 27;
+    if (segStart + segCount > bytes.length) break;
+
+    let bodySize = 0;
+    for (let s = 0; s < segCount; s++) bodySize += bytes[segStart + s];
+    let bodyPos = segStart + segCount;
+    if (bodyPos + bodySize > bytes.length) break;
+
+    if (targetSerial === null) targetSerial = serial;
+    if (serial === targetSerial) {
+      for (let s = 0; s < segCount; s++) {
+        const lacing = bytes[segStart + s];
+        for (let i = 0; i < lacing; i++) {
+          currentPacket.push(bytes[bodyPos++]);
+        }
+        if (lacing < 255) {
+          packets.push(new Uint8Array(currentPacket));
+          currentPacket = [];
+        }
+      }
+    }
+    offset = segStart + segCount + bodySize;
+  }
+
+  for (const pkt of packets) {
+    if (pkt.length > 7 && pkt[0] === 0x03 && readAscii(pkt, 1, 6) === 'vorbis') {
+      await parseVorbisComments(pkt.subarray(7), result);
+      break;
+    }
+    if (pkt.length > 8 && readAscii(pkt, 0, 8) === 'OpusTags') {
+      await parseVorbisComments(pkt.subarray(8), result);
+      break;
+    }
+  }
+  return result;
+}
+
+function readMp4BoxSize(bytes: Uint8Array, offset: number, limit: number): { size: number; headerSize: number } | null {
+  if (offset + 8 > limit) return null;
+  const rawSize = parseUint32BE(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+  if (rawSize === 1) {
+    if (offset + 16 > limit) return null;
+    const hi = parseUint32BE(bytes[offset + 8], bytes[offset + 9], bytes[offset + 10], bytes[offset + 11]);
+    const lo = parseUint32BE(bytes[offset + 12], bytes[offset + 13], bytes[offset + 14], bytes[offset + 15]);
+    const full = hi * 0x100000000 + lo;
+    if (!Number.isSafeInteger(full) || full < 16) return null;
+    return { size: full, headerSize: 16 };
+  }
+  if (rawSize === 0) return { size: limit - offset, headerSize: 8 };
+  if (rawSize < 8) return null;
+  return { size: rawSize, headerSize: 8 };
+}
+
+function findMp4Box(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  targetType: string
+): { start: number; end: number; headerSize: number } | null {
+  let offset = start;
+  while (offset + 8 <= end) {
+    const info = readMp4BoxSize(bytes, offset, end);
+    if (!info || offset + info.size > end) break;
+    const type = readAscii(bytes, offset + 4, 4);
+    if (type === targetType) {
+      return { start: offset, end: offset + info.size, headerSize: info.headerSize };
+    }
+    offset += info.size;
+  }
+  return null;
+}
+
+async function parseMp4Tags(file: File): Promise<ParsedID3> {
+  const result: ParsedID3 = {};
+  const MAX_MOOV_BYTES = 8 * 1024 * 1024;
+  // Walk top-level boxes using small header reads so moov at end of large M4A files still works
+  let fileOffset = 0;
+  let moovOffset = -1;
+  let moovLength = 0;
+
+  for (let guard = 0; guard < 64 && fileOffset + 8 <= file.size; guard++) {
+    const hdr = new Uint8Array(await file.slice(fileOffset, Math.min(file.size, fileOffset + 16)).arrayBuffer());
+    const info = readMp4BoxSize(hdr, 0, hdr.length);
+    if (!info) break;
+    const type = readAscii(hdr, 4, 4);
+    if (guard === 0 && type !== 'ftyp') return result;
+    if (type === 'moov') {
+      moovOffset = fileOffset + info.headerSize;
+      moovLength = Math.min(info.size - info.headerSize, MAX_MOOV_BYTES);
+      break;
+    }
+    if (info.size === 0) break;
+    fileOffset += info.size;
+  }
+
+  if (moovOffset < 0 || moovLength <= 0) return result;
+  const moovBytes = new Uint8Array(
+    await file.slice(moovOffset, Math.min(file.size, moovOffset + moovLength)).arrayBuffer()
+  );
+
+  const udta = findMp4Box(moovBytes, 0, moovBytes.length, 'udta');
+  if (!udta) return result;
+  const meta = findMp4Box(moovBytes, udta.start + udta.headerSize, udta.end, 'meta');
+  if (!meta) return result;
+  // MP4 meta box is a FullBox: 4 bytes version+flags before children
+  const metaChildrenStart = meta.start + meta.headerSize + 4;
+  if (metaChildrenStart >= meta.end) return result;
+  const ilst = findMp4Box(moovBytes, metaChildrenStart, meta.end, 'ilst');
+  if (!ilst) return result;
+
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let offset = ilst.start + ilst.headerSize;
+  while (offset + 8 <= ilst.end) {
+    const itemInfo = readMp4BoxSize(moovBytes, offset, ilst.end);
+    if (!itemInfo || offset + itemInfo.size > ilst.end) break;
+    const atomBytes = moovBytes.subarray(offset + 4, offset + 8);
+    const atomKey = String.fromCharCode(atomBytes[0], atomBytes[1], atomBytes[2], atomBytes[3]);
+    const dataBox = findMp4Box(moovBytes, offset + itemInfo.headerSize, offset + itemInfo.size, 'data');
+
+    if (dataBox && dataBox.end - dataBox.start >= dataBox.headerSize + 8) {
+      const ds = dataBox.start + dataBox.headerSize;
+      const typeFlag = parseUint32BE(moovBytes[ds], moovBytes[ds + 1], moovBytes[ds + 2], moovBytes[ds + 3]);
+      const payload = moovBytes.subarray(ds + 8, dataBox.end);
+
+      if (atomKey === '\u00a9nam' && !result.title && (typeFlag === 1 || typeFlag === 0)) {
+        result.title = decoder.decode(payload).trim();
+      } else if (atomKey === '\u00a9ART' && !result.artist && (typeFlag === 1 || typeFlag === 0)) {
+        result.artist = decoder.decode(payload).trim();
+      } else if (atomKey === '\u00a9alb' && !result.album && (typeFlag === 1 || typeFlag === 0)) {
+        result.album = decoder.decode(payload).trim();
+      } else if (atomKey === '\u00a9gen' && !result.genre && (typeFlag === 1 || typeFlag === 0)) {
+        result.genre = decoder.decode(payload).trim();
+      } else if (atomKey === '\u00a9day' && !result.year && (typeFlag === 1 || typeFlag === 0)) {
+        const y = parseInt(decoder.decode(payload).trim().slice(0, 4), 10);
+        if (!Number.isNaN(y) && y > 1900 && y < 2100) result.year = y;
+      } else if (atomKey === 'covr' && !result.artworkDataUrl && payload.length > 16) {
+        const mime = typeFlag === 14 ? 'image/png' : typeFlag === 27 ? 'image/bmp' : 'image/jpeg';
+        const optimized = await optimizeArtworkBlob(new Blob([payload.slice()], { type: mime }));
+        result.artworkDataUrl = optimized.dataUrl;
+        result.artworkBytes = optimized.byteLength;
+      }
+    }
+    offset += itemInfo.size;
+  }
+
+  return result;
+}
+
+async function parseAudioTags(file: File): Promise<ParsedID3> {
+  const head = new Uint8Array(await file.slice(0, Math.min(file.size, 12)).arrayBuffer());
+  if (head.length >= 4) {
+    if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) {
+      return parseId3v2Tags(file);
+    }
+    const magic = readAscii(head, 0, 4);
+    if (magic === 'fLaC') {
+      return parseFlacTags(file);
+    }
+    if (magic === 'OggS') {
+      return parseOggTags(file);
+    }
+    if (head.length >= 8 && readAscii(head, 4, 4) === 'ftyp') {
+      return parseMp4Tags(file);
+    }
+  }
+  return {};
+}
+
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -265,16 +578,20 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function parseFilenameFallback(fileName: string): { title: string; artist: string } {
-  const base = fileName.replace(/\.[^/.]+$/, '').replace(/_/g, ' ').trim();
+export function parseFilenameFallback(fileName: string): { title: string; artist: string } {
+  const base = fileName
+    .replace(/\.[^/.]+$/, '')
+    .replace(/_/g, ' ')
+    .replace(/^\d+\s*[-–—.]\s*/, '')
+    .trim();
   // Match "Artist - Title"
   const dashSplit = base.split(/\s+[-–—]\s+/);
   if (dashSplit.length >= 2) {
-    const artist = dashSplit[0].replace(/^\d+[\s.-]+/, '').trim();
+    const artist = dashSplit[0].trim();
     const title = dashSplit.slice(1).join(' - ').trim();
     if (artist && title) return { artist, title };
   }
-  const cleanTitle = base.replace(/^\d+[\s.-]+/, '').trim() || 'Untitled Track';
+  const cleanTitle = base.replace(/^\d+\s+/, '').trim() || 'Untitled Track';
   return { artist: 'Unknown Artist', title: cleanTitle };
 }
 
@@ -361,7 +678,7 @@ export function extractDominantColorFromImage(imageUrl: string): Promise<string 
 
 export async function createTrackFromFile(file: File): Promise<TrackRecord> {
   const [id3, duration] = await Promise.all([
-    parseId3v2Tags(file).catch(() => ({} as ParsedID3)),
+    parseAudioTags(file).catch(() => ({} as ParsedID3)),
     extractAudioDuration(file),
   ]);
 

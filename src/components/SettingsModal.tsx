@@ -9,6 +9,7 @@ import { LyricsSourcesSection } from './settings/LyricsSourcesSection';
 import { ImportExportSection } from './settings/ImportExportSection';
 import { BackgroundQueuesSection } from './settings/BackgroundQueuesSection';
 import { AppearanceSection } from './settings/AppearanceSection';
+import { AboutLegalSection } from './settings/AboutLegalSection';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -239,6 +240,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onToggleCombineCircleAndLyrics={onToggleCombineCircleAndLyrics}
             onToggleShowLyricsInMediaPlayer={onToggleShowLyricsInMediaPlayer}
           />
+
+          <hr className="border-ev-border" />
+
+          <AboutLegalSection />
         </div>
 
         <div className="flex items-center justify-end border-t border-ev-border bg-ev-sidebar px-6 py-3.5">

@@ -474,7 +474,13 @@ export const AnimatedWordTrack: React.FC<AnimatedWordTrackProps> = ({
                   ? settleDecay * (0.35 + 0.65 * (charIdx / denom)) * 0.6
                   : springEnvelope(charP);
 
-                const charLiftY = -(physics.maxLiftPx * charEnv);
+                const charBob =
+                  !isSettling && physics.bobPx > 0
+                    ? Math.sin((effectiveTime - word.startTime) * 7.2 + charIdx * 0.68) *
+                      physics.bobPx *
+                      charEnv
+                    : 0;
+                const charLiftY = -(physics.maxLiftPx * charEnv) + charBob;
                 const charScale = 1 + physics.maxScaleDelta * charEnv;
                 const transform =
                   Math.abs(charLiftY) > 0.05 || Math.abs(charScale - 1) > 0.002

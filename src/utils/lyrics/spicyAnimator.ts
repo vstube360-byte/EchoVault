@@ -32,7 +32,11 @@ export const LONG_WORD_CHAR_THRESHOLD_SEC = 0.55;
 
 export interface SpicyWordPhysics {
   isLongHeld: boolean;
+  /** Normalized slowness intensity (0 for fast words, ramping smoothly past 1 for very long held notes). */
+  slowIntensity: number;
   maxLiftPx: number;
+  /** Vertical up-and-down wave bob amplitude in px for active sustained characters. */
+  bobPx: number;
   maxScaleDelta: number;
   settleWindowSec: number;
   waveStagger: number;
@@ -66,23 +70,32 @@ export function getSpicyWordPhysics(
   if (!isLongHeld) {
     return {
       isLongHeld: false,
+      slowIntensity: 0,
       maxLiftPx: 0,
+      bobPx: 0,
       maxScaleDelta: 0,
       settleWindowSec: 0,
       waveStagger: 0,
     };
   }
 
-  const durFactor = Math.min(1.4, Math.max(0.75, wordDur / 0.72));
-  const baseLift = isPrimaryMain ? (compact ? 1.8 : 3.6) : compact ? 1.0 : 2.1;
-  const baseScale = isPrimaryMain ? (compact ? 0.036 : 0.065) : compact ? 0.02 : 0.036;
+  // Smooth continuous ramp starting right at 0 so moderately slow words move gently
+  // and very slow/sustained notes rise and ripple noticeably more.
+  const rawSlow = Math.min(1.3, Math.max(0, (wordDur - LONG_WORD_CHAR_THRESHOLD_SEC) / 2.25));
+  const slowIntensity = Math.pow(rawSlow, 0.8);
+
+  const fullLift = isPrimaryMain ? (compact ? 4.4 : 9.0) : compact ? 2.6 : 5.0;
+  const fullScale = isPrimaryMain ? (compact ? 0.055 : 0.11) : compact ? 0.032 : 0.062;
+  const fullBob = isPrimaryMain ? (compact ? 0.9 : 2.2) : compact ? 0.5 : 1.1;
 
   return {
     isLongHeld: true,
-    maxLiftPx: baseLift * durFactor,
-    maxScaleDelta: baseScale * Math.min(1.25, 0.65 + durFactor * 0.35),
-    settleWindowSec: Math.min(0.24, Math.max(0.1, wordDur * 0.28)),
-    waveStagger: wordDur > 0.9 ? 0.62 : 0.52,
+    slowIntensity,
+    maxLiftPx: fullLift * slowIntensity,
+    bobPx: fullBob * Math.max(0, slowIntensity - 0.12),
+    maxScaleDelta: fullScale * slowIntensity,
+    settleWindowSec: Math.min(0.36, 0.1 + slowIntensity * 0.22),
+    waveStagger: Math.min(0.72, 0.38 + slowIntensity * 0.28),
   };
 }
 

@@ -1,12 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Pencil, X } from 'lucide-react';
+import { Check, ImagePlus, Pencil, Trash2, X } from 'lucide-react';
 import { TrackRecord } from '../types/music';
+import { extractDominantColorFromImage, optimizeArtworkBlob } from '../utils/audioMetadata';
 import { ArtworkTile } from './ArtworkTile';
+
+export interface TrackMetadataUpdates {
+  title: string;
+  artist: string;
+  album: string;
+  genre?: string;
+  year?: number;
+  artworkUrl?: string | null;
+  artworkBytes?: number;
+  dominantColor?: string;
+}
 
 interface RenameTrackModalProps {
   track: TrackRecord;
-  onSave: (trackId: string, updates: { title: string; artist: string; album: string }) => Promise<void>;
+  onSave: (trackId: string, updates: TrackMetadataUpdates) => Promise<void>;
   onClose: () => void;
 }
 
@@ -18,9 +30,16 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
   const [title, setTitle] = useState(track.title);
   const [artist, setArtist] = useState(track.artist);
   const [album, setAlbum] = useState(track.album);
+  const [genre, setGenre] = useState(track.genre || '');
+  const [year, setYear] = useState(track.year ? String(track.year) : '');
+  const [artworkPreview, setArtworkPreview] = useState<string | undefined>(track.artworkUrl);
+  const [artworkBytes, setArtworkBytes] = useState<number | undefined>(track.artworkBytes);
+  const [artworkChanged, setArtworkChanged] = useState(false);
+  const [dominantColor, setDominantColor] = useState(track.dominantColor);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const artInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const input = titleInputRef.current;
@@ -41,6 +60,37 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
 
+  const handleArtworkFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please choose a JPEG, PNG, or WebP image file.');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setError('Cover image must be under 15 MB.');
+      return;
+    }
+    setError(null);
+    try {
+      const optimized = await optimizeArtworkBlob(file);
+      setArtworkPreview(optimized.dataUrl);
+      setArtworkBytes(optimized.byteLength);
+      setArtworkChanged(true);
+      const sampled = await extractDominantColorFromImage(optimized.dataUrl);
+      if (sampled) setDominantColor(sampled);
+    } catch {
+      setError('Could not read the selected image.');
+    }
+  };
+
+  const handleRemoveArtwork = () => {
+    setArtworkPreview(undefined);
+    setArtworkBytes(undefined);
+    setArtworkChanged(true);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
@@ -50,6 +100,17 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
       return;
     }
 
+    let parsedYear: number | undefined;
+    const trimmedYear = year.trim();
+    if (trimmedYear) {
+      const num = parseInt(trimmedYear, 10);
+      if (Number.isNaN(num) || num < 1900 || num > 2100) {
+        setError('Enter a valid 4-digit year (1900–2100).');
+        return;
+      }
+      parsedYear = num;
+    }
+
     setError(null);
     setIsSaving(true);
     try {
@@ -57,6 +118,15 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
         title: trimmedTitle,
         artist: artist.trim() || 'Unknown Artist',
         album: album.trim() || 'Unknown Album',
+        genre: genre.trim(),
+        year: parsedYear,
+        ...(artworkChanged
+          ? {
+              artworkUrl: artworkPreview ?? null,
+              artworkBytes,
+              dominantColor,
+            }
+          : {}),
       });
       onClose();
     } catch {
@@ -88,11 +158,11 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <ArtworkTile
-              src={track.artworkUrl}
+              src={artworkPreview}
               alt={`${track.title} cover art`}
-              dominantColor={track.dominantColor}
+              dominantColor={dominantColor}
               iconSize="sm"
-              className="h-12 w-12 shrink-0 rounded-xl shadow-md"
+              className="h-14 w-14 shrink-0 rounded-xl shadow-md"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -101,25 +171,53 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
                   id="rename-track-heading"
                   className="font-display text-lg font-bold tracking-tight text-ev-text"
                 >
-                  Rename Song
+                  Edit Song Info
                 </h2>
               </div>
               <p className="truncate text-xs text-ev-muted">
-                {track.format} · Updates immediately in your offline vault
+                {track.format} · Saved locally in your offline vault
               </p>
+              <div className="mt-1.5 flex items-center gap-2">
+                <input
+                  ref={artInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={handleArtworkFile}
+                />
+                <button
+                  type="button"
+                  onClick={() => artInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-ev-border bg-ev-surface px-2.5 py-1 text-[11px] font-medium text-ev-text transition-colors hover:bg-ev-hover"
+                >
+                  <ImagePlus className="h-3 w-3 text-ev-accent" />
+                  {artworkPreview ? 'Change Cover' : 'Add Cover'}
+                </button>
+                {artworkPreview && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveArtwork}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/25 px-2 py-1 text-[11px] font-medium text-red-400 transition-colors hover:bg-red-500/12"
+                    aria-label="Remove cover art"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Remove
+                  </button>
+                )}
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close rename dialog"
+            aria-label="Close edit song dialog"
             className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
           <div>
             <label
               htmlFor="rename-song-title"
@@ -140,11 +238,6 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
               maxLength={200}
               className="w-full rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2.5 text-sm font-medium text-ev-text placeholder:text-ev-muted/60 focus:border-ev-accent focus:outline-none focus:ring-2 focus:ring-ev-accent/25"
             />
-            {error && (
-              <p className="mt-1.5 text-xs font-medium text-red-400" role="alert">
-                {error}
-              </p>
-            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -185,6 +278,54 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="rename-song-genre"
+                className="mb-1.5 block text-xs font-medium text-ev-muted"
+              >
+                Genre
+              </label>
+              <input
+                id="rename-song-genre"
+                type="text"
+                value={genre}
+                onChange={(e) => setGenre(e.target.value)}
+                placeholder="Optional (e.g. Indie, Pop)"
+                maxLength={80}
+                className="w-full rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2.5 text-sm text-ev-text placeholder:text-ev-muted/60 focus:border-ev-accent focus:outline-none focus:ring-2 focus:ring-ev-accent/25"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="rename-song-year"
+                className="mb-1.5 block text-xs font-medium text-ev-muted"
+              >
+                Year
+              </label>
+              <input
+                id="rename-song-year"
+                type="text"
+                inputMode="numeric"
+                value={year}
+                onChange={(e) => {
+                  setYear(e.target.value.replace(/[^\d]/g, '').slice(0, 4));
+                  if (error) setError(null);
+                }}
+                placeholder="Optional (e.g. 2024)"
+                maxLength={4}
+                className="w-full rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2.5 text-sm text-ev-text placeholder:text-ev-muted/60 focus:border-ev-accent focus:outline-none focus:ring-2 focus:ring-ev-accent/25 tabular-nums"
+              />
+            </div>
+          </div>
+
+          {error && (
+            <p className="text-xs font-medium text-red-400" role="alert">
+              {error}
+            </p>
+          )}
+
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
@@ -199,7 +340,7 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
               className="flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-5 py-2 text-sm font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Check className="h-4 w-4" />
-              {isSaving ? 'Saving…' : 'Save Name'}
+              {isSaving ? 'Saving…' : 'Save Changes'}
             </button>
           </div>
         </form>

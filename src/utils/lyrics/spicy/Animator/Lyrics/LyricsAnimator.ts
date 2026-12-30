@@ -91,7 +91,22 @@ function getRefreshedFloat(startTime: number, position: number): number {
   return getRefreshedLift(position - startTime);
 }
 
-const refreshedLiftOffset = (lift: number) => -RefreshedLift.Em * lift;
+export const SLOW_WORD_MOTION_THRESHOLD_MS = 550;
+
+/**
+ * Maps word duration (ms) to a smooth motion multiplier:
+ * - Fast words (< 550ms) return 0 so characters stay completely still.
+ * - Slow/held words ramp continuously (up to ~1.35 for very long notes)
+ *   so how slow a word is sung directly drives its vertical travel, bob, scale, and glow.
+ */
+export function getSlowWordMotionFactor(durationMs: number): number {
+  if (durationMs < SLOW_WORD_MOTION_THRESHOLD_MS) return 0;
+  const norm = Clamp((durationMs - SLOW_WORD_MOTION_THRESHOLD_MS) / 2250, 0, 1.35);
+  return Math.pow(norm, 0.82);
+}
+
+const refreshedLiftOffset = (lift: number, slowFactor = 1) =>
+  slowFactor <= 0 ? 0 : -RefreshedLift.Em * (0.45 + 1.65 * slowFactor) * lift;
 
 function getWordBloomEnvelope(startTime: number, endTime: number, position: number): number {
   const dur = Math.max(120, endTime - startTime);
@@ -183,10 +198,13 @@ function getRefreshedFlame(
   const E = RefreshedEmphasis;
   const n = Math.max(1, letters.length);
   const duration = strength.Duration;
+  const slowFactor = getSlowWordMotionFactor(duration);
+  if (slowFactor <= 0) return FlameBefore;
+
   const phase = Math.min(duration, E.MaxPhaseMs);
   const stagger = Math.min((E.Stagger * duration) / n, E.MaxStaggerMs);
   const holdMs = (2 * duration) / n;
-  const peak = E.Scale * (Clamp(duration / E.FromMs, 1, E.ToMs / E.FromMs) - 1);
+  const peak = E.Scale * Clamp(slowFactor * 1.25, 0, 1.55);
   const held = emphasisEase(Math.min(1, holdMs / phase));
   const elapsed = position - (letters[0]?.StartTime ?? 0);
   if (elapsed <= 0) return FlameBefore;
@@ -198,25 +216,36 @@ function getRefreshedFlame(
   const y: number[] = [];
   const moving: boolean[] = [];
   const reduceMotion = _reducedMotion();
-  const isLongHeld = duration >= 1100;
+  const baseLiftEm = RefreshedLift.Em * (0.45 + 1.65 * slowFactor);
+  // Up-and-down wave bob grows noticeably with how slow the word is sung
+  const waveAmpEm = !reduceMotion && slowFactor > 0.08 ? 0.042 * slowFactor : 0;
+  const vibratoScaleAmp = !reduceMotion && slowFactor > 0.15 ? 0.024 * slowFactor : 0;
+
   for (let i = 0; i < n; i++) {
     const at = elapsed - i * stagger;
     let amount = 0;
     if (at > 0 && at < holdMs) amount = emphasisEase(Math.min(1, at / phase));
     else if (at >= holdMs) amount = held * (1 - emphasisEase(Math.min(1, (at - holdMs) / phase)));
-    // Subtle organic vibrato breath on sustained notes while actively held
-    const vibrato =
-      !reduceMotion && isLongHeld && at > 80 && at < holdMs + phase * 0.6
-        ? Math.sin((at - 80) * 0.011 + i * 0.55) * 0.016 * amount
+
+    const waveOsc =
+      waveAmpEm > 0 && at > 40 && at < holdMs + phase * 0.85
+        ? Math.sin((at - 40) * 0.0095 + i * 0.65) * amount
         : 0;
     const lift = getRefreshedLift(at);
-    scale.push(1 + peak * amount + vibrato * 0.8);
-    glow.push(Clamp(E.GlowAlpha * amount + Math.abs(vibrato) * 3.5, 0, 0.82));
-    y.push(-RefreshedLift.Em * lift + vibrato * 0.45);
+    scale.push(1 + peak * amount + waveOsc * vibratoScaleAmp);
+    glow.push(
+      Clamp(
+        E.GlowAlpha * (0.5 + 0.65 * slowFactor) * amount + Math.abs(waveOsc) * 0.18 * slowFactor,
+        0,
+        0.88
+      )
+    );
+    y.push(reduceMotion ? 0 : -baseLiftEm * lift * amount + waveOsc * waveAmpEm);
     moving.push(at < holdMs + phase || lift < 1);
   }
 
-  // Push neighboring letters outward gently from the center of the word (clamped to prevent colliding with adjacent words)
+  // Push neighboring letters outward proportionally to slowness-scaled swell
+  const maxPushEm = Clamp(0.06 + slowFactor * 0.075, 0.06, 0.14);
   const widths = getLetterWidthsEm(letters);
   const half = scale.map((s, i) => ((s - 1) * (widths[i] ?? 0)) / 2);
   const x: number[] = Array.from({ length: n }, () => 0);
@@ -228,13 +257,13 @@ function getRefreshedFlame(
     let push = half[i];
     if (i + 1 <= middle) push += half[i + 1];
     if (i + 1 < middle) push += Math.abs(x[i + 1]);
-    x[i] = Clamp(-push / 2, -0.09, 0);
+    x[i] = Clamp(-push / 2, -maxPushEm, 0);
   }
   for (let i = rightStart; i < n; i++) {
     let push = half[i];
     if (i - 1 >= middle) push += half[i - 1];
     if (i - 1 > middle) push += Math.abs(x[i - 1]);
-    x[i] = Clamp(push / 2, 0, 0.09);
+    x[i] = Clamp(push / 2, 0, maxPushEm);
   }
 
   return { Scale: scale, X: x, Y: y, Glow: glow, Moving: moving };
@@ -678,7 +707,7 @@ function stepRefreshedLetter(
   const E = RefreshedEmphasis;
   const scale = flame.Scale[index] ?? 1;
   const x = flame.X[index] ?? 0;
-  const y = (flame.Y[index] ?? -RefreshedLift.Em * (flame.Rest ?? 0)) * liftScale;
+  const y = (flame.Y[index] ?? 0) * liftScale;
   const glow = flame.Glow[index] ?? 0;
   const moving = flame.Moving[index] ?? false;
 
@@ -764,19 +793,29 @@ function animateRomWords(
 
     setStyleIfChanged(el, '--SLM_GradientPosition', `${grad.toFixed(2)}%`, 0.3, grad);
 
-    const lift = getRefreshedFloat(word.StartTime, position);
-    const ty = -0.052 * lift * liftScale;
-    const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, position) * liftScale;
-    const scale = reduceMotion ? 1 : 1 + (word.BGWord ? 0.025 : 0.042) * bloom;
-    const glow = Clamp(bloom * (word.BGWord ? 0.24 : 0.36), 0, 0.45);
+    const wordDur = Math.max(1, word.EndTime - word.StartTime);
+    const slowFactor = getSlowWordMotionFactor(wordDur);
+    if (slowFactor <= 0 || reduceMotion) {
+      setStyleIfChanged(el, 'transform', 'none');
+      setStyleIfChanged(el, 'scale', '1', 0, 1);
+      setStyleIfChanged(el, '--word-glow-opacity', '0', 0, 0);
+    } else {
+      const lift = getRefreshedFloat(word.StartTime, position);
+      const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, position) * liftScale;
+      const elapsed = position - word.StartTime;
+      const bob = elapsed > 40 ? Math.sin((elapsed - 40) * 0.009 + i * 0.7) * 0.024 * slowFactor * bloom : 0;
+      const ty = (-0.068 * slowFactor * lift + bob) * liftScale;
+      const scale = 1 + (word.BGWord ? 0.048 : 0.082) * slowFactor * bloom;
+      const glow = Clamp(bloom * slowFactor * (word.BGWord ? 0.34 : 0.48), 0, 0.56);
 
-    setStyleIfChanged(
-      el,
-      'transform',
-      Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
-    );
-    setStyleIfChanged(el, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
-    setStyleIfChanged(el, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+      setStyleIfChanged(
+        el,
+        'transform',
+        Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
+      );
+      setStyleIfChanged(el, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+      setStyleIfChanged(el, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+    }
   }
 }
 
@@ -975,18 +1014,29 @@ export function Animate(
               0.3,
               bgGrad
             );
-            const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
-            const ty = refreshedLiftOffset(lift) * 0.8;
-            const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
-            const scale = _reducedMotion() ? 1 : 1 + 0.032 * bloom;
-            const glow = Clamp(bloom * 0.28, 0, 0.36);
-            setStyleIfChanged(
-              word.HTMLElement,
-              'transform',
-              Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
-            );
-            setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
-            setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+            const bgSlow = getSlowWordMotionFactor(bgDur);
+            if (bgSlow <= 0 || _reducedMotion()) {
+              setStyleIfChanged(word.HTMLElement, 'transform', 'none');
+              setStyleIfChanged(word.HTMLElement, 'scale', '1', 0, 1);
+              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', '0', 0, 0);
+            } else {
+              const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
+              const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
+              const bob =
+                ProcessedPosition > word.StartTime + 40
+                  ? Math.sin((ProcessedPosition - word.StartTime - 40) * 0.009) * 0.022 * bgSlow * bloom
+                  : 0;
+              const ty = refreshedLiftOffset(lift, bgSlow) * 0.72 + bob;
+              const scale = 1 + 0.058 * bgSlow * bloom;
+              const glow = Clamp(bloom * bgSlow * 0.36, 0, 0.45);
+              setStyleIfChanged(
+                word.HTMLElement,
+                'transform',
+                Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
+              );
+              setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+            }
             continue;
           }
 
@@ -1028,20 +1078,31 @@ export function Animate(
               0.25,
               grad
             );
-            const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
-            const ty = refreshedLiftOffset(lift);
-            const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
             const wordDur = Math.max(1, word.EndTime - word.StartTime);
-            const peakSwell = Clamp(0.032 + (wordDur / 1400) * 0.04, 0.032, 0.072);
-            const scale = _reducedMotion() ? 1 : 1 + peakSwell * bloom;
-            const glow = Clamp(bloom * 0.44, 0, 0.56);
-            setStyleIfChanged(
-              word.HTMLElement,
-              'transform',
-              Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
-            );
-            setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
-            setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+            const slowFactor = getSlowWordMotionFactor(wordDur);
+            if (slowFactor <= 0 || _reducedMotion()) {
+              setStyleIfChanged(word.HTMLElement, 'transform', 'none');
+              setStyleIfChanged(word.HTMLElement, 'scale', '1', 0, 1);
+              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', '0', 0, 0);
+            } else {
+              const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
+              const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
+              const bob =
+                ProcessedPosition > word.StartTime + 40
+                  ? Math.sin((ProcessedPosition - word.StartTime - 40) * 0.0095) * 0.032 * slowFactor * bloom
+                  : 0;
+              const ty = refreshedLiftOffset(lift, slowFactor) * bloom + bob;
+              const peakSwell = Clamp(slowFactor * 0.11, 0, 0.15);
+              const scale = 1 + peakSwell * bloom;
+              const glow = Clamp(bloom * (0.28 + slowFactor * 0.34), 0, 0.65);
+              setStyleIfChanged(
+                word.HTMLElement,
+                'transform',
+                Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
+              );
+              setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+            }
           }
         }
 
@@ -1113,17 +1174,24 @@ export function Animate(
               }
             } else {
               setStyleIfChanged(word.HTMLElement, '--SLM_GradientPosition', '100%', 0, 100);
-              const ty = refreshedLiftOffset(getRefreshedFloat(word.StartTime, ProcessedPosition)) * liftLeft;
-              const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition) * liftLeft;
-              const scale = _reducedMotion() ? 1 : 1 + 0.04 * bloom;
-              const glow = Clamp(bloom * 0.35, 0, 0.45);
-              setStyleIfChanged(
-                word.HTMLElement,
-                'transform',
-                Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
-              );
-              setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
-              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+              const wSlow = getSlowWordMotionFactor(Math.max(1, word.EndTime - word.StartTime));
+              if (wSlow <= 0 || _reducedMotion()) {
+                setStyleIfChanged(word.HTMLElement, 'transform', 'none');
+                setStyleIfChanged(word.HTMLElement, 'scale', '1', 0, 1);
+                setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', '0', 0, 0);
+              } else {
+                const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition) * liftLeft;
+                const ty = refreshedLiftOffset(getRefreshedFloat(word.StartTime, ProcessedPosition), wSlow) * bloom;
+                const scale = 1 + 0.095 * wSlow * bloom;
+                const glow = Clamp(bloom * wSlow * 0.42, 0, 0.5);
+                setStyleIfChanged(
+                  word.HTMLElement,
+                  'transform',
+                  Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
+                );
+                setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+                setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+              }
             }
           }
 
