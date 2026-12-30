@@ -83,6 +83,8 @@ export interface LyricsSyllable {
   DotLine?: boolean;
   BGLine?: boolean;
   OppositeAligned?: boolean;
+  RomWords?: SyllableLead[];
+  BGRomWords?: SyllableLead[];
   AnimatorStore?: LineAnimatorStore;
   AnimatedState?: LyricLineStatus;
   SungAt?: number; // ms
@@ -99,6 +101,8 @@ export interface LyricsLine {
   DotLine?: boolean;
   BGLine?: boolean;
   OppositeAligned?: boolean;
+  RomEl?: HTMLElement;
+  BGRomEl?: HTMLElement;
   Syllables?: {
     Lead: SyllableLead[];
   };
@@ -252,6 +256,8 @@ export function bindRenderedLinesToLyricsObject(
     }
 
     if (type === 'Line') {
+      const romEl = el.querySelector<HTMLElement>('[data-sl-rom-row="main"]') ?? undefined;
+      const bgRomEl = el.querySelector<HTMLElement>('[data-sl-rom-row="bg"]') ?? undefined;
       LyricsObject.Types.Line.Lines.push({
         HTMLElement: el,
         StartTime: meta.startTimeMs,
@@ -261,6 +267,8 @@ export function bindRenderedLinesToLyricsObject(
         Status: 'NotSung',
         BGLine: meta.isBackgroundOnly,
         OppositeAligned: meta.oppositeAligned,
+        RomEl: romEl,
+        BGRomEl: bgRomEl,
       });
       continue;
     }
@@ -336,6 +344,28 @@ export function bindRenderedLinesToLyricsObject(
       }
     }
 
+    const collectRomWords = (selector: string): SyllableLead[] | undefined => {
+      const nodes = Array.from(el.querySelectorAll<HTMLElement>(selector));
+      if (nodes.length === 0) return undefined;
+      return nodes.map((rEl) => {
+        const startMs = parseFloat(rEl.dataset.startMs || '0');
+        const endMs = parseFloat(rEl.dataset.endMs || '0');
+        const durMs = Math.max(40, endMs - startMs);
+        const wordLettersAttr = parseInt(rEl.dataset.wordLetters || '0', 10);
+        return {
+          HTMLElement: rEl,
+          StartTime: startMs,
+          EndTime: endMs,
+          TotalTime: durMs,
+          BGWord: rEl.dataset.bg === '1',
+          ...(wordLettersAttr > 0 ? { WordLetters: wordLettersAttr } : {}),
+        };
+      });
+    };
+
+    const romWords = collectRomWords('[data-sl-rom-word="main"]');
+    const bgRomWords = collectRomWords('[data-sl-rom-word="bg"]');
+
     LyricsObject.Types.Syllable.Lines.push({
       HTMLElement: el,
       StartTime: meta.startTimeMs,
@@ -346,6 +376,8 @@ export function bindRenderedLinesToLyricsObject(
       BGLine: meta.isBackgroundOnly,
       OppositeAligned: meta.oppositeAligned,
       Syllables: { Lead: leads },
+      ...(romWords ? { RomWords: romWords } : {}),
+      ...(bgRomWords ? { BGRomWords: bgRomWords } : {}),
     });
   }
 

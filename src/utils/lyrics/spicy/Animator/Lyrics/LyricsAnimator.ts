@@ -33,25 +33,30 @@ function getElementState(
 // RefreshedEmphasis (Bloom letter-by-letter flame wave)
 // ============================================================
 export const RefreshedEmphasis = {
-  Scale: 0.14,
-  FromMs: 1000,
+  Scale: 0.16,
+  FromMs: 900,
   ToMs: 2000,
-  Stagger: 0.4,
-  MaxStaggerMs: 400,
+  Stagger: 0.36,
+  MaxStaggerMs: 360,
   MaxPhaseMs: 3000,
-  GlowAlpha: 0.5,
-  BlurEm: 0.17,
-  BlurPx: 1,
+  GlowAlpha: 0.62,
+  BlurEm: 0.21,
+  BlurPx: 1.5,
 };
 
-// Stiff, barely underdamped lift spring (in em)
+// Buoyant, barely underdamped lift spring (in em)
 export const RefreshedLift = {
-  Em: 0.0588,
-  Omega: 5,
-  Damping: 0.93,
+  Em: 0.072,
+  Omega: 5.8,
+  Damping: 0.78,
 };
 
-const emphasisEase = cubicBezier(0.25, 0.1, 0.25, 1);
+const emphasisEase = cubicBezier(0.22, 1, 0.36, 1);
+
+const _reducedMotion = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 type RefreshedWaveStrength = { Duration: number };
 
@@ -75,6 +80,20 @@ function getRefreshedFloat(startTime: number, position: number): number {
 
 const refreshedLiftOffset = (lift: number) => -RefreshedLift.Em * lift;
 
+function getWordBloomEnvelope(startTime: number, endTime: number, position: number): number {
+  const dur = Math.max(120, endTime - startTime);
+  const elapsed = position - startTime;
+  if (elapsed <= 0) return 0;
+  // Smooth bell attack across the word followed by soft exponential exhale
+  if (elapsed <= dur) {
+    const p = Clamp(elapsed / dur, 0, 1);
+    return Math.sin(Math.min(1, p * 1.15) * Math.PI * 0.5) * (1 - 0.12 * p);
+  }
+  const tailMs = Math.min(620, Math.max(260, dur * 0.7));
+  const tail = Clamp((elapsed - dur) / tailMs, 0, 1);
+  return 0.88 * Math.pow(1 - tail, 2.2);
+}
+
 const _letterWidthsEm = new WeakMap<HTMLElement, number>();
 
 function getLetterWidthsEm(letters: SplitLetterItem[]): number[] {
@@ -83,7 +102,8 @@ function getLetterWidthsEm(letters: SplitLetterItem[]): number[] {
     const cached = _letterWidthsEm.get(el);
     if (cached !== undefined) return cached;
     const fontSize = parseFloat(getComputedStyle(el).fontSize) || 16;
-    const widthEm = el.getBoundingClientRect().width / fontSize;
+    const rawWidth = el.offsetWidth || el.getBoundingClientRect().width;
+    const widthEm = rawWidth / fontSize;
     if (widthEm > 0) _letterWidthsEm.set(el, widthEm);
     return widthEm;
   });
@@ -132,19 +152,26 @@ function getRefreshedFlame(
   const glow: number[] = [];
   const y: number[] = [];
   const moving: boolean[] = [];
+  const reduceMotion = _reducedMotion();
+  const isLongHeld = duration >= 1100;
   for (let i = 0; i < n; i++) {
     const at = elapsed - i * stagger;
     let amount = 0;
     if (at > 0 && at < holdMs) amount = emphasisEase(Math.min(1, at / phase));
     else if (at >= holdMs) amount = held * (1 - emphasisEase(Math.min(1, (at - holdMs) / phase)));
+    // Subtle organic vibrato breath on sustained notes while actively held
+    const vibrato =
+      !reduceMotion && isLongHeld && at > 80 && at < holdMs + phase * 0.6
+        ? Math.sin((at - 80) * 0.011 + i * 0.55) * 0.016 * amount
+        : 0;
     const lift = getRefreshedLift(at);
-    scale.push(1 + peak * amount);
-    glow.push(E.GlowAlpha * amount);
-    y.push(-RefreshedLift.Em * lift);
+    scale.push(1 + peak * amount + vibrato * 0.8);
+    glow.push(Clamp(E.GlowAlpha * amount + Math.abs(vibrato) * 3.5, 0, 0.82));
+    y.push(-RefreshedLift.Em * lift + vibrato * 0.45);
     moving.push(at < holdMs + phase || lift < 1);
   }
 
-  // Push neighboring letters outward from the center of the word
+  // Push neighboring letters outward gently from the center of the word (clamped to prevent colliding with adjacent words)
   const widths = getLetterWidthsEm(letters);
   const half = scale.map((s, i) => ((s - 1) * (widths[i] ?? 0)) / 2);
   const x: number[] = Array.from({ length: n }, () => 0);
@@ -156,13 +183,13 @@ function getRefreshedFlame(
     let push = half[i];
     if (i + 1 <= middle) push += half[i + 1];
     if (i + 1 < middle) push += Math.abs(x[i + 1]);
-    x[i] = -push / 2;
+    x[i] = Clamp(-push / 2, -0.09, 0);
   }
   for (let i = rightStart; i < n; i++) {
     let push = half[i];
     if (i - 1 >= middle) push += half[i - 1];
     if (i - 1 > middle) push += Math.abs(x[i - 1]);
-    x[i] = push / 2;
+    x[i] = Clamp(push / 2, 0, 0.09);
   }
 
   return { Scale: scale, X: x, Y: y, Glow: glow, Moving: moving };
@@ -239,6 +266,8 @@ type LineSweep = {
 };
 
 const _lineSweeps = new WeakMap<HTMLElement, LineSweep>();
+const _romLineSweeps = new WeakMap<HTMLElement, LineSweep>();
+const _bgRomLineSweeps = new WeakMap<HTMLElement, LineSweep>();
 const _sweepLineSizes = new WeakMap<Element, { W: number; H: number }>();
 let _sweepResize: ResizeObserver | null = null;
 
@@ -251,30 +280,35 @@ function getSweepReach(word: SyllableLead, rowEnd: boolean): number {
   return letters <= 2 ? R.Short : R.Word;
 }
 
-function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | null {
-  const existing = _lineSweeps.get(lineEl);
+function getLineSweep(
+  lineEl: HTMLElement,
+  words: SyllableLead[],
+  cache: WeakMap<HTMLElement, LineSweep> = _lineSweeps
+): LineSweep | null {
+  const existing = cache.get(lineEl);
   if (existing && existing.Spans.length === words.length) return existing;
 
   const fontPx = parseFloat(getComputedStyle(lineEl).fontSize) || 0;
   const spans: Array<SweepSpan | null> = [];
-  const tops: number[] = [];
+  const centerYs: number[] = [];
   let x = 0;
 
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     if (word.Dot || word.BGWord) {
       spans.push(null);
-      tops.push(0);
+      centerYs.push(0);
       continue;
     }
-    const rect = word.HTMLElement.getBoundingClientRect();
-    const width = rect.width;
+    const el = word.HTMLElement;
+    const width = el.offsetWidth;
     if (width <= 0) {
       spans.push(null);
-      tops.push(0);
+      centerYs.push(0);
       continue;
     }
-    tops.push(rect.top);
+    const centerY = el.offsetTop + el.offsetHeight * 0.5;
+    centerYs.push(centerY);
 
     let letterX: number[] | null = null;
     let letterW: number[] | null = null;
@@ -283,10 +317,10 @@ function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | n
       letterW = [];
       let lx = 0;
       for (let k = 0; k < word.Letters.length; k++) {
-        const lRect = word.Letters[k].HTMLElement.getBoundingClientRect();
+        const lw = Math.max(1, word.Letters[k].HTMLElement.offsetWidth);
         letterX.push(lx);
-        letterW.push(Math.max(1, lRect.width));
-        lx += Math.max(1, lRect.width);
+        letterW.push(lw);
+        lx += lw;
       }
     }
 
@@ -304,11 +338,12 @@ function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | n
 
   if (x <= 0 || fontPx <= 0) return null;
 
+  const rowThreshold = Math.max(10, fontPx * 0.45);
   let prev = -1;
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
     if (!span) continue;
-    if (prev < 0 || tops[i] > tops[prev] + 6) {
+    if (prev < 0 || Math.abs(centerYs[i] - centerYs[prev]) > rowThreshold) {
       span.RowStart = true;
       if (prev >= 0) spans[prev]!.RowEnd = true;
     }
@@ -327,7 +362,7 @@ function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | n
     Edges: Array.from({ length: words.length }, () => -Infinity),
   };
 
-  _lineSweeps.set(lineEl, sweep);
+  cache.set(lineEl, sweep);
   if (typeof ResizeObserver !== 'undefined') {
     _sweepResize ??= new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -335,6 +370,8 @@ function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | n
         const prevSize = _sweepLineSizes.get(entry.target);
         if (prevSize !== undefined && (prevSize.W !== width || prevSize.H !== height)) {
           _lineSweeps.delete(entry.target as HTMLElement);
+          _romLineSweeps.delete(entry.target as HTMLElement);
+          _bgRomLineSweeps.delete(entry.target as HTMLElement);
         }
         _sweepLineSizes.set(entry.target, { W: width, H: height });
       }
@@ -346,7 +383,10 @@ function getLineSweep(lineEl: HTMLElement, words: SyllableLead[]): LineSweep | n
 }
 
 function dropLineSweep(lineEl: HTMLElement): void {
-  if (!_lineSweeps.delete(lineEl)) return;
+  const removedMain = _lineSweeps.delete(lineEl);
+  const removedRom = _romLineSweeps.delete(lineEl);
+  const removedBgRom = _bgRomLineSweeps.delete(lineEl);
+  if (!removedMain && !removedRom && !removedBgRom) return;
   _sweepLineSizes.delete(lineEl);
   _sweepResize?.unobserve(lineEl);
 }
@@ -495,7 +535,17 @@ function animateRefreshedDot(
   }
   const enter = Clamp((elapsed - index * D.EnterStaggerMs) / D.EnterMs, 0, 1) ** 2;
   const opacity = (D.Dim + (D.Lit - D.Dim) * fill) * enter;
+  const glow = Clamp(fill * enter * 0.85, 0, 0.85);
+  const reduceMotion = _reducedMotion();
+  const waveY = reduceMotion ? 0 : -Math.sin(fill * Math.PI) * 0.18 - Math.sin(elapsed * 0.004 + index * 1.1) * 0.06 * enter;
+  const dotScale = 0.88 + 0.18 * fill;
   setStyleIfChanged(el, 'opacity', `${opacity.toFixed(3)}`, 0.004, opacity);
+  setStyleIfChanged(el, '--dot-glow', `${glow.toFixed(3)}`, 0.01, glow);
+  setStyleIfChanged(
+    el,
+    'transform',
+    `translate3d(0, ${waveY.toFixed(3)}rem, 0) scale(${dotScale.toFixed(3)})`
+  );
 
   if (index !== 0 || !group) return;
   const breathScale = (at: number) => {
@@ -630,6 +680,73 @@ function resetWordToRest(word: SyllableLead, gradient: number): void {
   } else {
     setStyleIfChanged(word.HTMLElement, '--SLM_GradientPosition', `${gradient.toFixed(2)}%`, 0.25, gradient);
     setStyleIfChanged(word.HTMLElement, 'transform', 'none');
+    setStyleIfChanged(word.HTMLElement, 'scale', '1', 0, 1);
+    setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', '0', 0, 0);
+  }
+}
+
+function animateRomWords(
+  lineEl: HTMLElement,
+  words: SyllableLead[] | undefined,
+  cache: WeakMap<HTMLElement, LineSweep>,
+  position: number,
+  liftScale = 1
+): void {
+  if (!words || words.length === 0) return;
+  const sweep = getLineSweep(lineEl, words, cache);
+  if (sweep) updateLineSweep(sweep, words, position);
+  const reduceMotion = _reducedMotion();
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const el = word.HTMLElement;
+    const wordState = getElementState(position, word.StartTime, word.EndTime);
+    const grad =
+      sweep && sweep.Spans[i]
+        ? getSweepGradientPosition(
+            sweep.Edges[i],
+            sweep.Spans[i]!.X,
+            sweep.Spans[i]!.W,
+            sweep.Fade
+          )
+        : wordState === 'Sung'
+          ? 100
+          : wordState === 'NotSung'
+            ? -50
+            : -50 +
+              150 *
+                Clamp(
+                  (position - word.StartTime) / Math.max(1, word.EndTime - word.StartTime),
+                  0,
+                  1
+                );
+
+    setStyleIfChanged(el, '--SLM_GradientPosition', `${grad.toFixed(2)}%`, 0.3, grad);
+
+    const lift = getRefreshedFloat(word.StartTime, position);
+    const ty = -0.052 * lift * liftScale;
+    const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, position) * liftScale;
+    const scale = reduceMotion ? 1 : 1 + (word.BGWord ? 0.025 : 0.042) * bloom;
+    const glow = Clamp(bloom * (word.BGWord ? 0.24 : 0.36), 0, 0.45);
+
+    setStyleIfChanged(
+      el,
+      'transform',
+      Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
+    );
+    setStyleIfChanged(el, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+    setStyleIfChanged(el, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
+  }
+}
+
+function resetRomWords(words: SyllableLead[] | undefined, gradient: number): void {
+  if (!words || words.length === 0) return;
+  for (let i = 0; i < words.length; i++) {
+    const el = words[i].HTMLElement;
+    setStyleIfChanged(el, '--SLM_GradientPosition', `${gradient.toFixed(2)}%`, 0.25, gradient);
+    setStyleIfChanged(el, 'transform', 'none');
+    setStyleIfChanged(el, 'scale', '1', 0, 1);
+    setStyleIfChanged(el, '--word-glow-opacity', '0', 0, 0);
   }
 }
 
@@ -771,7 +888,7 @@ export function Animate(positionMs: number): number {
           if (word.Dot) continue;
 
           if (word.BGWord) {
-            // Secondary background vocal inline track
+            // Secondary background vocal inline track with gentle lift, swell, and soft aura
             const bgDur = Math.max(1, word.EndTime - word.StartTime);
             const bgP = Clamp((ProcessedPosition - word.StartTime) / bgDur, 0, 1);
             const bgGrad = -50 + 150 * bgP;
@@ -783,12 +900,17 @@ export function Animate(positionMs: number): number {
               bgGrad
             );
             const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
-            const ty = refreshedLiftOffset(lift);
+            const ty = refreshedLiftOffset(lift) * 0.8;
+            const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
+            const scale = _reducedMotion() ? 1 : 1 + 0.032 * bloom;
+            const glow = Clamp(bloom * 0.28, 0, 0.36);
             setStyleIfChanged(
               word.HTMLElement,
               'transform',
               Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
             );
+            setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+            setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
             continue;
           }
 
@@ -832,13 +954,24 @@ export function Animate(positionMs: number): number {
             );
             const lift = getRefreshedFloat(word.StartTime, ProcessedPosition);
             const ty = refreshedLiftOffset(lift);
+            const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition);
+            const wordDur = Math.max(1, word.EndTime - word.StartTime);
+            const peakSwell = Clamp(0.032 + (wordDur / 1400) * 0.04, 0.032, 0.072);
+            const scale = _reducedMotion() ? 1 : 1 + peakSwell * bloom;
+            const glow = Clamp(bloom * 0.44, 0, 0.56);
             setStyleIfChanged(
               word.HTMLElement,
               'transform',
               Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
             );
+            setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+            setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
           }
         }
+
+        // Drive synchronized word-level romanized lyrics animations (main & background)
+        animateRomWords(line.HTMLElement, line.RomWords, _romLineSweeps, ProcessedPosition, 1);
+        animateRomWords(line.HTMLElement, line.BGRomWords, _bgRomLineSweeps, ProcessedPosition, 0.85);
       } else if (lineState === 'NotSung') {
         const changed = setClass(line.HTMLElement, 'NotSung', true);
         setClass(line.HTMLElement, 'Active', false);
@@ -856,6 +989,8 @@ export function Animate(positionMs: number): number {
               resetWordToRest(words[i], -50);
             }
           }
+          resetRomWords(line.RomWords, -50);
+          resetRomWords(line.BGRomWords, -50);
         }
       } else {
         // Sung
@@ -879,12 +1014,13 @@ export function Animate(positionMs: number): number {
 
         if (line.Settling) {
           const settleAge = ProcessedPosition - (line.SungAt ?? ProcessedPosition);
-          const settleWindowMs = 650;
-          const liftLeft = Clamp(1 - settleAge / settleWindowMs, 0, 1);
+          const settleWindowMs = 850;
+          const rawLeft = Clamp(1 - settleAge / settleWindowMs, 0, 1);
+          const liftLeft = rawLeft * rawLeft * (3 - 2 * rawLeft); // smoothstep exhale
           const sweep = getLineSweep(line.HTMLElement, words);
           if (sweep) updateLineSweep(sweep, words, ProcessedPosition);
 
-          let stillMoving = liftLeft > 0.01;
+          let stillMoving = rawLeft > 0.01;
           for (let i = 0; i < words.length; i++) {
             const word = words[i];
             if (word.Dot) continue;
@@ -902,13 +1038,21 @@ export function Animate(positionMs: number): number {
             } else {
               setStyleIfChanged(word.HTMLElement, '--SLM_GradientPosition', '100%', 0, 100);
               const ty = refreshedLiftOffset(getRefreshedFloat(word.StartTime, ProcessedPosition)) * liftLeft;
+              const bloom = getWordBloomEnvelope(word.StartTime, word.EndTime, ProcessedPosition) * liftLeft;
+              const scale = _reducedMotion() ? 1 : 1 + 0.04 * bloom;
+              const glow = Clamp(bloom * 0.35, 0, 0.45);
               setStyleIfChanged(
                 word.HTMLElement,
                 'transform',
                 Math.abs(ty) < 0.0005 ? 'none' : `translate3d(0, ${ty.toFixed(4)}em, 0)`
               );
+              setStyleIfChanged(word.HTMLElement, 'scale', `${scale.toFixed(4)}`, 0.0008, scale);
+              setStyleIfChanged(word.HTMLElement, '--word-glow-opacity', `${glow.toFixed(3)}`, 0.008, glow);
             }
           }
+
+          animateRomWords(line.HTMLElement, line.RomWords, _romLineSweeps, ProcessedPosition, liftLeft);
+          animateRomWords(line.HTMLElement, line.BGRomWords, _bgRomLineSweeps, ProcessedPosition, liftLeft * 0.85);
 
           if (!stillMoving) {
             line.Settling = false;
@@ -916,6 +1060,8 @@ export function Animate(positionMs: number): number {
             for (let i = 0; i < words.length; i++) {
               resetWordToRest(words[i], 100);
             }
+            resetRomWords(line.RomWords, 100);
+            resetRomWords(line.BGRomWords, 100);
           }
           setClass(line.HTMLElement, 'Settling', line.Settling === true);
         } else {
@@ -959,18 +1105,40 @@ export function Animate(positionMs: number): number {
           for (let d = 0; d < line.Syllables.Lead.length; d++) {
             animateRefreshedDot(line, line.Syllables.Lead[d], d, ProcessedPosition);
           }
+        } else {
+          // Smooth luminous progress sweep + subtle glow pulse for line-synced lyrics & romanizations
+          const lineDur = Math.max(250, line.EndTime - line.StartTime);
+          const p = Clamp((ProcessedPosition - line.StartTime) / lineDur, 0, 1);
+          const easedSweep = -20 + 140 * p;
+          const glowPulse = Math.sin(Math.min(1, p * 1.15) * Math.PI) * 0.42;
+          setStyleIfChanged(line.HTMLElement, '--SLM_LineProgress', `${easedSweep.toFixed(2)}%`, 0.35, easedSweep);
+          setStyleIfChanged(line.HTMLElement, '--SLR_LineGlow', `${glowPulse.toFixed(3)}`, 0.01, glowPulse);
+          if (line.RomEl) {
+            setStyleIfChanged(line.RomEl, '--SLM_LineProgress', `${easedSweep.toFixed(2)}%`, 0.35, easedSweep);
+          }
+          if (line.BGRomEl) {
+            setStyleIfChanged(line.BGRomEl, '--SLM_LineProgress', `${easedSweep.toFixed(2)}%`, 0.35, easedSweep);
+          }
         }
       } else if (lineState === 'NotSung') {
         setClass(line.HTMLElement, 'NotSung', true);
         setClass(line.HTMLElement, 'Active', false);
         setClass(line.HTMLElement, 'Sung', false);
         setClass(line.HTMLElement, 'pre-hidden', false);
+        setStyleIfChanged(line.HTMLElement, '--SLM_LineProgress', '-20%', 0, -20);
+        setStyleIfChanged(line.HTMLElement, '--SLR_LineGlow', '0', 0, 0);
+        if (line.RomEl) setStyleIfChanged(line.RomEl, '--SLM_LineProgress', '-20%', 0, -20);
+        if (line.BGRomEl) setStyleIfChanged(line.BGRomEl, '--SLM_LineProgress', '-20%', 0, -20);
         line.AnimatedState = 'NotSung';
       } else {
         setClass(line.HTMLElement, 'Sung', true);
         setClass(line.HTMLElement, 'Active', false);
         setClass(line.HTMLElement, 'NotSung', false);
         if (line.DotLine) setClass(line.HTMLElement, 'pre-hidden', true);
+        setStyleIfChanged(line.HTMLElement, '--SLM_LineProgress', '120%', 0, 120);
+        setStyleIfChanged(line.HTMLElement, '--SLR_LineGlow', '0', 0, 0);
+        if (line.RomEl) setStyleIfChanged(line.RomEl, '--SLM_LineProgress', '120%', 0, 120);
+        if (line.BGRomEl) setStyleIfChanged(line.BGRomEl, '--SLM_LineProgress', '120%', 0, 120);
         line.AnimatedState = 'Sung';
       }
     }

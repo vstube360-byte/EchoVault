@@ -12,7 +12,14 @@ import {
   setBlurringLastLine,
 } from '../../utils/lyrics/spicy/Animator/Lyrics/LyricsAnimator';
 import { IsLetterCapable } from '../../utils/lyrics/spicy/Animator/Shared';
+import { Spring } from '../../utils/lyrics/spicy/Spring';
 import { DEFAULT_LYRIC_LEAD_SEC, groupWordsIntoClusters } from './lyricsMenuUtils';
+
+const CJK_RE = /[\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\u1100-\u11FF]/;
+const prefersReducedMotion = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export interface SyncedLyricsListProps {
   trackId: string;
@@ -158,23 +165,30 @@ const SpicyWordRow: React.FC<SpicyWordRowProps> = React.memo(({
     <>
       {clusters.map((cluster, cIdx) => {
         const isLastCluster = cIdx === clusters.length - 1;
+        const clusterText = cluster.map((w) => w.text).join('');
         const clusterStartMs = cluster[0].startTime * 1000;
         const clusterEndMs = cluster[cluster.length - 1].endTime * 1000;
         const clusterDurationMs = Math.max(0, clusterEndMs - clusterStartMs);
-        const totalChars = cluster.reduce((sum, w) => sum + Array.from(w.text).length, 0);
+        const totalChars = Array.from(clusterText).length;
+        const hasCjk = CJK_RE.test(clusterText);
+        // Only lock short non-CJK syllable clusters together so long CJK/Korean lines wrap naturally
+        const keepTogether = cluster.length > 1 && !hasCjk && totalChars <= 16;
         const useFlameGroup =
           !isBg &&
+          !hasCjk &&
           IsLetterCapable(totalChars, clusterDurationMs, isBg) &&
           cluster.every((w) => Array.from(w.text).length > 0);
         const flameGroupId = useFlameGroup && cluster.length > 1 ? `${keyPrefix}_fg_${cIdx}` : undefined;
 
-        const rendered = cluster.map((word) => {
+        const rendered = cluster.map((word, wInClusterIdx) => {
           const wKey = `${keyPrefix}_${globalIdx++}`;
           const startMs = word.startTime * 1000;
           const endMs = Math.max(startMs + 40, word.endTime * 1000);
           const chars = Array.from(word.text);
           const shouldSplit =
-            useFlameGroup || (!isBg && IsLetterCapable(chars.length, endMs - startMs, isBg));
+            useFlameGroup || (!isBg && !hasCjk && IsLetterCapable(chars.length, endMs - startMs, isBg));
+          const isLastInCluster = wInClusterIdx === cluster.length - 1;
+          const needsGap = !isLastCluster && isLastInCluster && !keepTogether;
 
           const handleClick = (ev: React.MouseEvent<HTMLSpanElement>) => {
             ev.stopPropagation();
@@ -192,7 +206,7 @@ const SpicyWordRow: React.FC<SpicyWordRowProps> = React.memo(({
                 data-word-letters={totalChars}
                 {...(flameGroupId ? { 'data-flame-group': flameGroupId } : {})}
                 onClick={handleClick}
-                className="sl-letterGroup"
+                className={`sl-letterGroup ${needsGap ? 'sl-token-gap' : ''}`}
               >
                 {chars.map((ch, charIdx) => (
                   <span
@@ -216,21 +230,100 @@ const SpicyWordRow: React.FC<SpicyWordRowProps> = React.memo(({
               data-bg={isBg ? '1' : '0'}
               data-word-letters={chars.length}
               onClick={handleClick}
-              className={`sl-word ${isBg ? 'sl-bg-word' : ''}`}
+              className={`sl-word ${isBg ? 'sl-bg-word' : ''} ${needsGap ? 'sl-token-gap' : ''}`}
             >
               {word.text}
             </span>
           );
         });
 
+        if (keepTogether) {
+          return (
+            <span
+              key={`${keyPrefix}_cl_${cIdx}`}
+              className={`sl-word-cluster ${!isLastCluster ? 'sl-token-gap' : ''}`}
+            >
+              {rendered}
+            </span>
+          );
+        }
+
         return (
           <React.Fragment key={`${keyPrefix}_cl_${cIdx}`}>
-            {cluster.length > 1 ? (
-              <span className="sl-word-cluster">{rendered}</span>
-            ) : (
-              rendered[0]
-            )}
-            {!isLastCluster && <span className="sl-word-spacer" aria-hidden="true" />}
+            {rendered}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+});
+
+interface SpicyRomWordRowProps {
+  keyPrefix: string;
+  words: LyricWord[];
+  role: 'main' | 'bg';
+  onSeekWord: (startTimeSec: number) => void;
+}
+
+const SpicyRomWordRow: React.FC<SpicyRomWordRowProps> = React.memo(({
+  keyPrefix,
+  words,
+  role,
+  onSeekWord,
+}) => {
+  const clusters = useMemo(() => groupWordsIntoClusters(words), [words]);
+  let globalIdx = 0;
+
+  return (
+    <>
+      {clusters.map((cluster, cIdx) => {
+        const isLastCluster = cIdx === clusters.length - 1;
+        const clusterText = cluster.map((w) => w.text).join('');
+        const totalChars = Array.from(clusterText).length;
+        const keepTogether = cluster.length > 1 && totalChars <= 18;
+
+        const rendered = cluster.map((word, wInClusterIdx) => {
+          const wKey = `${keyPrefix}_r_${globalIdx++}`;
+          const startMs = word.startTime * 1000;
+          const endMs = Math.max(startMs + 40, word.endTime * 1000);
+          const isLastInCluster = wInClusterIdx === cluster.length - 1;
+          const needsGap = !isLastCluster && isLastInCluster && !keepTogether;
+
+          return (
+            <span
+              key={wKey}
+              data-sl-rom-word={role}
+              data-start-ms={startMs}
+              data-end-ms={endMs}
+              data-bg={role === 'bg' ? '1' : '0'}
+              data-word-letters={Array.from(word.text).length}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onSeekWord(word.startTime);
+              }}
+              className={`sl-rom-word ${role === 'bg' ? 'sl-rom-word--bg' : ''} ${
+                needsGap ? 'sl-token-gap' : ''
+              }`}
+            >
+              {word.text}
+            </span>
+          );
+        });
+
+        if (keepTogether) {
+          return (
+            <span
+              key={`${keyPrefix}_rcl_${cIdx}`}
+              className={`sl-word-cluster ${!isLastCluster ? 'sl-token-gap' : ''}`}
+            >
+              {rendered}
+            </span>
+          );
+        }
+
+        return (
+          <React.Fragment key={`${keyPrefix}_rcl_${cIdx}`}>
+            {rendered}
           </React.Fragment>
         );
       })}
@@ -269,6 +362,13 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   const userScrollingUntilRef = useRef<number>(0);
   const manualScrollTimerRef = useRef<number | null>(null);
   const scrollAnimRafRef = useRef<number | null>(null);
+  const scrollSpringRef = useRef<Spring>(new Spring(0, 1.55, 0.9));
+  const lastSpringPerfRef = useRef<number>(0);
+  const lastScrollPosRef = useRef<number>(0);
+  const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
+    mediaTime: 0,
+    perfNow: 0,
+  });
   const lastFocusedEntryRef = useRef<number>(-1);
   const [isUserReading, setIsUserReading] = useState(false);
 
@@ -303,10 +403,46 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     [lyric.offsetMs]
   );
 
+  const clearCascadeOffsets = useCallback(() => {
+    const els = entryRefs.current;
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (el && el.style.getPropertyValue('--sl-cascade-y')) {
+        el.style.removeProperty('--sl-cascade-y');
+      }
+    }
+  }, []);
+
   const cancelSmoothScroll = useCallback(() => {
     if (scrollAnimRafRef.current !== null) {
       window.cancelAnimationFrame(scrollAnimRafRef.current);
       scrollAnimRafRef.current = null;
+    }
+    clearCascadeOffsets();
+  }, [clearCascadeOffsets]);
+
+  const applyCascadeOffsets = useCallback((velocityPxPerSec: number, focusIdx: number) => {
+    if (prefersReducedMotion() || focusIdx < 0) return;
+    const els = entryRefs.current;
+    const clampedV = Math.max(-1400, Math.min(1400, velocityPxPerSec));
+    const norm = clampedV / 1400; // -1..1
+    const start = Math.max(0, focusIdx - 7);
+    const end = Math.min(els.length - 1, focusIdx + 9);
+    for (let i = start; i <= end; i++) {
+      const el = els[i];
+      if (!el) continue;
+      const dist = i - focusIdx;
+      const falloff = Math.exp(-Math.abs(dist) * 0.24);
+      // Slight graceful wave inertia radiating outward from the active line
+      const shift = norm * dist * 2.2 * falloff;
+      const clampedShift = Math.max(-10, Math.min(10, shift));
+      if (Math.abs(clampedShift) < 0.08) {
+        if (el.style.getPropertyValue('--sl-cascade-y')) {
+          el.style.removeProperty('--sl-cascade-y');
+        }
+      } else {
+        el.style.setProperty('--sl-cascade-y', `${clampedShift.toFixed(2)}px`);
+      }
     }
   }, []);
 
@@ -314,37 +450,54 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     (targetTop: number) => {
       const container = scrollContainerRef.current;
       if (!container) return;
-      cancelSmoothScroll();
 
-      const startTop = container.scrollTop;
-      const delta = targetTop - startTop;
-      if (Math.abs(delta) < 1.5) {
+      const spring = scrollSpringRef.current;
+      if (scrollAnimRafRef.current === null) {
+        spring.SetGoal(container.scrollTop, true);
+        lastScrollPosRef.current = container.scrollTop;
+        lastSpringPerfRef.current = performance.now();
+      }
+      spring.SetGoal(targetTop);
+
+      if (prefersReducedMotion()) {
+        spring.SetGoal(targetTop, true);
         container.scrollTop = targetTop;
+        clearCascadeOffsets();
         return;
       }
 
-      const durationMs = Math.min(580, Math.max(280, Math.abs(delta) * 0.68));
-      const startTime = performance.now();
+      if (scrollAnimRafRef.current !== null) return;
 
       const step = (now: number) => {
         if (Date.now() < userScrollingUntilRef.current) {
           scrollAnimRafRef.current = null;
+          clearCascadeOffsets();
           return;
         }
-        const elapsed = now - startTime;
-        const t = Math.min(1, elapsed / durationMs);
-        const eased = 1 - Math.pow(1 - t, 4);
-        container.scrollTop = startTop + delta * eased;
-        if (t < 1) {
-          scrollAnimRafRef.current = window.requestAnimationFrame(step);
-        } else {
+        const rawDt = (now - lastSpringPerfRef.current) / 1000;
+        lastSpringPerfRef.current = now;
+        const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+        const nextPos = spring.Step(dt);
+        const vel = (nextPos - lastScrollPosRef.current) / dt;
+        lastScrollPosRef.current = nextPos;
+        container.scrollTop = nextPos;
+        applyCascadeOffsets(vel, lastFocusedEntryRef.current);
+
+        if (spring.CanSleep()) {
+          const finalGoal = spring.GetGoal();
+          container.scrollTop = finalGoal;
+          lastScrollPosRef.current = finalGoal;
+          clearCascadeOffsets();
           scrollAnimRafRef.current = null;
+          return;
         }
+        scrollAnimRafRef.current = window.requestAnimationFrame(step);
       };
 
       scrollAnimRafRef.current = window.requestAnimationFrame(step);
     },
-    [cancelSmoothScroll]
+    [applyCascadeOffsets, clearCascadeOffsets]
   );
 
   const scrollEntryToFocus = useCallback(
@@ -369,6 +522,8 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
       if (immediate) {
         cancelSmoothScroll();
+        scrollSpringRef.current.SetGoal(targetScrollTop, true);
+        lastScrollPosRef.current = targetScrollTop;
         container.scrollTop = targetScrollTop;
       } else {
         animateScrollToTarget(targetScrollTop);
@@ -379,6 +534,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
   // Bind rendered DOM elements into Spicy Lyrics' LyricsObject whenever track/lines/romanization changes
   useEffect(() => {
+    entryRefs.current.length = entries.length;
     clearSpicyAnimatorCaches();
     bindRenderedLinesToLyricsObject(lyric, lineMetaList, entryRefs.current);
     setBlurringLastLine(null);
@@ -405,6 +561,9 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     cancelSmoothScroll();
     lastFocusedEntryRef.current = -1;
     userScrollingUntilRef.current = 0;
+    scrollSpringRef.current.SetGoal(0, true);
+    lastScrollPosRef.current = 0;
+    mediaClockRef.current = { mediaTime: 0, perfNow: performance.now() };
     setIsUserReading(false);
     if (manualScrollTimerRef.current !== null) {
       window.clearTimeout(manualScrollTimerRef.current);
@@ -419,6 +578,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   useEffect(() => {
     if (isPlain) return;
     const baseTime = audioRef?.current ? audioRef.current.currentTime : storeTime;
+    mediaClockRef.current = { mediaTime: baseTime, perfNow: performance.now() };
     const posMs = getEffectiveTimeMs(baseTime);
     Lyrics.TimeSetter(posMs);
     const focusIdx = Lyrics.Animate(posMs);
@@ -428,15 +588,33 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     }
   }, [storeTime, isPlaying, isPlain, audioRef, getEffectiveTimeMs, scrollEntryToFocus]);
 
-  // Primary 60/120fps Spicy Lyrics rAF animation loop (zero React re-renders)
+  // Primary 60/120fps Spicy Lyrics rAF animation loop with smooth media-clock interpolation
   useEffect(() => {
     if (!isPlaying || !audioRef?.current || isPlain) return;
 
+    const initEl = audioRef.current;
+    mediaClockRef.current = {
+      mediaTime: initEl.currentTime,
+      perfNow: performance.now(),
+    };
+
     let rafId = 0;
-    const tick = () => {
+    const tick = (now: number) => {
       const el = audioRef.current;
       if (el) {
-        const posMs = getEffectiveTimeMs(el.currentTime);
+        const rawTime = el.currentTime;
+        const clock = mediaClockRef.current;
+        let smoothTime = rawTime;
+        if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
+          clock.mediaTime = rawTime;
+          clock.perfNow = now;
+        } else if (!el.paused && !el.ended) {
+          // Interpolate between coarse browser audio.currentTime ticks (up to 75ms)
+          const extraSec = Math.min(0.075, Math.max(0, (now - clock.perfNow) / 1000)) * (el.playbackRate || 1);
+          smoothTime = rawTime + extraSec;
+        }
+
+        const posMs = getEffectiveTimeMs(smoothTime);
         Lyrics.TimeSetter(posMs);
         const focusIdx = Lyrics.Animate(posMs);
         if (focusIdx >= 0 && focusIdx !== lastFocusedEntryRef.current) {
@@ -564,7 +742,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         onTouchStart={handleManualScrollIntent}
         onTouchMove={handleManualScrollIntent}
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest('button')) return;
+          if ((e.target as HTMLElement).closest('button,[role="button"]')) return;
           handleManualScrollIntent();
         }}
         className={`ev-scroll sl-lyrics-content min-h-0 flex-1 overflow-y-auto overflow-x-hidden touch-pan-y ${
@@ -580,10 +758,10 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         <div
           className={`flex flex-col ${
             fullscreenMode
-              ? 'space-y-6 py-[32vh] sm:space-y-7'
+              ? 'gap-y-6 pb-[34vh] pt-[24vh] sm:gap-y-7'
               : compact
-                ? 'space-y-4 py-14'
-                : 'space-y-5 py-[24vh]'
+                ? 'gap-y-4 py-12'
+                : 'gap-y-5 pb-[28vh] pt-[18vh]'
           }`}
         >
           {entries.map((entry, idx) => {
@@ -621,15 +799,21 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
             const isSeekable = !isPlain && line.startTime >= 0;
 
             return (
-              <button
+              <div
                 key={entry.id}
                 ref={(el) => {
                   entryRefs.current[idx] = el;
                 }}
-                type="button"
-                disabled={!isSeekable}
+                role={isSeekable ? 'button' : undefined}
+                tabIndex={isSeekable ? 0 : undefined}
                 onClick={() => {
                   if (isSeekable) seekWordTo(line.startTime);
+                }}
+                onKeyDown={(e) => {
+                  if (isSeekable && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    seekWordTo(line.startTime);
+                  }
                 }}
                 className={`sl-line NotSung ${
                   line.isBackgroundOnly ? 'sl-bg-line' : ''
@@ -655,12 +839,26 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
                 </div>
 
                 {showRomanization && romWords && romWords.length > 0 && (
-                  <div className={`sl-romanized-row ${romTextSizeClass}`}>
-                    {line.romanized ||
-                      romWords
-                        .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
-                        .join('')
-                        .trim()}
+                  <div
+                    data-sl-rom-row="main"
+                    className={`sl-romanized-row ${isWordMode ? 'sl-romanized-row--words' : ''} ${romTextSizeClass}`}
+                  >
+                    {isWordMode ? (
+                      <SpicyRomWordRow
+                        keyPrefix={`${line.id}_m`}
+                        words={romWords}
+                        role="main"
+                        onSeekWord={seekWordTo}
+                      />
+                    ) : (
+                      <span className="sl-rom-sweep-text">
+                        {line.romanized ||
+                          romWords
+                            .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
+                            .join('')
+                            .trim()}
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -680,15 +878,29 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
                 )}
 
                 {showRomanization && bgRomWords && bgRomWords.length > 0 && (
-                  <div className={`sl-romanized-row ${bgRomTextSizeClass}`}>
-                    {line.backgroundRomanized ||
-                      bgRomWords
-                        .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
-                        .join('')
-                        .trim()}
+                  <div
+                    data-sl-rom-row="bg"
+                    className={`sl-romanized-row sl-romanized-row--bg ${isWordMode ? 'sl-romanized-row--words' : ''} ${bgRomTextSizeClass}`}
+                  >
+                    {isWordMode ? (
+                      <SpicyRomWordRow
+                        keyPrefix={`${line.id}_bg`}
+                        words={bgRomWords}
+                        role="bg"
+                        onSeekWord={seekWordTo}
+                      />
+                    ) : (
+                      <span className="sl-rom-sweep-text">
+                        {line.backgroundRomanized ||
+                          bgRomWords
+                            .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
+                            .join('')
+                            .trim()}
+                      </span>
+                    )}
                   </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>

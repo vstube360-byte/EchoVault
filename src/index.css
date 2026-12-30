@@ -432,6 +432,7 @@ input[type="range"].ev-slider::-moz-range-thumb {
 
 /* ============================================================
    Authentic Spikerko/spicy-lyrics Bloom Renderer Styling
+   Enhanced with smooth GPU cascades, word blooms & animated romanization
    ============================================================ */
 @property --SLM_GradientPosition {
   syntax: "<percentage>";
@@ -439,10 +440,28 @@ input[type="range"].ev-slider::-moz-range-thumb {
   initial-value: -50%;
 }
 
+@property --SLM_LineProgress {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: -20%;
+}
+
 @property --SLR_SungAlpha {
   syntax: "<number>";
   inherits: true;
-  initial-value: 0.18;
+  initial-value: 0.2;
+}
+
+@property --SLR_LineGlow {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --BlurAmount {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
 }
 
 :root {
@@ -454,10 +473,12 @@ input[type="range"].ev-slider::-moz-range-thumb {
 }
 
 .sl-lyrics-content {
-  --SLR_FadeWidth: 0.882em;
-  --SLR_Lit: 0.94;
-  --SLR_Unlit: 0.2;
-  --SLR_BgLit: 0.56;
+  --SLR_FadeWidth: 0.92em;
+  --SLR_Lit: 0.96;
+  --SLR_Unlit: 0.22;
+  --SLR_BgLit: 0.6;
+  --SLR_RomLit: 0.82;
+  --SLR_RomUnlit: 0.26;
   --SLR_SungAlpha: var(--SLR_Unlit);
   --BlurAmount: 0px;
   --sl-mask: linear-gradient(
@@ -481,29 +502,42 @@ input[type="range"].ev-slider::-moz-range-thumb {
   --gradient-alpha: var(--SLR_Lit);
   --gradient-alpha-end: var(--SLR_Unlit);
   --BlurAmount: 0px;
+  --SLM_LineProgress: -20%;
+  --SLR_LineGlow: 0;
+  --sl-cascade-y: 0px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   text-align: left;
   font-family: var(--font-display);
   font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.18;
+  letter-spacing: -0.018em;
+  line-height: 1.32;
   cursor: pointer;
   background: transparent;
   border: 0;
-  padding: 0;
-  scale: 0.965;
+  padding: 2px 4px;
+  scale: 0.945;
+  transform: translate3d(0, var(--sl-cascade-y, 0px), 0);
   transform-origin: left bottom;
-  opacity: 1;
+  opacity: 0.86;
+  outline: none;
+  overflow: visible;
   transition:
-    scale 0.42s cubic-bezier(0.4, 0.1, 0, 1) 0.04s,
-    opacity 0.24s cubic-bezier(0.37, 0, 0.63, 1),
-    --SLR_SungAlpha 0.36s cubic-bezier(0.39, 0.575, 0.565, 1) 0.2s;
-  will-change: transform, scale, opacity;
-  contain: layout style;
+    scale 0.56s cubic-bezier(0.22, 1, 0.36, 1) 0.02s,
+    opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    --SLR_SungAlpha 0.42s cubic-bezier(0.39, 0.575, 0.565, 1) 0.14s,
+    --BlurAmount 0.46s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sl-line:focus-visible {
+  outline: 2px solid var(--ev-accent);
+  outline-offset: 4px;
+  border-radius: 10px;
 }
 
 .sl-line.sl-opposite-aligned {
@@ -515,7 +549,6 @@ input[type="range"].ev-slider::-moz-range-thumb {
 .sl-line.sl-bg-line {
   --SLR_Lit: var(--SLR_BgLit);
   --gradient-alpha: var(--SLR_BgLit);
-  margin-top: -0.25rem;
 }
 
 .sl-line.Active {
@@ -524,9 +557,15 @@ input[type="range"].ev-slider::-moz-range-thumb {
   --SLR_SungAlpha: var(--SLR_Lit);
   --BlurAmount: 0px !important;
   transition:
-    scale 0.5s cubic-bezier(0.4, 0.1, 0, 1) 0.08s,
-    opacity 0.22s ease-out,
-    --SLR_SungAlpha 0.28s cubic-bezier(0.33, 0, 0.2, 1);
+    scale 0.62s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease-out,
+    --SLR_SungAlpha 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    --BlurAmount 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sl-line.Settling {
+  scale: 0.968;
+  opacity: 0.92;
 }
 
 .sl-line.NotSung,
@@ -534,35 +573,54 @@ input[type="range"].ev-slider::-moz-range-thumb {
   --SLR_SungAlpha: var(--SLR_Unlit);
 }
 
-.sl-line:hover {
+.sl-line:not(.sl-dot-line):hover {
   opacity: 1 !important;
+  scale: 0.985;
   --BlurAmount: 0px !important;
 }
 
-.sl-line:hover .sl-line-text,
-.sl-line:hover .sl-word,
-.sl-line:hover .sl-letter,
-.sl-line:hover .sl-romanized-row {
-  text-shadow: 0 0 0px rgba(var(--sl-ink-rgb), 0.72) !important;
+.sl-line:not(.sl-dot-line).Active:hover {
+  scale: 1;
+}
+
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-line-text,
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-word,
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-letter,
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-romanized-row,
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-rom-sweep-text,
+.sl-line:not(.sl-dot-line):not(.Active):hover .sl-rom-word {
+  background-image: none;
+  background-clip: border-box;
+  -webkit-background-clip: border-box;
   color: rgba(var(--sl-ink-rgb), 0.78);
   -webkit-text-fill-color: rgba(var(--sl-ink-rgb), 0.78);
+  text-shadow: none;
+  filter: none;
 }
 
 /* User manually scrolling through lyrics -> gently remove blur so every line is readable */
 .sl-lyrics-content--reading .sl-line {
   --BlurAmount: 0px !important;
+  opacity: 0.95;
 }
 
 .sl-lyrics-content--reading .sl-line:not(.Active) .sl-line-text,
 .sl-lyrics-content--reading .sl-line:not(.Active) .sl-word,
-.sl-lyrics-content--reading .sl-line:not(.Active) .sl-letter {
-  text-shadow: 0 0 0px rgba(var(--sl-ink-rgb), 0.62) !important;
+.sl-lyrics-content--reading .sl-line:not(.Active) .sl-letter,
+.sl-lyrics-content--reading .sl-line:not(.Active) .sl-romanized-row,
+.sl-lyrics-content--reading .sl-line:not(.Active) .sl-rom-sweep-text,
+.sl-lyrics-content--reading .sl-line:not(.Active) .sl-rom-word {
+  color: rgba(var(--sl-ink-rgb), 0.68);
+  -webkit-text-fill-color: rgba(var(--sl-ink-rgb), 0.68);
+  text-shadow: none;
+  filter: none;
 }
 
 /* Static plain lyrics -> always crisp & readable */
 .sl-lyrics-content--static .sl-line {
   scale: 1;
-  opacity: 0.92;
+  opacity: 0.94;
+  transform: none;
   --BlurAmount: 0px !important;
 }
 
@@ -572,47 +630,28 @@ input[type="range"].ev-slider::-moz-range-thumb {
   text-shadow: none;
 }
 
-/* Line-synced & inactive word-synced text: zero-cost GPU blur via transparent ink + text-shadow */
-.sl-line-row {
+/* Line & background vocal rows: clean natural wrapping with zero phantom spacer indents */
+.sl-line-row,
+.sl-bg-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  row-gap: 0.08em;
+  width: 100%;
+  min-width: 0;
+  row-gap: 0.14em;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
-.sl-line.sl-opposite-aligned .sl-line-row {
+.sl-line.sl-opposite-aligned .sl-line-row,
+.sl-line.sl-opposite-aligned .sl-bg-row,
+.sl-line.sl-opposite-aligned .sl-romanized-row--words {
   justify-content: flex-end;
 }
 
-.sl-line-text {
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), var(--SLR_SungAlpha));
-  transition: text-shadow 0.28s cubic-bezier(0.33, 0, 0.2, 1);
-}
-
-.sl-line.Active .sl-line-text {
-  text-shadow:
-    0 0 0px rgba(var(--sl-ink-rgb), var(--SLR_Lit)),
-    0 0 18px rgba(var(--sl-ink-rgb), 0.14);
-}
-
-/* Word-synced mode: words render their own unified row-wide gradient when Active/Settling */
-.sl-word,
-.sl-letter {
-  position: relative;
-  display: inline-block;
-  font-weight: 700;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  -webkit-background-clip: text;
-  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), var(--SLR_SungAlpha));
-}
-
-.sl-word-spacer {
-  display: inline-block;
-  width: 0.26em;
+/* Word spacing applied directly to word/cluster boxes so wrapped lines ALWAYS stay flush */
+.sl-token-gap {
+  margin-inline-end: 0.27em;
 }
 
 .sl-word-cluster {
@@ -621,15 +660,52 @@ input[type="range"].ev-slider::-moz-range-thumb {
   white-space: nowrap;
 }
 
-.sl-line:is(.NotSung, .Sung:not(.Settling)) .sl-word,
-.sl-line:is(.NotSung, .Sung:not(.Settling)) .sl-letter {
-  background-image: none;
+/* Line-synced & inactive text: soft GPU blur when inactive, luminous progress sweep when Active */
+.sl-line-text {
+  display: inline;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), var(--SLR_SungAlpha));
+  transition:
+    color 0.28s ease,
+    -webkit-text-fill-color 0.28s ease,
+    text-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.3s ease;
+}
+
+.sl-line.Active .sl-line-text {
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), var(--SLR_Lit)) calc(var(--SLM_LineProgress, 120%) - 14%),
+    rgba(var(--sl-ink-rgb), 0.44) calc(var(--SLM_LineProgress, 120%) + 14%)
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 14px rgba(var(--sl-ink-rgb), var(--SLR_LineGlow, 0.16)));
+}
+
+/* Word-synced mode: ONLY apply background-clip: text while Active/Settling to avoid WebKit/Blink text-shadow glitches */
+.sl-word,
+.sl-letter {
+  position: relative;
+  display: inline-block;
+  font-weight: 700;
+  line-height: 1.32;
+  padding-block: 0.06em;
+  margin-block: -0.06em;
+  vertical-align: baseline;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
   text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), var(--SLR_SungAlpha));
 }
 
 .sl-line.Active .sl-word:not(.sl-dot),
+.sl-line.Settling .sl-word:not(.sl-dot),
 .sl-line:is(.Active, .Settling) .sl-letter {
-  --SLR_FadeWidth: 0.882em;
+  --SLR_FadeWidth: 0.92em;
   background-image: linear-gradient(
     to right,
     rgba(var(--sl-ink-rgb), var(--gradient-alpha)) calc(50% - var(--SLR_FadeWidth) / 2),
@@ -638,21 +714,33 @@ input[type="range"].ev-slider::-moz-range-thumb {
   background-size: calc(200% + var(--SLR_FadeWidth)) 100%;
   background-repeat: no-repeat;
   background-position: calc((100% - var(--SLM_GradientPosition)) / 1.5) 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
   text-shadow: none;
-  will-change: transform, scale, opacity;
+  will-change: transform, scale;
+}
+
+.sl-line.Active .sl-word:not(.sl-dot),
+.sl-line.Settling .sl-word:not(.sl-dot) {
+  --word-glow-opacity: 0;
+  transform-origin: 50% 80%;
+  filter: drop-shadow(0 0 0.22em rgba(var(--sl-ink-rgb), var(--word-glow-opacity)));
 }
 
 .sl-line.Active:not(.sl-bg-line) :is(.sl-word:not(.sl-dot), .sl-letter),
-.sl-line.Settling:not(.sl-bg-line) .sl-letter {
+.sl-line.Settling:not(.sl-bg-line) :is(.sl-word:not(.sl-dot), .sl-letter) {
   --gradient-alpha-end: 0.34;
 }
 
-.sl-line.Active .sl-word.sl-bg-word {
+.sl-line.Active .sl-word.sl-bg-word,
+.sl-line.Settling .sl-word.sl-bg-word {
   --gradient-alpha: var(--SLR_BgLit);
-  --gradient-alpha-end: 0.18;
+  --gradient-alpha-end: 0.2;
 }
 
-/* Split letter flame group: letters grow from baseline (50% 80%) and emit soft glow dimmed by --SLR_LetterLit */
+/* Split letter flame group: letters grow from baseline (50% 80%) and emit dual soft glow dimmed by --SLR_LetterLit */
 .sl-letterGroup {
   display: inline-flex;
   align-items: baseline;
@@ -662,35 +750,38 @@ input[type="range"].ev-slider::-moz-range-thumb {
 .sl-letterGroup .sl-letter {
   transform-origin: 50% 80%;
   --text-shadow-opacity: 0%;
-  --text-shadow-blur-radius: 4px;
+  --text-shadow-blur-radius: 5px;
   --SLR_LetterLit: 0.18;
 }
 
 .sl-line:is(.Active, .Settling) .sl-letter {
-  text-shadow: 0 0 var(--text-shadow-blur-radius)
-    rgba(var(--sl-ink-rgb), calc(var(--text-shadow-opacity) * var(--SLR_LetterLit, 1)));
+  text-shadow:
+    0 0 var(--text-shadow-blur-radius)
+      rgba(var(--sl-ink-rgb), calc(var(--text-shadow-opacity) * var(--SLR_LetterLit, 1))),
+    0 0 calc(var(--text-shadow-blur-radius) * 1.9)
+      rgba(var(--sl-ink-rgb), calc(var(--text-shadow-opacity) * var(--SLR_LetterLit, 1) * 0.45));
 }
 
-.sl-line:not(.Active, .Sung) .sl-letter {
+.sl-line:not(.Active, .Sung) .sl-letter,
+.sl-line:not(.Active, .Settling) .sl-word:not(.sl-dot) {
   scale: 1 !important;
   transform: none !important;
+  filter: none;
 }
 
 /* Secondary background vocal row beneath lead line */
 .sl-bg-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  margin-top: 0.28em;
-  opacity: 0.85;
+  margin-top: 0.32em;
+  opacity: 0.88;
   transform-origin: left top;
-  transition:
-    opacity 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.34s ease;
+}
+
+.sl-line.Active .sl-bg-row {
+  opacity: 0.96;
 }
 
 .sl-line.sl-opposite-aligned .sl-bg-row {
-  justify-content: flex-end;
   transform-origin: right top;
 }
 
@@ -698,50 +789,164 @@ input[type="range"].ev-slider::-moz-range-thumb {
 .sl-bg-row .sl-word {
   font-weight: 600;
   --gradient-alpha: var(--SLR_BgLit);
-  --SLR_SungAlpha: 0.22;
+  --SLR_SungAlpha: 0.24;
 }
 
 .sl-line.Active .sl-bg-row .sl-line-text {
-  text-shadow: 0 0 0px rgba(var(--sl-ink-rgb), 0.62);
-}
-
-/* Romanization row smoothly tucked beneath text */
-.sl-romanized-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  margin-top: 0.22em;
-  font-family: var(--font-sans);
-  font-weight: 500;
-  letter-spacing: 0.005em;
-  line-height: 1.32;
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), 0.72) calc(var(--SLM_LineProgress, 120%) - 14%),
+    rgba(var(--sl-ink-rgb), 0.3) calc(var(--SLM_LineProgress, 120%) + 14%)
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), calc(var(--SLR_SungAlpha) * 0.85));
-  transition: text-shadow 0.26s ease;
+  text-shadow: none;
+  filter: drop-shadow(0 0 10px rgba(var(--sl-ink-rgb), calc(var(--SLR_LineGlow, 0) * 0.6)));
+}
+
+/* Romanization row smoothly tucked beneath text — animated in BOTH line-synced and word-synced modes */
+.sl-romanized-row {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.26em;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: 0.008em;
+  line-height: 1.38;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  opacity: 0.88;
+  transform: translate3d(0, 0.14em, 0);
+  transition:
+    color 0.28s ease,
+    -webkit-text-fill-color 0.28s ease,
+    text-shadow 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.32s ease,
+    transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sl-line.Active .sl-romanized-row {
-  text-shadow: 0 0 0px rgba(var(--sl-ink-rgb), 0.68);
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
-/* Musical Interlude Dots (RefreshedDots / dotBreath) */
+.sl-romanized-row--words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 0.1em;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  text-shadow: none;
+}
+
+.sl-rom-sweep-text {
+  display: inline;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), calc(var(--SLR_SungAlpha) * 0.9));
+}
+
+.sl-line.Active .sl-rom-sweep-text {
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), var(--SLR_RomLit)) calc(var(--SLM_LineProgress, 120%) - 16%),
+    rgba(var(--sl-ink-rgb), 0.36) calc(var(--SLM_LineProgress, 120%) + 16%)
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 10px rgba(var(--sl-ink-rgb), calc(var(--SLR_LineGlow, 0) * 0.55)));
+}
+
+.sl-line.Active .sl-romanized-row--bg .sl-rom-sweep-text {
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), 0.68) calc(var(--SLM_LineProgress, 120%) - 16%),
+    rgba(var(--sl-ink-rgb), 0.26) calc(var(--SLM_LineProgress, 120%) + 16%)
+  );
+}
+
+/* Word-by-word animated romanized tokens */
+.sl-rom-word {
+  position: relative;
+  display: inline-block;
+  font-weight: 500;
+  line-height: 1.38;
+  padding-block: 0.04em;
+  margin-block: -0.04em;
+  vertical-align: baseline;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 0 var(--BlurAmount, 0px) rgba(var(--sl-ink-rgb), calc(var(--SLR_SungAlpha) * 0.9));
+  transform-origin: 50% 80%;
+}
+
+.sl-rom-word--bg {
+  opacity: 0.86;
+}
+
+.sl-line.Active .sl-rom-word,
+.sl-line.Settling .sl-rom-word {
+  --SLR_FadeWidth: 0.95em;
+  --word-glow-opacity: 0;
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), var(--SLR_RomLit)) calc(50% - var(--SLR_FadeWidth) / 2),
+    rgba(var(--sl-ink-rgb), var(--SLR_RomUnlit)) calc(50% + var(--SLR_FadeWidth) / 2)
+  );
+  background-size: calc(200% + var(--SLR_FadeWidth)) 100%;
+  background-repeat: no-repeat;
+  background-position: calc((100% - var(--SLM_GradientPosition)) / 1.5) 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  filter: drop-shadow(0 0 0.2em rgba(var(--sl-ink-rgb), var(--word-glow-opacity)));
+  will-change: transform, scale;
+}
+
+.sl-line.Active .sl-rom-word--bg,
+.sl-line.Settling .sl-rom-word--bg {
+  --SLR_RomLit: 0.64;
+  --SLR_RomUnlit: 0.2;
+}
+
+.sl-line:not(.Active, .Settling) .sl-rom-word {
+  scale: 1 !important;
+  transform: none !important;
+  filter: none;
+}
+
+/* Static plain lyrics keep romanization crisp */
+.sl-lyrics-content--static .sl-romanized-row,
+.sl-lyrics-content--static .sl-rom-sweep-text,
+.sl-lyrics-content--static .sl-rom-word {
+  color: rgba(var(--sl-ink-rgb), 0.72);
+  -webkit-text-fill-color: rgba(var(--sl-ink-rgb), 0.72);
+  text-shadow: none;
+  transform: none;
+  opacity: 0.92;
+}
+
+/* Musical Interlude Dots (RefreshedDots / dotBreath + wave lift & glow) — zero layout jump when fading out */
 .sl-dot-line {
   cursor: default;
   scale: 1 !important;
-  padding: 0.35rem 0;
-  overflow: hidden;
-  max-height: 60px;
-  transition:
-    max-height 0.28s cubic-bezier(0.25, 0, 1, 0.2),
-    padding 0.28s ease,
-    opacity 0.24s ease;
+  padding: 0.25rem 4px;
+  min-height: 2rem;
+  justify-content: center;
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sl-dot-line.pre-hidden {
-  max-height: 0px;
-  padding-top: 0px;
-  padding-bottom: 0px;
   opacity: 0;
   pointer-events: none;
 }
@@ -749,25 +954,27 @@ input[type="range"].ev-slider::-moz-range-thumb {
 .sl-dotGroup {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.58rem;
   transform-origin: left center;
   will-change: transform, opacity;
-  padding: 0.35rem 0.25rem;
+  padding: 0.22rem 0.15rem;
 }
 
 .sl-dot {
+  --dot-glow: 0;
   display: inline-block;
-  width: 0.72rem;
-  height: 0.72rem;
+  width: 0.68rem;
+  height: 0.68rem;
   border-radius: 9999px;
   background-color: rgb(var(--sl-ink-rgb));
   opacity: 0.18;
-  will-change: opacity;
+  box-shadow: 0 0 calc(10px * var(--dot-glow)) rgba(var(--sl-ink-rgb), calc(0.55 * var(--dot-glow)));
+  will-change: opacity, transform;
 }
 
 .sl-dot--fullscreen {
-  width: 0.92rem;
-  height: 0.92rem;
+  width: 0.86rem;
+  height: 0.86rem;
 }
 
 /* Subtle speaker label for duet/opposite-aligned vocals */
@@ -778,7 +985,7 @@ input[type="range"].ev-slider::-moz-range-thumb {
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: rgba(var(--sl-ink-rgb), 0.52);
-  margin-bottom: 0.25rem;
+  margin-bottom: 0.2rem;
 }
 
 @keyframes ev-breathe {
