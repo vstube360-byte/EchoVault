@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   ChevronDown,
   Clock,
   Download,
@@ -53,6 +54,7 @@ interface LyricsViewProps {
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
   onOpenVersionsModal?: () => void;
+  onOpenAudioCheck?: () => void;
   onOpenFullscreenLyrics?: () => void;
   compact?: boolean;
   cinemaMode?: boolean;
@@ -75,6 +77,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   onRemoveLyrics,
   onOpenSyncEditor,
   onOpenVersionsModal,
+  onOpenAudioCheck,
   onOpenFullscreenLyrics,
   compact = false,
   cinemaMode = false,
@@ -326,6 +329,18 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
                 <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
               </button>
 
+              {lyric && onOpenAudioCheck && (
+                <button
+                  type="button"
+                  onClick={onOpenAudioCheck}
+                  className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition-colors ${chipBg}`}
+                  aria-label="Check audio sync"
+                  title="Check audio match & sync"
+                >
+                  <AudioWaveform className="h-3.5 w-3.5 text-ev-accent" />
+                </button>
+              )}
+
               {lyric && (
                 <>
                   <button
@@ -390,7 +405,20 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             cinemaMode ? 'border-white/[0.08] bg-black/25' : 'border-ev-border bg-ev-elevated/60'
           }`}
         >
-          <span className={`text-xs ${textMuted}`}>Offset</span>
+          <div className="flex items-center gap-2">
+            <span className={`text-xs ${textMuted}`}>Offset</span>
+            {onOpenAudioCheck && (
+              <button
+                type="button"
+                onClick={onOpenAudioCheck}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-ev-accent/35 bg-ev-accent/12 px-2 text-[11px] font-medium text-ev-accent transition-colors hover:bg-ev-accent/20"
+                title="Analyze audio to check lyric match and optimal offset"
+              >
+                <AudioWaveform className="h-3 w-3" />
+                Check Audio
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -551,6 +579,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
         onOpenImport={() => fileInputRef.current?.click()}
         onOpenSyncEditor={onOpenSyncEditor}
         onOpenVersionsModal={onOpenVersionsModal}
+        onOpenAudioCheck={onOpenAudioCheck}
         onRemoveLyrics={onRemoveLyrics}
       />
     </div>

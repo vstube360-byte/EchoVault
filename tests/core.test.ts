@@ -19,6 +19,12 @@ import {
 } from '../src/utils/romanize.ts';
 import { getSpicyWordPhysics } from '../src/utils/lyrics/spicyAnimator.ts';
 import { getSlowWordMotionFactor } from '../src/utils/lyrics/spicy/Animator/Lyrics/LyricsAnimator.ts';
+import {
+  evaluateLyricMetadataMatch,
+  extractVocalEnvelopeFromPcm,
+  verifyLyricsAgainstEnvelope,
+} from '../src/utils/lyricsAudioVerify.ts';
+import type { LyricRecord } from '../src/types/music.ts';
 
 describe('audioMetadata helpers', () => {
   it('formats durations cleanly', () => {
@@ -153,5 +159,111 @@ describe('slow-word character motion scaling', () => {
     const fSlow = getSlowWordMotionFactor(1600);
     const fVerySlow = getSlowWordMotionFactor(2800);
     assert.ok(fMed > 0 && fSlow > fMed && fVerySlow > fSlow);
+  });
+});
+
+function buildSyntheticVocalPcm(
+  durationSec: number,
+  sampleRate: number,
+  phrases: Array<[number, number]>
+): Float32Array {
+  const len = Math.floor(durationSec * sampleRate);
+  const pcm = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const t = i / sampleRate;
+    const inPhrase = phrases.some(([a, b]) => t >= a && t <= b);
+    // Low bass rumble everywhere (should be filtered out by 300Hz HPF)
+    const bass = Math.sin(2 * Math.PI * 75 * t) * 0.18;
+    // Vocal-band formant harmonic inside sung phrases
+    const vocal = inPhrase
+      ? (Math.sin(2 * Math.PI * 520 * t) * 0.45 + Math.sin(2 * Math.PI * 1040 * t) * 0.25)
+      : 0;
+    pcm[i] = bass + vocal;
+  }
+  return pcm;
+}
+
+describe('lyricsAudioVerify', () => {
+  const baseTrack = { id: 't1', title: 'Midnight City', artist: 'M83', duration: 24 };
+  const sampleRate = 8000;
+  const phrases: Array<[number, number]> = [
+    [3.0, 5.5],
+    [8.0, 10.5],
+    [13.0, 15.5],
+    [18.0, 20.5],
+  ];
+
+  function makeLyric(offsetSec: number, meta?: { title?: string; artist?: string }): LyricRecord {
+    return {
+      trackId: 't1',
+      format: 'lrc',
+      syncMode: 'line',
+      offsetMs: 0,
+      fileName: 'test.lrc',
+      rawSize: 100,
+      updatedAt: 0,
+      metadata: meta,
+      lines: phrases.map(([a, b], i) => ({
+        id: `l_${i}`,
+        startTime: a + offsetSec,
+        endTime: b + offsetSec,
+        text: `Line ${i + 1}`,
+      })),
+    };
+  }
+
+  it('evaluates lyric header metadata against track info', () => {
+    assert.equal(
+      evaluateLyricMetadataMatch(baseTrack, {
+        metadata: { title: 'Midnight City (Remastered)', artist: 'M83' },
+      }).status,
+      'match'
+    );
+    assert.equal(
+      evaluateLyricMetadataMatch(baseTrack, {
+        metadata: { title: 'Bohemian Rhapsody', artist: 'Queen' },
+      }).status,
+      'mismatch'
+    );
+    assert.equal(evaluateLyricMetadataMatch(baseTrack, {}).status, 'unknown');
+  });
+
+  it('verifies well-aligned lyrics as good', () => {
+    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
+    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
+    const report = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(0), env);
+    assert.equal(report.verdict, 'good');
+    assert.ok(report.vocalLineCoveragePct >= 95);
+    assert.ok(Math.abs(report.suggestedOffsetMs) <= 250);
+  });
+
+  it('detects shifted offset and suggests the right correction sign', () => {
+    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
+    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
+    // Lyrics stamped 1.6s too early -> audioTime = lyricTime + 1.6s -> suggestedOffsetMs ~ +1600ms
+    const report = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(-1.6), env);
+    assert.equal(report.verdict, 'offset');
+    assert.ok(
+      Math.abs(report.suggestedOffsetMs - 1600) <= 250,
+      `Expected ~+1600ms, got ${report.suggestedOffsetMs}ms`
+    );
+    assert.ok(report.suggestedSyncScore > report.currentSyncScore);
+  });
+
+  it('flags mismatched metadata and silent audio safely', () => {
+    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
+    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
+    const wrongMeta = verifyLyricsAgainstEnvelope(
+      baseTrack,
+      makeLyric(0, { title: 'Completely Different Song', artist: 'Other Band' }),
+      env
+    );
+    assert.equal(wrongMeta.verdict, 'mismatch');
+
+    const silentPcm = new Float32Array(24 * sampleRate);
+    const silentEnv = extractVocalEnvelopeFromPcm(silentPcm, null, sampleRate, 24);
+    const silentReport = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(0), silentEnv);
+    assert.equal(silentReport.verdict, 'mismatch');
+    assert.ok(Number.isFinite(silentReport.overallScore));
   });
 });

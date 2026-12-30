@@ -68,6 +68,7 @@ import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import { RenameTrackModal } from './components/RenameTrackModal';
 import { LyricsVersionsModal } from './components/LyricsVersionsModal';
+import { LyricsAudioCheckModal } from './components/LyricsAudioCheckModal';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { PlaybackExtrasMenu } from './components/PlaybackExtrasMenu';
 
@@ -129,6 +130,7 @@ export default function App() {
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
   const [renameTrack, setRenameTrack] = useState<TrackRecord | null>(null);
   const [versionsTrack, setVersionsTrack] = useState<TrackRecord | null>(null);
+  const [audioCheckTrack, setAudioCheckTrack] = useState<TrackRecord | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<TrackRecord | null>(null);
   const [playbackExtrasOpen, setPlaybackExtrasOpen] = useState(false);
 
@@ -1124,7 +1126,9 @@ export default function App() {
     onSetSettingsOpen: setSettingsOpen,
     onSetMobileMenuOpen: setMobileMenuOpen,
     onCloseModals: () => {
-      if (versionsTrack) {
+      if (audioCheckTrack) {
+        setAudioCheckTrack(null);
+      } else if (versionsTrack) {
         setVersionsTrack(null);
       } else if (renameTrack) {
         setRenameTrack(null);
@@ -1842,6 +1846,9 @@ export default function App() {
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
         }}
+        onOpenAudioCheck={() => {
+          if (currentTrack) setAudioCheckTrack(currentTrack);
+        }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
         }}
@@ -1881,6 +1888,9 @@ export default function App() {
         }}
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
+        }}
+        onOpenAudioCheck={() => {
+          if (currentTrack) setAudioCheckTrack(currentTrack);
         }}
       />
 
@@ -1943,6 +1953,9 @@ export default function App() {
         }}
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
+        }}
+        onOpenAudioCheck={() => {
+          if (currentTrack) setAudioCheckTrack(currentTrack);
         }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
@@ -2040,6 +2053,40 @@ export default function App() {
               showToast(message, type === 'error' ? 'error' : 'info')
             }
             onClose={() => setVersionsTrack(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {audioCheckTrack && (
+          <LyricsAudioCheckModal
+            key={audioCheckTrack.id}
+            track={audioCheckTrack}
+            lyric={lyricsMap[audioCheckTrack.id] ?? null}
+            isCurrentTrack={currentTrack?.id === audioCheckTrack.id}
+            onApplyOffset={(trackId, nextOffsetMs) => {
+              const prevOffsetMs = lyricsMap[trackId]?.offsetMs ?? 0;
+              void handleUpdateLyricOffset(trackId, nextOffsetMs);
+              showToast(
+                `Lyric offset set to ${nextOffsetMs > 0 ? `+${nextOffsetMs}` : nextOffsetMs} ms.`,
+                'info',
+                {
+                  label: 'Undo',
+                  onAction: () => {
+                    void handleUpdateLyricOffset(trackId, prevOffsetMs);
+                    showToast('Offset restored.');
+                  },
+                }
+              );
+            }}
+            onSeekToTrackTime={(timeSec) => {
+              if (currentTrack?.id === audioCheckTrack.id) {
+                handleSeek(timeSec);
+              }
+            }}
+            onOpenVersions={() => setVersionsTrack(audioCheckTrack)}
+            onOpenSyncEditor={() => setSyncEditorTrack(audioCheckTrack)}
+            onClose={() => setAudioCheckTrack(null)}
           />
         )}
       </AnimatePresence>
