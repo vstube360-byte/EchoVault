@@ -15,6 +15,7 @@ import {
   Plus,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { LyricRecord, TrackRecord } from '../../types/music';
 import { formatTime } from '../../utils/audioMetadata';
@@ -34,6 +35,7 @@ interface TrackListProps {
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
   onAddToPlaylist?: (track: TrackRecord) => void;
   onRenameTrack: (track: TrackRecord) => void;
+  onAutoRenameTrack?: (track: TrackRecord) => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
@@ -55,6 +57,7 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
   onAddToQueue,
   onAddToPlaylist,
   onRenameTrack,
+  onAutoRenameTrack,
   onDownloadTrack,
   onDeleteTrack,
   onAttachLyrics,
@@ -359,6 +362,20 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
                     <Pencil className="h-4 w-4 text-ev-accent" />
                     Rename Song
                   </button>
+                  {onAutoRenameTrack && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAutoRenameTrack(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <Wand2 className="h-4 w-4 text-ev-accent" />
+                      Auto Rename Song
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

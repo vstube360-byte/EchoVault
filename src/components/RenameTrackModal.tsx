@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, ImagePlus, Pencil, Trash2, X } from 'lucide-react';
+import { Check, ImagePlus, Pencil, RotateCcw, Trash2, Wand2, X } from 'lucide-react';
 import { TrackRecord } from '../types/music';
 import { extractDominantColorFromImage, optimizeArtworkBlob } from '../utils/audioMetadata';
+import { formatTrackName } from '../utils/trackNameFormatter';
 import { ArtworkTile } from './ArtworkTile';
 
 export interface TrackMetadataUpdates {
@@ -37,6 +38,10 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
   const [artworkChanged, setArtworkChanged] = useState(false);
   const [dominantColor, setDominantColor] = useState(track.dominantColor);
   const [error, setError] = useState<string | null>(null);
+  const [autoFormatNote, setAutoFormatNote] = useState<string | null>(null);
+  const [beforeAutoFormat, setBeforeAutoFormat] = useState<{ title: string; artist: string } | null>(
+    null
+  );
   const [isSaving, setIsSaving] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const artInputRef = useRef<HTMLInputElement>(null);
@@ -89,6 +94,36 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
     setArtworkPreview(undefined);
     setArtworkBytes(undefined);
     setArtworkChanged(true);
+  };
+
+  const handleAutoFormat = () => {
+    const formatted = formatTrackName({ title, artist, fileName: track.fileName });
+    if (!formatted.changed) {
+      setAutoFormatNote('Title is already cleanly formatted.');
+      return;
+    }
+    setBeforeAutoFormat({ title, artist });
+    setTitle(formatted.title);
+    if (formatted.artistChanged) {
+      setArtist(formatted.artist);
+    }
+    setError(null);
+    if (formatted.removedParts.length > 0) {
+      const previewRemoved = formatted.removedParts.slice(0, 2).join(', ');
+      setAutoFormatNote(`Removed ${previewRemoved}`);
+    } else if (formatted.artistChanged) {
+      setAutoFormatNote('Formatted title and extracted artist.');
+    } else {
+      setAutoFormatNote('Formatted title casing and spacing.');
+    }
+  };
+
+  const handleRevertAutoFormat = () => {
+    if (!beforeAutoFormat) return;
+    setTitle(beforeAutoFormat.title);
+    setArtist(beforeAutoFormat.artist);
+    setBeforeAutoFormat(null);
+    setAutoFormatNote(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -219,12 +254,23 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-3.5">
           <div>
-            <label
-              htmlFor="rename-song-title"
-              className="mb-1.5 block text-xs font-medium text-ev-muted"
-            >
-              Song Title
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="rename-song-title"
+                className="block text-xs font-medium text-ev-muted"
+              >
+                Song Title
+              </label>
+              <button
+                type="button"
+                onClick={handleAutoFormat}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-ev-accent/35 bg-ev-accent/12 px-2 py-1 text-[11px] font-medium text-ev-accent transition-colors hover:bg-ev-accent/20"
+                title="Clean extra tags like (TV size ver.) while keeping slowed, remix, and other versions"
+              >
+                <Wand2 className="h-3 w-3" />
+                Auto Rename
+              </button>
+            </div>
             <input
               ref={titleInputRef}
               id="rename-song-title"
@@ -233,11 +279,27 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
               onChange={(e) => {
                 setTitle(e.target.value);
                 if (error) setError(null);
+                if (autoFormatNote) setAutoFormatNote(null);
               }}
               placeholder="Enter song title"
               maxLength={200}
               className="w-full rounded-xl border border-ev-border bg-ev-surface px-3.5 py-2.5 text-sm font-medium text-ev-text placeholder:text-ev-muted/60 focus:border-ev-accent focus:outline-none focus:ring-2 focus:ring-ev-accent/25"
             />
+            {autoFormatNote && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ev-muted">
+                <span className="truncate">{autoFormatNote}</span>
+                {beforeAutoFormat && (
+                  <button
+                    type="button"
+                    onClick={handleRevertAutoFormat}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-ev-accent hover:underline"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Revert
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

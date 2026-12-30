@@ -20,10 +20,14 @@ import {
 import { getSpicyWordPhysics } from '../src/utils/lyrics/spicyAnimator.ts';
 import { getSlowWordMotionFactor } from '../src/utils/lyrics/spicy/Animator/Lyrics/LyricsAnimator.ts';
 import {
+  autoFixLyricTimestamps,
+  autoFixSingleLine,
+  canAutoFixReport,
   evaluateLyricMetadataMatch,
   extractVocalEnvelopeFromPcm,
   verifyLyricsAgainstEnvelope,
 } from '../src/utils/lyricsAudioVerify.ts';
+import { formatTrackName } from '../src/utils/trackNameFormatter.ts';
 import type { LyricRecord } from '../src/types/music.ts';
 
 describe('audioMetadata helpers', () => {
@@ -265,5 +269,138 @@ describe('lyricsAudioVerify', () => {
     const silentReport = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(0), silentEnv);
     assert.equal(silentReport.verdict, 'mismatch');
     assert.ok(Number.isFinite(silentReport.overallScore));
+  });
+
+  it('auto-fixes shifted lines, word timestamps, and out-of-bounds lines to good alignment', () => {
+    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
+    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
+    const broken = makeLyric(-1.6);
+    broken.lines[0].words = [
+      { text: 'Line', startTime: broken.lines[0].startTime, endTime: broken.lines[0].startTime + 0.8 },
+      { text: '1', startTime: broken.lines[0].startTime + 0.8, endTime: broken.lines[0].endTime },
+    ];
+    // Push last line past end briefly via bad endTime
+    broken.lines[3].endTime = 28;
+
+    const before = verifyLyricsAgainstEnvelope(baseTrack, broken, env);
+    assert.equal(canAutoFixReport(before), true);
+
+    const fix = autoFixLyricTimestamps(broken, before);
+    assert.equal(fix.fixedLyric.offsetMs, 0);
+    assert.ok(fix.changedLineCount >= 4);
+    assert.ok(fix.fixedLyric.lines[3].endTime <= 24);
+    assert.ok(fix.fixedLyric.lines[0].words && fix.fixedLyric.lines[0].words[0].startTime >= fix.fixedLyric.lines[0].startTime - 0.01);
+
+    // Ensure strict monotonic ordering
+    for (let i = 1; i < fix.fixedLyric.lines.length; i++) {
+      assert.ok(fix.fixedLyric.lines[i].startTime > fix.fixedLyric.lines[i - 1].startTime);
+    }
+
+    const after = verifyLyricsAgainstEnvelope(baseTrack, fix.fixedLyric, env);
+    assert.equal(after.verdict, 'good');
+    assert.ok(after.overallScore > before.overallScore);
+    assert.ok(fix.lineChanges.length >= 4);
+  });
+
+  it('fixes a single shifted line individually without moving other lines', () => {
+    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
+    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
+    const lyric = makeLyric(0);
+    // Shift ONLY line 2 (index 1) 1.5s early
+    lyric.lines[1].startTime = 6.5;
+    lyric.lines[1].endTime = 9.0;
+
+    const report = verifyLyricsAgainstEnvelope(baseTrack, lyric, env);
+    const single = autoFixSingleLine(lyric, 'l_1', report);
+    assert.ok(single !== null);
+    assert.equal(single!.fixedLyric.lines[0].startTime, lyric.lines[0].startTime);
+    assert.equal(single!.fixedLyric.lines[2].startTime, lyric.lines[2].startTime);
+    assert.ok(
+      Math.abs(single!.fixedLyric.lines[1].startTime - 8.0) <= 0.35,
+      `Expected line 2 snapped near 8.0s, got ${single!.fixedLyric.lines[1].startTime}`
+    );
+  });
+});
+
+describe('formatTrackName', () => {
+  it('removes TV size, official, video, and codec clutter', () => {
+    assert.equal(
+      formatTrackName({ title: 'Idol (TV size ver.) [Official Music Video]', artist: 'YOASOBI' }).title,
+      'Idol'
+    );
+    assert.equal(
+      formatTrackName({ title: 'Unravel (TV Size) | Official Audio', artist: 'TK' }).title,
+      'Unravel'
+    );
+    assert.equal(
+      formatTrackName({ title: '01_midnight_city_(tv_size_ver.)_320kbps.mp3', artist: 'M83' }).title,
+      'Midnight City'
+    );
+  });
+
+  it('preserves slowed, reverb, remix, sped up, live, acoustic, and feat tags', () => {
+    assert.equal(
+      formatTrackName({
+        title: 'Blinding Lights (Slowed + Reverb) [Official Audio]',
+        artist: 'The Weeknd',
+      }).title,
+      'Blinding Lights (Slowed + Reverb)'
+    );
+    assert.equal(
+      formatTrackName({
+        title: 'Faded (Alan Walker Remix) (Official Video)',
+        artist: 'Alan Walker',
+      }).title,
+      'Faded (Alan Walker Remix)'
+    );
+    assert.equal(
+      formatTrackName({
+        title: 'Memories (Sped Up) - Lyrics',
+        artist: 'Artist',
+      }).title,
+      'Memories (Sped Up)'
+    );
+    assert.equal(
+      formatTrackName({
+        title: 'Song Name (Official Slowed + Reverb Audio)',
+        artist: 'Artist',
+      }).title,
+      'Song Name (Slowed + Reverb)'
+    );
+    assert.equal(
+      formatTrackName({
+        title: 'Everglow (feat. Chris Martin) (Acoustic)',
+        artist: 'Coldplay',
+      }).title,
+      'Everglow (feat. Chris Martin) (Acoustic)'
+    );
+    assert.equal(
+      formatTrackName({
+        title: 'After Dark (8D Audio) [Official Video]',
+        artist: 'Mr.Kitty',
+      }).title,
+      'After Dark (8D Audio)'
+    );
+  });
+
+  it('formats casing and extracts artist when unknown without breaking non-Latin titles', () => {
+    const res = formatTrackName({
+      title: '02 - MIDNIGHT CITY (TV SIZE VER.)',
+      artist: 'Unknown Artist',
+    });
+    assert.equal(res.title, 'Midnight City');
+
+    const split = formatTrackName({
+      title: 'daft punk - instant crush [official video]',
+      artist: 'Unknown Artist',
+    });
+    assert.equal(split.artist, 'Daft Punk');
+    assert.equal(split.title, 'Instant Crush');
+
+    const jp = formatTrackName({
+      title: 'アイドル (TV size ver.)',
+      artist: 'YOASOBI',
+    });
+    assert.equal(jp.title, 'アイドル');
   });
 });

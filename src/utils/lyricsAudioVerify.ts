@@ -1,4 +1,4 @@
-import type { LyricLine, LyricRecord, TrackRecord } from '../types/music';
+import type { LyricLine, LyricRecord, LyricWord, TrackRecord } from '../types/music';
 import { decodeAudioForWorker } from './audioVisualizer';
 
 export const VERIFY_FRAME_MS = 50;
@@ -1021,3 +1021,436 @@ export async function analyzeTrackLyricsAudio(
   const envelope = extractVocalEnvelopeFromPcm(ch0, ch1, decoded.sampleRate, decoded.duration);
   return verifyLyricsAgainstEnvelope(track, lyric, envelope);
 }
+
+export interface LyricAutoFixSummary {
+  fixedLyric: LyricRecord;
+  appliedGlobalOffsetMs: number;
+  appliedDriftMs: number;
+  snappedLineCount: number;
+  clampedLineCount: number;
+  changedLineCount: number;
+}
+
+/**
+ * Returns true when an audio check report has any automatically fixable timing issues
+ * (global offset, drift across halves, early/late lines, or out-of-bounds timestamps).
+ */
+export function canAutoFixReport(report: LyricsAudioCheckReport): boolean {
+  if (report.verdict === 'plain' || report.envelope.isEffectivelySilent) return false;
+  if (Math.abs(report.offsetDeltaMs) >= 150 && report.suggestedSyncScore >= report.currentSyncScore) {
+    return true;
+  }
+  if (report.driftMs !== null && Math.abs(report.driftMs) >= 350) return true;
+  if (report.outOfBoundsCount > 0 || report.shiftedLineCount > 0) return true;
+  return false;
+}
+
+function roundTimeSec(t: number): number {
+  return Math.round(t * 1000) / 1000;
+}
+
+function remapWords(
+  words: LyricWord[] | undefined,
+  oldStart: number,
+  newStart: number,
+  oldEnd: number,
+  newEnd: number,
+  maxDur: number
+): LyricWord[] | undefined {
+  if (!words || words.length === 0) return words;
+  const oldSpan = Math.max(0.05, oldEnd - oldStart);
+  const newSpan = Math.max(0.05, newEnd - newStart);
+  const ratio = clamp(newSpan / oldSpan, 0.5, 2.0);
+  let cursor = newStart;
+  return words.map((w) => {
+    const relStart = w.startTime - oldStart;
+    const relEnd = Math.max(w.startTime + 0.04, w.endTime) - oldStart;
+    const mappedStart = clamp(newStart + relStart * ratio, cursor, Math.max(cursor, maxDur - 0.05));
+    const mappedEnd = clamp(
+      Math.max(mappedStart + 0.04, newStart + relEnd * ratio),
+      mappedStart + 0.04,
+      maxDur
+    );
+    cursor = mappedStart;
+    return {
+      ...w,
+      startTime: roundTimeSec(mappedStart),
+      endTime: roundTimeSec(mappedEnd),
+    };
+  });
+}
+
+/** Prefix used in IndexedDB meta store to keep pre-fix lyric snapshots for Reset. */
+export const LYRIC_PREFIX_BACKUP_KEY_PREFIX = 'lyric_prefix_backup_v1::';
+
+export function getLyricBackupMetaKey(trackId: string): string {
+  return `${LYRIC_PREFIX_BACKUP_KEY_PREFIX}${trackId}`;
+}
+
+export interface LineFixChange {
+  lineId: string;
+  index: number;
+  text: string;
+  oldStartSec: number;
+  newStartSec: number;
+  oldEndSec: number;
+  newEndSec: number;
+  shiftMs: number;
+}
+
+export interface LyricAutoFixSummary {
+  fixedLyric: LyricRecord;
+  appliedGlobalOffsetMs: number;
+  appliedDriftMs: number;
+  snappedLineCount: number;
+  clampedLineCount: number;
+  changedLineCount: number;
+  lineChanges: LineFixChange[];
+}
+
+export interface SingleLineFixResult {
+  fixedLyric: LyricRecord;
+  change: LineFixChange;
+}
+
+/**
+ * Finds the best start timestamp for an individual lyric line inside a monotonic
+ * local search window by scoring vocal onset lock, pre-start breath/pause contrast,
+ * mean vocal energy across the line duration, and continuity with the previous line.
+ */
+function findBestLineStartSec(
+  envelope: VocalEnvelope,
+  targetStartSec: number,
+  lineDurSec: number,
+  minStartSec: number,
+  maxStartSec: number,
+  radiusSec = 2.2,
+  preferredStartSec = targetStartSec
+): { startSec: number; score: number } {
+  const frameSec = envelope.frameMs / 1000;
+  const n = envelope.frameCount;
+  const vEnergy = envelope.vocalEnergy;
+  const vOnset = envelope.vocalOnset;
+  const vActive = envelope.vocalActive;
+
+  const loSec = Math.max(minStartSec, targetStartSec - radiusSec);
+  const hiSec = Math.min(maxStartSec, targetStartSec + radiusSec);
+  if (hiSec <= loSec) {
+    return { startSec: clamp(targetStartSec, 0, Math.max(0, envelope.duration - 0.5)), score: 0 };
+  }
+
+  const loF = clamp(Math.floor(loSec / frameSec), 0, n - 1);
+  const hiF = clamp(Math.ceil(hiSec / frameSec), loF, n - 1);
+  const durFrames = Math.max(4, Math.round(clamp(lineDurSec, 0.4, 8) / frameSec));
+
+  let bestF = clamp(Math.round(targetStartSec / frameSec), loF, hiF);
+  let bestScore = -Infinity;
+
+  for (let f = loF; f <= hiF; f++) {
+    // 1. Mean vocal energy & activity inside [f, f + durFrames]
+    const endF = Math.min(n, f + durFrames);
+    let eSum = 0;
+    let aSum = 0;
+    for (let k = f; k < endF; k++) {
+      eSum += vEnergy[k];
+      aSum += vActive[k];
+    }
+    const span = Math.max(1, endF - f);
+    const meanEnergy = eSum / span;
+    const meanActive = aSum / span;
+
+    // 2. Vocal onset peak right at the start frame (±1 frame)
+    let startOnset = vOnset[f];
+    if (f > 0) startOnset = Math.max(startOnset, vOnset[f - 1] * 0.85);
+    if (f + 1 < n) startOnset = Math.max(startOnset, vOnset[f + 1] * 0.85);
+
+    // 3. Breath/pause contrast right before start (quiet before -> loud at start)
+    const preA = Math.max(0, f - 5);
+    const preB = Math.max(preA + 1, f - 1);
+    let preSum = 0;
+    for (let k = preA; k < preB; k++) preSum += vEnergy[k];
+    const preEnergy = preSum / Math.max(1, preB - preA);
+    const postA = f;
+    const postB = Math.min(n, f + 4);
+    let postSum = 0;
+    for (let k = postA; k < postB; k++) postSum += vEnergy[k];
+    const postEnergy = postSum / Math.max(1, postB - postA);
+    const edgeContrast = Math.max(0, postEnergy - preEnergy);
+
+    // 4. Smooth continuity prior keeps line near its anchored/neighbor position unless audio clearly disagrees
+    const candSec = f * frameSec;
+    const distFromTarget = Math.abs(candSec - preferredStartSec);
+    const continuityPenalty = (distFromTarget / Math.max(1, radiusSec)) * 0.19;
+
+    const score =
+      meanEnergy * 0.44 +
+      meanActive * 0.2 +
+      startOnset * 0.26 +
+      edgeContrast * 0.24 -
+      continuityPenalty;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestF = f;
+    }
+  }
+
+  return { startSec: roundTimeSec(bestF * frameSec), score: bestScore };
+}
+
+/**
+ * Automatically fixes every single timed lyric line individually against the song's
+ * vocal energy, onset peaks, pauses, and drift while preserving monotonic order and
+ * rescaling all word/background-word timestamps proportionally.
+ */
+export function autoFixLyricTimestamps(
+  lyric: LyricRecord,
+  report: LyricsAudioCheckReport
+): LyricAutoFixSummary {
+  const dur = Math.max(1, report.audioDurationSec);
+  const baseShiftSec = report.suggestedOffsetMs / 1000;
+  const shouldApplyDrift =
+    report.driftMs !== null &&
+    Math.abs(report.driftMs) >= 350 &&
+    dur >= 30 &&
+    report.lineChecks.length >= 6;
+
+  const midSec = dur * 0.5;
+  const driftSec = shouldApplyDrift ? clamp(report.driftMs! / 1000, -6, 6) : 0;
+  const driftSlope = shouldApplyDrift ? clamp(driftSec / Math.max(15, dur * 0.5), -0.08, 0.08) : 0;
+  const appliedDriftMs = shouldApplyDrift ? Math.round(driftSlope * dur * 0.5 * 1000) : 0;
+
+  const warpTime = (t: number): number => {
+    const shifted = t + baseShiftSec;
+    return shifted + driftSlope * (shifted - midSec);
+  };
+
+  let snappedLineCount = 0;
+  let clampedLineCount = 0;
+  let changedLineCount = 0;
+  const lineChanges: LineFixChange[] = [];
+
+  const maxStartGlobal = Math.max(0, dur - 0.5);
+  let prevNewStart = -Infinity;
+  let runningDeltaSec = 0;
+  let hasAnchor = false;
+
+  const nextLines: LyricLine[] = lyric.lines.map((line, index) => {
+    if (!line.text.trim() || line.startTime < 0) {
+      return line;
+    }
+
+    const oldStart = line.startTime;
+    const oldEnd =
+      line.endTime > line.startTime + 0.15 ? line.endTime : line.startTime + LINE_WINDOW_FALLBACK_SEC;
+
+    const warpedStart = warpTime(oldStart);
+    const warpedEnd = warpTime(oldEnd);
+    const warpedDur = Math.max(0.25, warpedEnd - warpedStart);
+
+    // Monotonic floor prevents lines from colliding or swapping order
+    const minStartSec = prevNewStart > -Infinity ? Math.min(maxStartGlobal, prevNewStart + 0.18) : 0;
+    const nextTimed = lyric.lines.slice(index + 1).find((l) => l.text.trim() && l.startTime >= 0);
+    const nextAnchorMax = nextTimed
+      ? Math.min(maxStartGlobal, warpTime(nextTimed.startTime) + 1.4)
+      : maxStartGlobal;
+    const maxStartSec = Math.max(minStartSec, Math.min(maxStartGlobal, nextAnchorMax));
+
+    // Align line individually using local vocal phrase & onset peak search
+    const preferredStart = hasAnchor ? warpedStart + runningDeltaSec * 0.35 : warpedStart;
+    const aligned = findBestLineStartSec(
+      report.envelope,
+      warpedStart,
+      warpedDur,
+      minStartSec,
+      maxStartSec,
+      2.2,
+      clamp(preferredStart, minStartSec, maxStartSec)
+    );
+
+    let newStart = aligned.startSec;
+    const lineDeltaFromWarped = newStart - warpedStart;
+    if (Math.abs(lineDeltaFromWarped) >= 0.12) {
+      snappedLineCount++;
+    }
+    // Smooth running residual delta so downstream lines gently track local shifts
+    runningDeltaSec = hasAnchor
+      ? runningDeltaSec * 0.65 + clamp(lineDeltaFromWarped, -2, 2) * 0.35
+      : clamp(lineDeltaFromWarped, -2, 2);
+    hasAnchor = true;
+
+    let newEnd = newStart + warpedDur;
+    if (newStart < 0 || newStart > maxStartGlobal || newEnd > dur) {
+      clampedLineCount++;
+    }
+    newStart = clamp(newStart, 0, maxStartGlobal);
+    newEnd = clamp(Math.max(newStart + 0.25, newEnd), Math.min(dur, newStart + 0.25), dur);
+    prevNewStart = newStart;
+
+    const shiftMs = Math.round((newStart - oldStart) * 1000);
+    const moved = Math.abs(newStart - oldStart) >= 0.05 || Math.abs(newEnd - oldEnd) >= 0.05;
+    if (moved) {
+      changedLineCount++;
+      lineChanges.push({
+        lineId: line.id,
+        index,
+        text: line.text,
+        oldStartSec: oldStart,
+        newStartSec: roundTimeSec(newStart),
+        oldEndSec: oldEnd,
+        newEndSec: roundTimeSec(newEnd),
+        shiftMs,
+      });
+    }
+
+    const nextWords = remapWords(line.words, oldStart, newStart, oldEnd, newEnd, dur);
+    let nextBgStart = line.backgroundStartTime;
+    let nextBgEnd = line.backgroundEndTime;
+    let nextBgWords = line.backgroundWords;
+    if (typeof line.backgroundStartTime === 'number' && line.backgroundStartTime >= 0) {
+      const bgOldStart = line.backgroundStartTime;
+      const bgOldEnd =
+        typeof line.backgroundEndTime === 'number' && line.backgroundEndTime > bgOldStart + 0.1
+          ? line.backgroundEndTime
+          : bgOldStart + 1.5;
+      const deltaStart = newStart - oldStart;
+      nextBgStart = roundTimeSec(clamp(bgOldStart + deltaStart, 0, maxStartGlobal));
+      nextBgEnd = roundTimeSec(
+        clamp(Math.max(nextBgStart + 0.2, bgOldEnd + deltaStart), nextBgStart + 0.2, dur)
+      );
+      nextBgWords = remapWords(
+        line.backgroundWords,
+        bgOldStart,
+        nextBgStart,
+        bgOldEnd,
+        nextBgEnd,
+        dur
+      );
+    }
+
+    return {
+      ...line,
+      startTime: roundTimeSec(newStart),
+      endTime: roundTimeSec(newEnd),
+      ...(nextWords !== undefined ? { words: nextWords } : {}),
+      ...(nextBgStart !== undefined ? { backgroundStartTime: nextBgStart } : {}),
+      ...(nextBgEnd !== undefined ? { backgroundEndTime: nextBgEnd } : {}),
+      ...(nextBgWords !== undefined ? { backgroundWords: nextBgWords } : {}),
+    };
+  });
+
+  // Final overlap trim pass so previous line ends cleanly before the next line starts
+  let lastTimedIdx = -1;
+  for (let i = 0; i < nextLines.length; i++) {
+    const cur = nextLines[i];
+    if (!cur.text.trim() || cur.startTime < 0) continue;
+    if (lastTimedIdx >= 0) {
+      const prev = nextLines[lastTimedIdx];
+      if (prev.endTime > cur.startTime) {
+        nextLines[lastTimedIdx] = {
+          ...prev,
+          endTime: roundTimeSec(Math.max(prev.startTime + 0.15, cur.startTime)),
+        };
+      }
+    }
+    lastTimedIdx = i;
+  }
+
+  return {
+    fixedLyric: {
+      ...lyric,
+      offsetMs: 0,
+      lines: nextLines,
+      updatedAt: Date.now(),
+    },
+    appliedGlobalOffsetMs: report.suggestedOffsetMs,
+    appliedDriftMs,
+    snappedLineCount,
+    clampedLineCount,
+    changedLineCount,
+    lineChanges,
+  };
+}
+
+/**
+ * Aligns ONE single lyric line individually against the track's vocal energy & onset peaks
+ * while keeping all other lines untouched (clamped safely between neighbors).
+ */
+export function autoFixSingleLine(
+  lyric: LyricRecord,
+  lineId: string,
+  report: LyricsAudioCheckReport
+): SingleLineFixResult | null {
+  const idx = lyric.lines.findIndex((l) => l.id === lineId);
+  if (idx < 0) return null;
+  const line = lyric.lines[idx];
+  if (!line.text.trim() || line.startTime < 0) return null;
+
+  const dur = Math.max(1, report.audioDurationSec);
+  const maxStartGlobal = Math.max(0, dur - 0.5);
+  const offsetSec = (lyric.offsetMs || 0) / 1000;
+
+  const prevTimed = [...lyric.lines.slice(0, idx)].reverse().find((l) => l.text.trim() && l.startTime >= 0);
+  const nextTimed = lyric.lines.slice(idx + 1).find((l) => l.text.trim() && l.startTime >= 0);
+
+  const curEffStart = line.startTime + offsetSec;
+  const oldEnd =
+    line.endTime > line.startTime + 0.15 ? line.endTime : line.startTime + LINE_WINDOW_FALLBACK_SEC;
+  const lineDur = Math.max(0.25, oldEnd - line.startTime);
+
+  const minEffStart = prevTimed ? Math.min(maxStartGlobal, prevTimed.startTime + offsetSec + 0.18) : 0;
+  const maxEffStart = nextTimed
+    ? Math.max(minEffStart, Math.min(maxStartGlobal, nextTimed.startTime + offsetSec - 0.18))
+    : maxStartGlobal;
+
+  const aligned = findBestLineStartSec(
+    report.envelope,
+    curEffStart,
+    lineDur,
+    minEffStart,
+    maxEffStart,
+    2.6,
+    curEffStart
+  );
+
+  const newEffStart = clamp(aligned.startSec, minEffStart, maxEffStart);
+  const newRawStart = roundTimeSec(newEffStart - offsetSec);
+  const newRawEnd = roundTimeSec(
+    Math.min(
+      nextTimed ? nextTimed.startTime : dur - offsetSec,
+      Math.max(newRawStart + 0.25, newRawStart + lineDur)
+    )
+  );
+
+  const shiftMs = Math.round((newRawStart - line.startTime) * 1000);
+  if (Math.abs(shiftMs) < 50) return null;
+
+  const nextLines = lyric.lines.slice();
+  const nextWords = remapWords(line.words, line.startTime, newRawStart, oldEnd, newRawEnd, dur - offsetSec);
+  nextLines[idx] = {
+    ...line,
+    startTime: newRawStart,
+    endTime: newRawEnd,
+    ...(nextWords !== undefined ? { words: nextWords } : {}),
+  };
+
+  return {
+    fixedLyric: {
+      ...lyric,
+      lines: nextLines,
+      updatedAt: Date.now(),
+    },
+    change: {
+      lineId: line.id,
+      index: idx,
+      text: line.text,
+      oldStartSec: line.startTime,
+      newStartSec: newRawStart,
+      oldEndSec: oldEnd,
+      newEndSec: newRawEnd,
+      shiftMs,
+    },
+  };
+}
+
+

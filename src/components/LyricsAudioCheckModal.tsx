@@ -10,28 +10,45 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import { LyricRecord, TrackRecord } from '../types/music';
-import { getAudioBlob } from '../db/vaultDb';
+import { getAudioBlob, getCachedMetaJson } from '../db/vaultDb';
 import { formatTime } from '../utils/audioMetadata';
 import { usePlaybackTime } from '../utils/backgroundStore';
 import {
   analyzeTrackLyricsAudio,
+  autoFixLyricTimestamps,
+  autoFixSingleLine,
+  canAutoFixReport,
+  getLyricBackupMetaKey,
   LineAudioCheck,
   LineCheckStatus,
+  LineFixChange,
   LyricsAudioCheckReport,
 } from '../utils/lyricsAudioVerify';
+import { AudioSyncBatchPanel } from './lyrics/AudioSyncBatchPanel';
 
 interface LyricsAudioCheckModalProps {
   track: TrackRecord;
   lyric: LyricRecord | null;
   isCurrentTrack: boolean;
   onApplyOffset: (trackId: string, offsetMs: number) => void;
+  onApplyFixedLyric?: (fixedLyric: LyricRecord, summaryLabel: string) => void;
+  onResetFixedLyric?: (trackId: string) => Promise<boolean>;
+  onApplyFixedLyricsBatch?: (
+    updates: Array<{ trackId: string; fixedLyric: LyricRecord }>
+  ) => Promise<void>;
+  allTracks?: TrackRecord[];
+  lyricsMap?: Record<string, LyricRecord>;
+  onSelectTrack?: (track: TrackRecord) => void;
   onSeekToTrackTime: (timeSec: number) => void;
   onOpenVersions?: () => void;
+  onOpenVersionsForTrack?: (track: TrackRecord) => void;
   onOpenSyncEditor?: () => void;
   onClose: () => void;
 }
@@ -227,18 +244,39 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
   lyric,
   isCurrentTrack,
   onApplyOffset,
+  onApplyFixedLyric,
+  onResetFixedLyric,
+  onApplyFixedLyricsBatch,
+  allTracks,
+  lyricsMap,
+  onSelectTrack,
   onSeekToTrackTime,
   onOpenVersions,
+  onOpenVersionsForTrack,
   onOpenSyncEditor,
   onClose,
 }) => {
+  const [activeTab, setActiveTab] = useState<'song' | 'all'>('song');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<LyricsAudioCheckReport | null>(null);
   const [previewMode, setPreviewMode] = useState<'current' | 'suggested'>('current');
   const [lineFilter, setLineFilter] = useState<'issues' | 'all'>('all');
   const [appliedOffsetMs, setAppliedOffsetMs] = useState<number | null>(null);
+  const [lastFixNote, setLastFixNote] = useState<string | null>(null);
+  const [lastLineChanges, setLastLineChanges] = useState<LineFixChange[]>([]);
+  const [hasBackup, setHasBackup] = useState(false);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getCachedMetaJson<LyricRecord>(getLyricBackupMetaKey(track.id)).then((backup) => {
+      if (!cancelled) setHasBackup(Boolean(backup));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [track.id, lyric?.updatedAt]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -311,6 +349,60 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
     return base;
   }, [report, previewMode, lineFilter]);
 
+  const hasBatchTab = Boolean(allTracks && lyricsMap && onApplyFixedLyricsBatch && onApplyFixedLyric);
+
+  const canFixAllLines =
+    Boolean(report) &&
+    Boolean(onApplyFixedLyric) &&
+    canAutoFixReport(report!);
+
+  const handleFixAllLines = () => {
+    if (!report || !lyric || !onApplyFixedLyric) return;
+    const summary = autoFixLyricTimestamps(lyric, report);
+    const parts: string[] = [];
+    if (Math.abs(summary.appliedGlobalOffsetMs) >= 150) {
+      parts.push(`offset ${formatOffsetLabel(summary.appliedGlobalOffsetMs)}`);
+    }
+    if (Math.abs(summary.appliedDriftMs) >= 350) {
+      parts.push(`drift ${formatOffsetLabel(summary.appliedDriftMs)}`);
+    }
+    if (summary.snappedLineCount > 0) {
+      parts.push(`snapped ${summary.snappedLineCount} line${summary.snappedLineCount === 1 ? '' : 's'}`);
+    }
+    if (summary.clampedLineCount > 0) {
+      parts.push(`clamped ${summary.clampedLineCount}`);
+    }
+    const note = parts.length > 0 ? `Fixed ${parts.join(', ')}` : 'All timestamps normalized';
+    setLastFixNote(note);
+    setLastLineChanges(summary.lineChanges);
+    setHasBackup(true);
+    onApplyFixedLyric(summary.fixedLyric, note);
+  };
+
+  const handleFixSingleLine = (lineId: string) => {
+    if (!report || !lyric || !onApplyFixedLyric) return;
+    const res = autoFixSingleLine(lyric, lineId, report);
+    if (!res) return;
+    const note = `Fixed line: ${formatTime(Math.max(0, res.change.oldStartSec))} → ${formatTime(
+      Math.max(0, res.change.newStartSec)
+    )} (${formatOffsetLabel(res.change.shiftMs)})`;
+    setLastFixNote(note);
+    setLastLineChanges([res.change]);
+    setHasBackup(true);
+    onApplyFixedLyric(res.fixedLyric, note);
+  };
+
+  const handleResetToOriginal = async () => {
+    if (!onResetFixedLyric) return;
+    const restored = await onResetFixedLyric(track.id);
+    if (restored) {
+      setHasBackup(false);
+      setLastFixNote('Reset lyrics back to original timestamps.');
+      setLastLineChanges([]);
+      setAppliedOffsetMs(null);
+    }
+  };
+
   const canApplySuggestedOffset =
     Boolean(report) &&
     report!.verdict !== 'plain' &&
@@ -320,6 +412,9 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
 
   const handleApplyOffset = () => {
     if (!report) return;
+    setLastFixNote(null);
+    setLastLineChanges([]);
+    setHasBackup(true);
     onApplyOffset(track.id, report.suggestedOffsetMs);
     setAppliedOffsetMs(report.suggestedOffsetMs);
     setPreviewMode('suggested');
@@ -400,10 +495,39 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {!loading && (
+            {hasBatchTab && (
+              <div className="mr-1 flex items-center rounded-xl border border-ev-border bg-ev-elevated p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('song')}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+                    activeTab === 'song'
+                      ? 'bg-ev-surface text-ev-text'
+                      : 'text-ev-muted hover:text-ev-text'
+                  }`}
+                >
+                  This Song
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('all')}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+                    activeTab === 'all'
+                      ? 'bg-ev-accent/20 text-ev-accent'
+                      : 'text-ev-muted hover:text-ev-text'
+                  }`}
+                >
+                  All Songs
+                </button>
+              </div>
+            )}
+            {activeTab === 'song' && !loading && (
               <button
                 type="button"
-                onClick={() => void runAnalysis()}
+                onClick={() => {
+                  setLastFixNote(null);
+                  void runAnalysis();
+                }}
                 className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-ev-border bg-ev-elevated text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text"
                 title="Re-analyze audio"
                 aria-label="Re-analyze audio"
@@ -424,7 +548,28 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
 
         {/* Body */}
         <div className="ev-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {loading ? (
+          {activeTab === 'all' && hasBatchTab ? (
+            <AudioSyncBatchPanel
+              tracks={allTracks!}
+              lyricsMap={lyricsMap!}
+              onApplyFixedLyric={onApplyFixedLyric!}
+              onApplyFixedLyricsBatch={onApplyFixedLyricsBatch!}
+              onInspectTrack={(targetTrack) => {
+                if (onSelectTrack && targetTrack.id !== track.id) {
+                  onSelectTrack(targetTrack);
+                }
+                setActiveTab('song');
+              }}
+              onOpenVersionsForTrack={
+                onOpenVersionsForTrack
+                  ? (targetTrack) => {
+                      onClose();
+                      onOpenVersionsForTrack(targetTrack);
+                    }
+                  : undefined
+              }
+            />
+          ) : loading ? (
             <div className="flex flex-col items-center justify-center py-14 text-center">
               <Loader2 className="h-8 w-8 animate-spin text-ev-accent" />
               <p className="mt-3 text-sm font-medium text-ev-text">
@@ -479,15 +624,63 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                 </div>
 
                 {/* Primary Actions */}
+                {lastFixNote && (
+                  <div className="mt-2.5 space-y-1.5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                    <div>{lastFixNote}</div>
+                    {lastLineChanges.length > 0 && (
+                      <div className="ev-scroll max-h-24 space-y-0.5 overflow-y-auto border-t border-emerald-400/15 pt-1.5 text-[11px] text-emerald-100/90">
+                        {lastLineChanges.slice(0, 12).map((ch) => (
+                          <div key={ch.lineId} className="flex items-center justify-between gap-2">
+                            <span className="truncate">{ch.text}</span>
+                            <span className="shrink-0 font-mono-tabular">
+                              {formatTime(Math.max(0, ch.oldStartSec))} →{' '}
+                              {formatTime(Math.max(0, ch.newStartSec))} ({formatOffsetLabel(ch.shiftMs)})
+                            </span>
+                          </div>
+                        ))}
+                        {lastLineChanges.length > 12 && (
+                          <div className="text-[10px] text-emerald-200/75">
+                            +{lastLineChanges.length - 12} more lines adjusted
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  {canFixAllLines && (
+                    <button
+                      type="button"
+                      onClick={handleFixAllLines}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Fix All Lines
+                    </button>
+                  )}
                   {canApplySuggestedOffset && (
                     <button
                       type="button"
                       onClick={handleApplyOffset}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90"
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-colors ${
+                        canFixAllLines
+                          ? 'border border-ev-border bg-ev-elevated font-medium text-ev-text hover:bg-ev-hover'
+                          : 'bg-ev-accent font-semibold text-ev-on-accent hover:opacity-90'
+                      }`}
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      Auto-Align Offset ({formatOffsetLabel(report.suggestedOffsetMs)})
+                      Offset Only ({formatOffsetLabel(report.suggestedOffsetMs)})
+                    </button>
+                  )}
+                  {hasBackup && onResetFixedLyric && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResetToOriginal()}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+                      title="Restore the original lyrics from before auto-fix"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Fixed Lyrics
                     </button>
                   )}
                   {onOpenVersions && (report.verdict === 'mismatch' || report.verdict === 'drift' || report.verdict === 'plain') && (
@@ -692,38 +885,54 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                       {activeLineChecks.map((lc) => {
                         const style = getStatusStyle(lc.status);
                         const jumpSec = Math.max(0, lc.effectiveStartSec);
+                        const canFixThisLine =
+                          Boolean(onApplyFixedLyric) && lc.status !== 'aligned';
                         return (
-                          <button
+                          <div
                             key={lc.lineId}
-                            type="button"
-                            onClick={() => onSeekToTrackTime(jumpSec)}
-                            className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-ev-hover"
+                            className="flex items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-ev-hover"
                           >
-                            <span className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[11px] text-ev-muted">
-                              <Play className="h-2.5 w-2.5 fill-current opacity-70" />
-                              {formatTime(jumpSec)}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-xs text-ev-text">
-                              {lc.text}
-                            </span>
-                            <span
-                              className="hidden h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-white/10 sm:block"
-                              title={`Vocal energy: ${Math.round(lc.vocalScore * 100)}%`}
+                            <button
+                              type="button"
+                              onClick={() => onSeekToTrackTime(jumpSec)}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                             >
+                              <span className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[11px] text-ev-muted">
+                                <Play className="h-2.5 w-2.5 fill-current opacity-70" />
+                                {formatTime(jumpSec)}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate text-xs text-ev-text">
+                                {lc.text}
+                              </span>
                               <span
-                                className={`block h-full rounded-full ${style.bar}`}
-                                style={{ width: `${Math.max(6, Math.round(lc.vocalScore * 100))}%` }}
-                              />
-                            </span>
-                            <span
-                              className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${style.badge}`}
-                            >
-                              {style.label}
-                              {lc.localShiftMs !== null &&
-                                (lc.status === 'early' || lc.status === 'late') &&
-                                ` ${formatOffsetLabel(lc.localShiftMs)}`}
-                            </span>
-                          </button>
+                                className="hidden h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-white/10 sm:block"
+                                title={`Vocal energy: ${Math.round(lc.vocalScore * 100)}%`}
+                              >
+                                <span
+                                  className={`block h-full rounded-full ${style.bar}`}
+                                  style={{ width: `${Math.max(6, Math.round(lc.vocalScore * 100))}%` }}
+                                />
+                              </span>
+                              <span
+                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${style.badge}`}
+                              >
+                                {style.label}
+                                {lc.localShiftMs !== null &&
+                                  (lc.status === 'early' || lc.status === 'late') &&
+                                  ` ${formatOffsetLabel(lc.localShiftMs)}`}
+                              </span>
+                            </button>
+                            {canFixThisLine && (
+                              <button
+                                type="button"
+                                onClick={() => handleFixSingleLine(lc.lineId)}
+                                className="shrink-0 cursor-pointer rounded-md border border-ev-accent/35 bg-ev-accent/15 px-2 py-0.5 text-[10px] font-semibold text-ev-accent transition-colors hover:bg-ev-accent/25"
+                                title="Auto-align just this line to the nearest vocal peak"
+                              >
+                                Fix
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
