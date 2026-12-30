@@ -48,7 +48,11 @@ interface UseLyricsSyncOptions {
   isLoadingLibrary: boolean;
   isMountedRef: React.MutableRefObject<boolean>;
   refreshLibraryFromDb: () => Promise<TrackRecord[]>;
-  showToast: (text: string, tone?: 'info' | 'error') => void;
+  showToast: (
+    text: string,
+    tone?: 'info' | 'error',
+    action?: { label: string; onAction: () => void }
+  ) => void;
 }
 
 export function useLyricsSync({
@@ -98,6 +102,10 @@ export function useLyricsSync({
   const cooldownUntilRef = useRef<number>(0);
   const adaptiveConcurrencyRef = useRef<number>(4);
   const romanizeCheckedRef = useRef<Set<string>>(new Set());
+  const wordUpgradeTargetIdsRef = useRef<Set<string>>(new Set());
+  const wordUpgradeCountRef = useRef<number>(0);
+  const [isUpgradingWordSync, setIsUpgradingWordSync] = useState(false);
+  const isUpgradingWordSyncRef = useRef<boolean>(false);
   const batchAutoSyncRunningRef = useRef(false);
   const lyricsQueuePausedRef = useRef(false);
   const currentTrackIdRef = useRef<string | null>(currentTrack?.id ?? null);
@@ -115,6 +123,7 @@ export function useLyricsSync({
   preferWordLyricsRef.current = preferWordLyrics;
   skippedLyricsSyncIdsRef.current = new Set(skippedLyricsSyncIds);
   showLyricsInMediaPlayerRef.current = showLyricsInMediaPlayer;
+  isUpgradingWordSyncRef.current = isUpgradingWordSync;
 
   const markQueueTrackActive = useCallback((trackId: string, active: boolean) => {
     if (active) {
@@ -494,8 +503,10 @@ export function useLyricsSync({
         return { saved: false, rateLimited: false, retryAfterMs: 0 };
       }
 
+      const isUpgradeTarget = wordUpgradeTargetIdsRef.current.has(track.id);
+      const existingLyric = lyricsMapRef.current[track.id];
       const targetSource = defaultLyricsSourceRef.current;
-      const strictSingle = !lyricsAutoFallbackRef.current;
+      const strictSingle = isUpgradeTarget ? false : !lyricsAutoFallbackRef.current;
       const fetchSeq = (lyricFetchSeqRef.current[track.id] ?? 0) + 1;
       lyricFetchSeqRef.current[track.id] = fetchSeq;
 
@@ -507,9 +518,11 @@ export function useLyricsSync({
         const wRes = await runWorkerFetchLyrics(track, {
           preferredSource: targetSource,
           sourceOnly: strictSingle,
-          preferWordLyrics: preferWordLyricsRef.current,
+          preferWordLyrics: isUpgradeTarget ? true : preferWordLyricsRef.current,
+          existingSyncMode: isUpgradeTarget && existingLyric ? existingLyric.syncMode : undefined,
         });
         if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
+          wordUpgradeTargetIdsRef.current.delete(track.id);
           return { saved: false, rateLimited: false, retryAfterMs: 0 };
         }
         if (wRes.updatedTrack) {
@@ -518,6 +531,10 @@ export function useLyricsSync({
         }
         if (wRes.found && wRes.lyric) {
           delete rateLimitRetriesRef.current[track.id];
+          wordUpgradeTargetIdsRef.current.delete(track.id);
+          if (wRes.upgraded) {
+            wordUpgradeCountRef.current += 1;
+          }
           setLyricsMap((prev) => ({ ...prev, [track.id]: wRes.lyric! }));
           if (wRes.sourceId && wRes.sourceId !== defaultLyricsSourceRef.current) {
             setDefaultLyricsSource(wRes.sourceId);
@@ -538,12 +555,13 @@ export function useLyricsSync({
             autoLyricAttemptedRef.current.delete(track.id);
             updateLyricsQueueState((prev) => ({
               ...prev,
-              statusMap: { ...prev.statusMap, [track.id]: 'pending' },
+              statusMap: { ...prev.statusMap, [track.id]: isUpgradeTarget ? 'saved' : 'pending' },
             }));
           } else {
+            wordUpgradeTargetIdsRef.current.delete(track.id);
             updateLyricsQueueState((prev) => ({
               ...prev,
-              statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+              statusMap: { ...prev.statusMap, [track.id]: isUpgradeTarget ? 'saved' : 'not_found' },
             }));
           }
           return {
@@ -553,15 +571,17 @@ export function useLyricsSync({
           };
         }
 
+        wordUpgradeTargetIdsRef.current.delete(track.id);
         updateLyricsQueueState((prev) => ({
           ...prev,
-          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+          statusMap: { ...prev.statusMap, [track.id]: isUpgradeTarget ? 'saved' : 'not_found' },
         }));
         return { saved: false, rateLimited: false, retryAfterMs: 0 };
       } catch {
+        wordUpgradeTargetIdsRef.current.delete(track.id);
         updateLyricsQueueState((prev) => ({
           ...prev,
-          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+          statusMap: { ...prev.statusMap, [track.id]: isUpgradeTarget ? 'saved' : 'not_found' },
         }));
         return { saved: false, rateLimited: false, retryAfterMs: 0 };
       } finally {
@@ -571,7 +591,7 @@ export function useLyricsSync({
         }
       }
     },
-    [markQueueTrackActive, setLyricsMap, setTracks]
+    [lyricsMapRef, markQueueTrackActive, setLyricsMap, setTracks]
   );
 
   const hasLyricsMap = useMemo(() => {
@@ -618,19 +638,69 @@ export function useLyricsSync({
     setLyricsSyncTrigger((n) => n + 1);
   }, [lyricsMapRef, tracksRef]);
 
-  // Automatically fetch lyrics for all missing tracks simultaneously via an adaptive rate-limit-aware pool
+  const wordUpgradeCandidateCount = useMemo(() => {
+    const skippedSet = new Set(skippedLyricsSyncIds);
+    let count = 0;
+    for (const t of activeTracks) {
+      if (t.isSample || skippedSet.has(t.id)) continue;
+      const ly = lyricsMap[t.id];
+      if (ly && ly.syncMode !== 'word') {
+        count++;
+      }
+    }
+    return count;
+  }, [activeTracks, lyricsMap, skippedLyricsSyncIds]);
+
+  const handleUpgradeToWordSync = useCallback(() => {
+    if (!navigator.onLine) {
+      showToast('Connect to the internet to upgrade lyrics to word-synced.', 'error');
+      return;
+    }
+    const targetIds: string[] = [];
+    for (const t of tracksRef.current) {
+      if (t.isSample || t.deletedAt || skippedLyricsSyncIdsRef.current.has(t.id)) continue;
+      const existing = lyricsMapRef.current[t.id];
+      if (existing && existing.syncMode !== 'word') {
+        targetIds.push(t.id);
+        wordUpgradeTargetIdsRef.current.add(t.id);
+        autoLyricAttemptedRef.current.delete(t.id);
+        delete rateLimitRetriesRef.current[t.id];
+      }
+    }
+    if (targetIds.length === 0) {
+      showToast('All synced songs already have word-by-word lyrics.');
+      return;
+    }
+    if (!preferWordLyricsRef.current) {
+      setPreferWordLyrics(true);
+      preferWordLyricsRef.current = true;
+      savePreferWordLyrics(true);
+    }
+    wordUpgradeCountRef.current = 0;
+    cooldownUntilRef.current = 0;
+    adaptiveConcurrencyRef.current = 4;
+    setIsUpgradingWordSync(true);
+    isUpgradingWordSyncRef.current = true;
+    setLyricsQueuePaused(false);
+    updateLyricsQueueState({ isPaused: false, rateLimitedUntil: null });
+    setLyricsSyncTrigger((n) => n + 1);
+    showToast(
+      `Scanning ${targetIds.length} ${targetIds.length === 1 ? 'song' : 'songs'} for word-synced lyrics...`
+    );
+  }, [lyricsMapRef, showToast, tracksRef]);
+
+  // Automatically fetch lyrics for all missing tracks (or word-upgrade targets) via an adaptive rate-limit-aware pool
   useEffect(() => {
     if (isLoadingLibrary || !isOnline || activeTracks.length === 0) return;
     if (lyricsQueuePaused) return;
     if (batchAutoSyncRunningRef.current) return;
 
-    const hasPending = activeTracks.some(
-      (t) =>
-        !t.isSample &&
-        !lyricsMapRef.current[t.id] &&
-        !skippedLyricsSyncIdsRef.current.has(t.id) &&
-        !autoLyricAttemptedRef.current.has(t.id)
-    );
+    const hasPending = activeTracks.some((t) => {
+      if (t.isSample || skippedLyricsSyncIdsRef.current.has(t.id)) return false;
+      if (autoLyricAttemptedRef.current.has(t.id)) return false;
+      if (wordUpgradeTargetIdsRef.current.has(t.id)) return true;
+      return !lyricsMapRef.current[t.id];
+    });
     if (!hasPending) return;
 
     const MAX_CONCURRENCY = 4;
@@ -673,10 +743,11 @@ export function useLyricsSync({
       const playingId = currentTrackIdRef.current;
       let fallback: TrackRecord | null = null;
       for (const t of tracksRef.current) {
+        const isUpgrade = wordUpgradeTargetIdsRef.current.has(t.id);
         if (
           t.isSample ||
           t.deletedAt ||
-          lyricsMapRef.current[t.id] ||
+          (!isUpgrade && lyricsMapRef.current[t.id]) ||
           skippedLyricsSyncIdsRef.current.has(t.id) ||
           autoLyricAttemptedRef.current.has(t.id) ||
           autoLyricInFlightRef.current.has(t.id) ||
@@ -782,20 +853,52 @@ export function useLyricsSync({
             })
             .catch(() => {});
         }
-        if (isMountedRef.current && savedCount > 0) {
-          showToast(
-            `Saved offline lyrics for ${savedCount} ${savedCount === 1 ? 'song' : 'songs'}.`
-          );
+        if (isMountedRef.current) {
+          const upgradedTotal = wordUpgradeCountRef.current;
+          const wasUpgrading = isUpgradingWordSyncRef.current;
+          if (wordUpgradeTargetIdsRef.current.size === 0 && wasUpgrading) {
+            isUpgradingWordSyncRef.current = false;
+            setIsUpgradingWordSync(false);
+          }
+          if (upgradedTotal > 0) {
+            wordUpgradeCountRef.current = 0;
+            showToast(
+              `Upgraded ${upgradedTotal} ${upgradedTotal === 1 ? 'song' : 'songs'} with higher-sync lyrics.`
+            );
+          } else if (savedCount > 0) {
+            showToast(
+              `Saved offline lyrics for ${savedCount} ${savedCount === 1 ? 'song' : 'songs'}.`
+            );
+          } else if (wasUpgrading && wordUpgradeTargetIdsRef.current.size === 0) {
+            showToast('No newer word-synced lyrics found for scanned songs.');
+          }
         }
       } finally {
         batchAutoSyncRunningRef.current = false;
         activeQueueIdsRef.current.clear();
+        if (wordUpgradeTargetIdsRef.current.size === 0 && isMountedRef.current) {
+          isUpgradingWordSyncRef.current = false;
+          setIsUpgradingWordSync(false);
+        }
         updateLyricsQueueState({
           isSyncing: false,
           activeTrackId: null,
           activeTrackIds: [],
           rateLimitedUntil: null,
         });
+        if (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
+          const stillHasPending = tracksRef.current.some((t) => {
+            if (t.isSample || t.deletedAt || skippedLyricsSyncIdsRef.current.has(t.id)) {
+              return false;
+            }
+            if (autoLyricAttemptedRef.current.has(t.id)) return false;
+            if (wordUpgradeTargetIdsRef.current.has(t.id)) return true;
+            return !lyricsMapRef.current[t.id];
+          });
+          if (stillHasPending) {
+            setLyricsSyncTrigger((n) => n + 1);
+          }
+        }
       }
     })();
   }, [
@@ -906,11 +1009,26 @@ export function useLyricsSync({
 
   const handleRemoveLyrics = useCallback(
     async (trackId: string) => {
+      const removedLyric = lyricsMapRef.current[trackId];
       await deleteLyric(trackId);
       await refreshLibraryFromDb();
-      showToast('Lyrics removed from offline vault.');
+      showToast(
+        'Lyrics removed from offline vault.',
+        'info',
+        removedLyric
+          ? {
+              label: 'Undo',
+              onAction: () => {
+                void saveLyric(removedLyric).then(async () => {
+                  await refreshLibraryFromDb();
+                  showToast('Lyrics restored.');
+                });
+              },
+            }
+          : undefined
+      );
     },
-    [refreshLibraryFromDb, showToast]
+    [lyricsMapRef, refreshLibraryFromDb, showToast]
   );
 
   const handleDeleteAllLyrics = useCallback(async () => {
@@ -1018,6 +1136,8 @@ export function useLyricsSync({
     failedSourcesByTrack,
     setFailedSourcesByTrack,
     hasLyricsMap,
+    wordUpgradeCandidateCount,
+    isUpgradingWordSync,
     autoLyricAttemptedRef,
     handleSelectDefaultLyricsSource,
     handleToggleLyricsAutoFallback,
@@ -1027,6 +1147,7 @@ export function useLyricsSync({
     handleFetchOnlineLyrics,
     handleToggleLyricsQueuePause,
     handleRetryMissingLyrics,
+    handleUpgradeToWordSync,
     handleImportSingleLyricFile,
     handleBatchImportLyricFiles,
     handleUpdateLyricOffset,

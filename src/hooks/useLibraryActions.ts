@@ -2,8 +2,6 @@ import { useCallback } from 'react';
 import type React from 'react';
 import {
   LyricsSourceId,
-  SpotifyLikedTrack,
-  SpotifySyncMeta,
   TrackRecord,
 } from '../types/music';
 import {
@@ -11,24 +9,18 @@ import {
   deleteTrack,
   emptyRecycleBin,
   getAudioBlob,
-  replaceSpotifyLikedTracks,
   restoreAllTrashedTracks,
   restoreTrack,
   saveTrackWithBlob,
-  setMetaFlag,
   softDeleteTrack,
   updateTrack,
 } from '../db/vaultDb';
 import { createTrackFromFile } from '../utils/audioMetadata';
-import { computeSpotifyVaultDiff, parseSpotifyExportFile } from '../utils/spotify';
 import { resetPlaybackTimeStore } from '../utils/backgroundStore';
 import { setMediaSessionPlaybackState } from '../utils/mediaSession';
 
 interface UseLibraryActionsOptions {
-  tracks: TrackRecord[];
-  activeTracks: TrackRecord[];
   currentTrack: TrackRecord | null;
-  currentIndex: number;
   tracksRef: React.MutableRefObject<TrackRecord[]>;
   queueRef: React.MutableRefObject<TrackRecord[]>;
   currentIndexRef: React.MutableRefObject<number>;
@@ -46,8 +38,6 @@ interface UseLibraryActionsOptions {
   setShuffle: React.Dispatch<React.SetStateAction<boolean>>;
   setSyncEditorTrack: React.Dispatch<React.SetStateAction<TrackRecord | null>>;
   setFailedSourcesByTrack: React.Dispatch<React.SetStateAction<Record<string, LyricsSourceId[]>>>;
-  setSpotifyTracks: React.Dispatch<React.SetStateAction<SpotifyLikedTrack[]>>;
-  setSpotifyMeta: React.Dispatch<React.SetStateAction<SpotifySyncMeta | null>>;
   handleTogglePlay: () => Promise<void>;
   refreshLibraryFromDb: () => Promise<TrackRecord[]>;
   showToast: (
@@ -58,10 +48,7 @@ interface UseLibraryActionsOptions {
 }
 
 export function useLibraryActions({
-  tracks,
-  activeTracks,
   currentTrack,
-  currentIndex,
   tracksRef,
   queueRef,
   currentIndexRef,
@@ -79,39 +66,10 @@ export function useLibraryActions({
   setShuffle,
   setSyncEditorTrack,
   setFailedSourcesByTrack,
-  setSpotifyTracks,
-  setSpotifyMeta,
   handleTogglePlay,
   refreshLibraryFromDb,
   showToast,
 }: UseLibraryActionsOptions) {
-  const handleImportSpotifyFile = useCallback(
-    async (file: File) => {
-      try {
-        const raw = await file.text();
-        const parsed = parseSpotifyExportFile(raw, file.name);
-        const meta: SpotifySyncMeta = {
-          displayName: file.name,
-          lastSyncedAt: Date.now(),
-          totalCount: parsed.length,
-          source: 'import',
-        };
-        await replaceSpotifyLikedTracks(parsed);
-        await setMetaFlag('spotify_sync_meta', JSON.stringify(meta));
-        setSpotifyTracks(parsed);
-        setSpotifyMeta(meta);
-        const diff = computeSpotifyVaultDiff(parsed, activeTracks);
-        showToast(
-          `Imported ${parsed.length} liked songs (${diff.missingTracks.length} not available locally).`
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Could not parse liked songs file.';
-        showToast(msg, 'error');
-      }
-    },
-    [showToast, activeTracks, setSpotifyTracks, setSpotifyMeta]
-  );
-
   const handleImportAudioFiles = useCallback(
     async (files: FileList | File[]) => {
       const fileArray = Array.from(files);
@@ -171,27 +129,23 @@ export function useLibraryActions({
   const handlePlayCollection = useCallback(
     (list: TrackRecord[], shouldShuffle = false) => {
       if (list.length === 0) return;
-      const ordered = shouldShuffle ? [...list].sort(() => Math.random() - 0.5) : [...list];
+      const ordered = [...list];
+      if (shouldShuffle) {
+        for (let i = ordered.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+        }
+      }
       setShuffle(shouldShuffle);
       userPausedRef.current = false;
       shouldAutoPlayRef.current = true;
-      loadedTrackIdRef.current = null;
+      if (ordered[0]?.id !== currentTrack?.id) {
+        loadedTrackIdRef.current = null;
+      }
       setQueue(ordered);
       setCurrentIndex(0);
     },
-    [loadedTrackIdRef, setCurrentIndex, setQueue, setShuffle, shouldAutoPlayRef, userPausedRef]
-  );
-
-  const handleToggleFavorite = useCallback(
-    async (trackId: string) => {
-      const target = tracks.find((t) => t.id === trackId);
-      if (!target) return;
-      const updated: TrackRecord = { ...target, isFavorite: !target.isFavorite };
-      await updateTrack(updated);
-      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
-      setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
-    },
-    [tracks, setQueue, setTracks]
+    [currentTrack?.id, loadedTrackIdRef, setCurrentIndex, setQueue, setShuffle, shouldAutoPlayRef, userPausedRef]
   );
 
   const handleRenameTrack = useCallback(
@@ -220,25 +174,25 @@ export function useLibraryActions({
 
   const handleAddToQueue = useCallback(
     (track: TrackRecord, playNext = false) => {
-      setQueue((prev) => {
-        if (prev.length === 0) {
-          setCurrentIndex(0);
-          return [track];
-        }
-        if (playNext) {
-          const copy = [...prev];
-          copy.splice(Math.max(0, currentIndex + 1), 0, track);
-          return copy;
-        }
-        return [...prev, track];
-      });
+      const prev = queueRef.current;
+      const activeIdx = currentIndexRef.current;
+      if (prev.length === 0) {
+        setQueue([track]);
+        setCurrentIndex(0);
+      } else if (playNext) {
+        const copy = [...prev];
+        copy.splice(Math.max(0, activeIdx + 1), 0, track);
+        setQueue(copy);
+      } else {
+        setQueue([...prev, track]);
+      }
       showToast(
         playNext
           ? `"${track.title}" queued to play next.`
           : `"${track.title}" added to queue.`
       );
     },
-    [currentIndex, setCurrentIndex, setQueue, showToast]
+    [currentIndexRef, queueRef, setCurrentIndex, setQueue, showToast]
   );
 
   const removeTrackFromActiveQueue = useCallback(
@@ -505,11 +459,9 @@ export function useLibraryActions({
   }, [refreshLibraryFromDb]);
 
   return {
-    handleImportSpotifyFile,
     handleImportAudioFiles,
     handlePlayTrack,
     handlePlayCollection,
-    handleToggleFavorite,
     handleRenameTrack,
     handleAddToQueue,
     handleRestoreTrack,

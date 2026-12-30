@@ -104,7 +104,7 @@ export async function romanizeLyricsPayload(
             .replace(/\s+/g, ' ')
             .trim();
           if (cleaned && NON_LATIN_REGEX.test(cleaned)) {
-            return fallbackPinyin(cleaned) || cleaned;
+            return isJapanese ? cleaned : fallbackPinyin(cleaned) || cleaned;
           }
           return cleaned || null;
         } catch {

@@ -17,7 +17,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { LyricRecord, LyricsSourceId, LyricWord, TrackRecord } from '../types/music';
+import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import {
   downloadLyricsFile,
   ensureStructuredLyricRecord,
@@ -25,11 +25,11 @@ import {
 } from '../utils/lyricsParser';
 import { getLyricsSourceLabel, LYRICS_SOURCES } from '../utils/onlineLyrics';
 import {
-  alignRomanizedWords,
-  hasJapaneseKana,
-  hasNonLatinScript,
-  romanizeText,
-} from '../utils/romanize';
+  buildLineRomanizationMaps,
+  getStoredShowRomanization,
+  setStoredShowRomanization,
+  subscribeShowRomanization,
+} from './AnimatedLyricText';
 import { computeMenuPosition, MenuAnchor } from './lyrics/lyricsMenuUtils';
 import { SyncedLyricsList } from './lyrics/SyncedLyricsList';
 import { LyricsMenus } from './lyrics/LyricsMenus';
@@ -90,13 +90,11 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   const [moreMenuAnchor, setMoreMenuAnchor] = useState<MenuAnchor | null>(null);
   const [showOffsetBar, setShowOffsetBar] = useState(false);
 
-  const [showRomanization, setShowRomanization] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('echovault_romanize_v1') !== 'false';
-    } catch {
-      return true;
-    }
-  });
+  const [showRomanization, setShowRomanization] = useState<boolean>(() =>
+    getStoredShowRomanization()
+  );
+
+  useEffect(() => subscribeShowRomanization(setShowRomanization), []);
 
   useEffect(() => {
     setSourceMenuAnchor(null);
@@ -126,11 +124,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   const toggleRomanization = () => {
     setShowRomanization((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem('echovault_romanize_v1', String(next));
-      } catch {
-        // Ignore storage write errors
-      }
+      setStoredShowRomanization(next);
       return next;
     });
   };
@@ -140,72 +134,10 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
     [lyric]
   );
 
-  const { hasOtherLanguageLyrics, romanizedWordsMap, bgRomanizedWordsMap } = useMemo(() => {
-    const mainMap: Record<string, LyricWord[]> = {};
-    const bgMap: Record<string, LyricWord[]> = {};
-
-    if (!structuredLyric || structuredLyric.lines.length === 0) {
-      return {
-        hasOtherLanguageLyrics: false,
-        romanizedWordsMap: mainMap,
-        bgRomanizedWordsMap: bgMap,
-      };
-    }
-
-    const fullText = structuredLyric.lines
-      .map((l) => (l.backgroundText ? `${l.text}\n${l.backgroundText}` : l.text))
-      .join('\n');
-    const isJapanese = hasJapaneseKana(fullText);
-    let foundNonLatin = false;
-
-    for (const line of structuredLyric.lines) {
-      const romText =
-        line.romanized ??
-        (hasNonLatinScript(line.text) ? romanizeText(line.text, { isJapanese }) : undefined);
-      if (romText) {
-        foundNonLatin = true;
-        mainMap[line.id] = alignRomanizedWords(
-          romText,
-          line.words,
-          line.startTime >= 0 ? line.startTime : 0,
-          line.endTime > line.startTime ? line.endTime : Math.max(0, line.startTime) + 3,
-          Boolean(line.isBackgroundOnly)
-        );
-      }
-
-      if (line.backgroundText) {
-        const bgRomText =
-          line.backgroundRomanized ??
-          (hasNonLatinScript(line.backgroundText)
-            ? romanizeText(line.backgroundText, { isJapanese })
-            : undefined);
-        if (bgRomText) {
-          foundNonLatin = true;
-          const bgStart =
-            line.backgroundStartTime ??
-            line.backgroundWords?.[0]?.startTime ??
-            (line.startTime >= 0 ? line.startTime : 0);
-          const bgEnd =
-            line.backgroundEndTime ??
-            line.backgroundWords?.[line.backgroundWords.length - 1]?.endTime ??
-            bgStart + 2.5;
-          bgMap[line.id] = alignRomanizedWords(
-            bgRomText,
-            line.backgroundWords,
-            bgStart,
-            bgEnd,
-            true
-          );
-        }
-      }
-    }
-
-    return {
-      hasOtherLanguageLyrics: foundNonLatin,
-      romanizedWordsMap: mainMap,
-      bgRomanizedWordsMap: bgMap,
-    };
-  }, [structuredLyric]);
+  const { hasOtherLanguageLyrics, romanizedWordsMap, bgRomanizedWordsMap } = useMemo(
+    () => buildLineRomanizationMaps(structuredLyric),
+    [structuredLyric]
+  );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

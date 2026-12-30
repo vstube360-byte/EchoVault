@@ -35,7 +35,7 @@ export const PWAInstallButton: React.FC = () => {
 
         {showIOSGuide && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
+            className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
             role="dialog"
             aria-modal="true"
             aria-labelledby="ios-install-title"

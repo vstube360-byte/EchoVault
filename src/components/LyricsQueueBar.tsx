@@ -23,8 +23,11 @@ interface LyricsQueueBarProps {
   hasLyricsMap: Record<string, boolean>;
   skippedLyricsSyncIds?: string[];
   isOnline: boolean;
+  wordUpgradeCandidateCount?: number;
+  isUpgradingWordSync?: boolean;
   onTogglePause: () => void;
   onRetryMissing: () => void;
+  onUpgradeToWordSync?: () => void;
 }
 
 export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
@@ -32,8 +35,11 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
   hasLyricsMap,
   skippedLyricsSyncIds = [],
   isOnline,
+  wordUpgradeCandidateCount = 0,
+  isUpgradingWordSync = false,
   onTogglePause,
   onRetryMissing,
+  onUpgradeToWordSync,
 }) => {
   const {
     statusMap,
@@ -348,6 +354,23 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
                 Retry Missing
               </button>
             </div>
+            {onUpgradeToWordSync && wordUpgradeCandidateCount > 0 && (
+              <button
+                type="button"
+                onClick={onUpgradeToWordSync}
+                disabled={!isOnline || isUpgradingWordSync}
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-ev-accent/35 bg-ev-accent/15 px-3 py-2 text-xs font-medium text-ev-accent transition hover:bg-ev-accent/25 disabled:opacity-40"
+              >
+                {isUpgradingWordSync ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {isUpgradingWordSync
+                  ? 'Upgrading to Word-Synced...'
+                  : `Upgrade to Word (${wordUpgradeCandidateCount})`}
+              </button>
+            )}
 
             {/* Queue list */}
             <div className="mt-3 max-h-56 space-y-1 overflow-y-auto pr-1">

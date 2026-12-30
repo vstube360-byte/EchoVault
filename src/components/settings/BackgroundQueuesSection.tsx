@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Globe, Loader2, Pause, Play, RefreshCw, Waves, WifiOff } from 'lucide-react';
+import { Globe, Loader2, Pause, Play, RefreshCw, Sparkles, Waves, WifiOff } from 'lucide-react';
 import { TrackRecord } from '../../types/music';
 import { useLyricsQueueStore, useWaveQueueStore } from '../../utils/backgroundStore';
 
@@ -8,8 +8,11 @@ interface BackgroundQueuesSectionProps {
   hasLyricsMap: Record<string, boolean>;
   skippedLyricsSyncIds?: string[];
   isOnline: boolean;
+  wordUpgradeCandidateCount?: number;
+  isUpgradingWordSync?: boolean;
   onToggleLyricsQueuePause: () => void;
   onRetryMissingLyrics: () => void;
+  onUpgradeToWordSync?: () => void;
   onToggleWaveQueuePause: () => void;
   onRetryMissingWaves: () => void;
 }
@@ -19,8 +22,11 @@ export const BackgroundQueuesSection: React.FC<BackgroundQueuesSectionProps> = (
   hasLyricsMap,
   skippedLyricsSyncIds = [],
   isOnline,
+  wordUpgradeCandidateCount = 0,
+  isUpgradingWordSync = false,
   onToggleLyricsQueuePause,
   onRetryMissingLyrics,
+  onUpgradeToWordSync,
   onToggleWaveQueuePause,
   onRetryMissingWaves,
 }) => {
@@ -164,6 +170,25 @@ export const BackgroundQueuesSection: React.FC<BackgroundQueuesSectionProps> = (
                 <RefreshCw className="h-3.5 w-3.5 text-ev-accent" />
                 <span>Retry Missing</span>
               </button>
+              {onUpgradeToWordSync && (
+                <button
+                  type="button"
+                  onClick={onUpgradeToWordSync}
+                  disabled={!isOnline || wordUpgradeCandidateCount === 0 || isUpgradingWordSync}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-ev-accent/35 bg-ev-accent/12 px-3.5 py-2 text-xs font-semibold text-ev-accent transition-colors hover:bg-ev-accent/20 disabled:opacity-45 whitespace-nowrap"
+                >
+                  {isUpgradingWordSync ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isUpgradingWordSync
+                      ? 'Upgrading to Word-Synced...'
+                      : `Upgrade to Word-Synced (${wordUpgradeCandidateCount})`}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 

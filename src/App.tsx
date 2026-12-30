@@ -2,26 +2,25 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react';
 import {
   LyricRecord,
+  PlaylistRecord,
   RepeatMode,
   SortDirection,
   SortKey,
-  SpotifyLikedTrack,
-  SpotifySyncMeta,
   StorageBreakdown,
   TrackRecord,
 } from './types/music';
 import {
+  deletePlaylist,
   getAllBeatAnimationIds,
   getAllLyrics,
-  getAllSpotifyLikedTracks,
+  getAllPlaylists,
   getAllTracks,
   getAudioBlob,
-  getMetaFlag,
   getStorageBreakdown,
   purgePrebuiltDemoLibrary,
+  savePlaylist,
   updateTrack,
 } from './db/vaultDb';
-import { computeSpotifyVaultDiff } from './utils/spotify';
 import {
   getPlaybackTimeSnapshot,
   markUiInteraction,
@@ -46,6 +45,7 @@ import { useZipTransfer } from './hooks/useZipTransfer';
 import { useBeatWavePreloader } from './hooks/useBeatWavePreloader';
 import { useLyricsSync } from './hooks/useLyricsSync';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { usePlaybackExtras } from './hooks/usePlaybackExtras';
 import {
   readSavedSession,
   SavedSession,
@@ -68,6 +68,8 @@ import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import { RenameTrackModal } from './components/RenameTrackModal';
 import { LyricsVersionsModal } from './components/LyricsVersionsModal';
+import { AddToPlaylistModal } from './components/AddToPlaylistModal';
+import { PlaybackExtrasMenu } from './components/PlaybackExtrasMenu';
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -86,14 +88,18 @@ export default function App() {
     lyricCount: 0,
   });
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(true);
-  const [spotifyTracks, setSpotifyTracks] = useState<SpotifyLikedTrack[]>([]);
-  const [, setSpotifyMeta] = useState<SpotifySyncMeta | null>(null);
-  const [showNotAvailableOnly, setShowNotAvailableOnly] = useState(false);
+  const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Navigation & filtering (synced with browser URL via History API — zero reloads or audio interruptions)
   const mainScrollRef = useRef<HTMLElement | null>(null);
-  const { activeSection, selectedAlbum, selectedArtist, navigateTo } = useAppRouting(
+  const {
+    activeSection,
+    selectedAlbum,
+    selectedArtist,
+    selectedPlaylistId,
+    navigateTo,
+  } = useAppRouting(
     initialSession?.activeSection ?? 'songs',
     mainScrollRef
   );
@@ -123,6 +129,8 @@ export default function App() {
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
   const [renameTrack, setRenameTrack] = useState<TrackRecord | null>(null);
   const [versionsTrack, setVersionsTrack] = useState<TrackRecord | null>(null);
+  const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<TrackRecord | null>(null);
+  const [playbackExtrasOpen, setPlaybackExtrasOpen] = useState(false);
 
   // Playback engine state
   const [queue, setQueue] = useState<TrackRecord[]>([]);
@@ -148,7 +156,6 @@ export default function App() {
   const audioInputRef = useRef<HTMLInputElement>(null);
   const batchLyricInputRef = useRef<HTMLInputElement>(null);
   const singleLyricInputRef = useRef<HTMLInputElement>(null);
-  const likedSongsInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
   const pendingLyricTrackRef = useRef<TrackRecord | null>(null);
   const shouldAutoPlayRef = useRef(Boolean(initialSession?.wasPlaying));
@@ -194,13 +201,15 @@ export default function App() {
     [tracks]
   );
 
+  const toastSeqRef = useRef(0);
   const showToast = useCallback(
     (
       text: string,
       tone: 'info' | 'error' = 'info',
       action?: { label: string; onAction: () => void }
     ) => {
-      setToast({ text, tone, action });
+      toastSeqRef.current += 1;
+      setToast({ id: toastSeqRef.current, text, tone, action });
     },
     []
   );
@@ -245,15 +254,13 @@ export default function App() {
     const [
       loadedTracks,
       loadedLyrics,
-      loadedSpotify,
-      rawSpotifyMeta,
+      loadedPlaylists,
       breakdown,
       loadedWaveIds,
     ] = await Promise.all([
       getAllTracks(),
       getAllLyrics(),
-      getAllSpotifyLikedTracks(),
-      getMetaFlag('spotify_sync_meta'),
+      getAllPlaylists(),
       getStorageBreakdown(),
       getAllBeatAnimationIds(),
     ]);
@@ -268,21 +275,11 @@ export default function App() {
       wReadyMap[id] = true;
     }
 
-    let parsedMeta: SpotifySyncMeta | null = null;
-    if (typeof rawSpotifyMeta === 'string' && rawSpotifyMeta) {
-      try {
-        parsedMeta = JSON.parse(rawSpotifyMeta) as SpotifySyncMeta;
-      } catch {
-        parsedMeta = null;
-      }
-    }
-
     setTracks(sortedTracks);
     setLyricsMap(lMap);
+    setPlaylists(loadedPlaylists);
     setWaveReadyIds(wReadyMap);
     updateWaveQueueState({ readyIds: wReadyMap });
-    setSpotifyTracks(loadedSpotify);
-    setSpotifyMeta(parsedMeta);
     setStorageBreakdown(breakdown);
     return sortedTracks;
   }, [setWaveReadyIds]);
@@ -304,6 +301,8 @@ export default function App() {
     failedSourcesByTrack,
     setFailedSourcesByTrack,
     hasLyricsMap,
+    wordUpgradeCandidateCount,
+    isUpgradingWordSync,
     autoLyricAttemptedRef,
     handleSelectDefaultLyricsSource,
     handleToggleLyricsAutoFallback,
@@ -313,6 +312,7 @@ export default function App() {
     handleFetchOnlineLyrics,
     handleToggleLyricsQueuePause,
     handleRetryMissingLyrics,
+    handleUpgradeToWordSync,
     handleImportSingleLyricFile,
     handleBatchImportLyricFiles,
     handleUpdateLyricOffset,
@@ -355,11 +355,6 @@ export default function App() {
     refreshLibraryFromDb,
     showToast,
   });
-
-  const spotifyDiff = useMemo(
-    () => computeSpotifyVaultDiff(spotifyTracks, activeTracks),
-    [spotifyTracks, activeTracks]
-  );
 
   // Initial load & session restoration
   useEffect(() => {
@@ -725,12 +720,6 @@ export default function App() {
   }, [currentTrack?.id, showToast]);
 
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = isMuted ? 0 : volume;
-    }
-  }, [volume, isMuted]);
-
-  useEffect(() => {
     return () => {
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
@@ -824,6 +813,32 @@ export default function App() {
     lastMediaPositionSyncRef.current = performance.now();
     persistSessionSnapshot({ currentTime: audio.currentTime, wasPlaying: false });
   }, [duration, persistSessionSnapshot]);
+
+  // Playback extras: sleep timer, crossfade volume ramp, playback speed, and lazy 5-band EQ
+  const {
+    crossfadeSec,
+    setCrossfadeSec,
+    playbackSpeed,
+    setPlaybackSpeed,
+    eqPreset,
+    setEqPreset,
+    sleepMode,
+    sleepRemainingSec,
+    setSleepTimer,
+    hasActiveExtras,
+    sleepBadge,
+    applyVolumeRamp,
+    consumeEndOfTrackSleep,
+  } = usePlaybackExtras({
+    audioRef,
+    volume,
+    isMuted,
+    isPlaying,
+    repeatMode,
+    currentTrackId: currentTrack?.id ?? null,
+    onPause: handlePauseAction,
+    showToast,
+  });
 
   const handleTogglePlay = useCallback(async () => {
     const audio = audioRef.current;
@@ -1001,6 +1016,14 @@ export default function App() {
 
   const handleAudioEnded = useCallback(() => {
     const audio = audioRef.current;
+    if (consumeEndOfTrackSleep()) {
+      userPausedRef.current = true;
+      shouldAutoPlayRef.current = false;
+      setIsPlaying(false);
+      setMediaSessionPlaybackState('paused');
+      persistSessionSnapshot({ currentTime: 0, wasPlaying: false });
+      return;
+    }
     if (repeatMode === 'one' && audio) {
       userPausedRef.current = false;
       ensurePlaybackAudioSession();
@@ -1024,7 +1047,7 @@ export default function App() {
       return;
     }
     handleNext();
-  }, [repeatMode, shuffle, currentIndex, queue.length, duration, handleNext, persistSessionSnapshot]);
+  }, [consumeEndOfTrackSleep, repeatMode, shuffle, currentIndex, queue.length, duration, handleNext, persistSessionSnapshot]);
 
   // Media Session Hardware/Lockscreen & iPad Notification Center Controls
   useEffect(() => {
@@ -1076,9 +1099,19 @@ export default function App() {
     };
   }, [handlePlayAction, handlePauseAction, handlePrev, handleNext, handleSeek]);
 
+  const hasBlockingModal = Boolean(
+    settingsOpen ||
+      renameTrack ||
+      versionsTrack ||
+      addToPlaylistTrack ||
+      playbackExtrasOpen ||
+      syncEditorTrack
+  );
+
   useKeyboardShortcuts({
     currentTrack,
     syncEditorTrack,
+    hasBlockingModal,
     onTogglePlay: handleTogglePlay,
     onNext: handleNext,
     onPrev: handlePrev,
@@ -1087,17 +1120,29 @@ export default function App() {
     onSetVolume: setVolume,
     onSetFullscreenLyricsOpen: setFullscreenLyricsOpen,
     onSetNowPlayingOpen: setNowPlayingOpen,
+    onSetVisualizerOpen: setVisualizerOpen,
     onSetSettingsOpen: setSettingsOpen,
     onSetMobileMenuOpen: setMobileMenuOpen,
+    onCloseModals: () => {
+      if (versionsTrack) {
+        setVersionsTrack(null);
+      } else if (renameTrack) {
+        setRenameTrack(null);
+      } else if (addToPlaylistTrack) {
+        setAddToPlaylistTrack(null);
+      } else if (playbackExtrasOpen) {
+        setPlaybackExtrasOpen(false);
+      } else if (settingsOpen) {
+        setSettingsOpen(false);
+      }
+    },
   });
 
-  // Library CRUD, import, queue, recycle bin & Spotify actions
+  // Library CRUD, import, queue & recycle bin actions
   const {
-    handleImportSpotifyFile,
     handleImportAudioFiles,
     handlePlayTrack,
     handlePlayCollection,
-    handleToggleFavorite,
     handleRenameTrack,
     handleAddToQueue,
     handleRestoreTrack,
@@ -1109,10 +1154,7 @@ export default function App() {
     handleClearAllVault,
     handleRequestPersistence,
   } = useLibraryActions({
-    tracks,
-    activeTracks,
     currentTrack,
-    currentIndex,
     tracksRef,
     queueRef,
     currentIndexRef,
@@ -1130,12 +1172,136 @@ export default function App() {
     setShuffle,
     setSyncEditorTrack,
     setFailedSourcesByTrack,
-    setSpotifyTracks,
-    setSpotifyMeta,
     handleTogglePlay,
     refreshLibraryFromDb,
     showToast,
   });
+
+  // Offline playlist CRUD actions
+  const handleCreatePlaylist = useCallback(
+    async (name: string) => {
+      const now = Date.now();
+      const playlist: PlaylistRecord = {
+        id: `pl_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        name: name.trim(),
+        trackIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setPlaylists((prev) => [playlist, ...prev]);
+      await savePlaylist(playlist);
+      showToast(`Created playlist "${playlist.name}".`);
+    },
+    [showToast]
+  );
+
+  const handleCreatePlaylistWithTrack = useCallback(
+    async (name: string, trackId: string) => {
+      const now = Date.now();
+      const playlist: PlaylistRecord = {
+        id: `pl_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        name: name.trim(),
+        trackIds: [trackId],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setPlaylists((prev) => [playlist, ...prev]);
+      await savePlaylist(playlist);
+      showToast(`Created "${playlist.name}" and added song.`);
+    },
+    [showToast]
+  );
+
+  const handleRenamePlaylist = useCallback(
+    async (playlistId: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        showToast('Playlist name cannot be empty.', 'error');
+        return;
+      }
+      const target = playlists.find((p) => p.id === playlistId);
+      if (!target) return;
+      const duplicate = playlists.some(
+        (p) => p.id !== playlistId && p.name.trim().toLowerCase() === trimmed.toLowerCase()
+      );
+      if (duplicate) {
+        showToast(`A playlist named "${trimmed}" already exists.`, 'error');
+        return;
+      }
+      const updated: PlaylistRecord = { ...target, name: trimmed, updatedAt: Date.now() };
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      await savePlaylist(updated);
+      showToast(`Renamed playlist to "${updated.name}".`);
+    },
+    [playlists, showToast]
+  );
+
+  const handleDeletePlaylist = useCallback(
+    async (playlistId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+      await deletePlaylist(playlistId);
+      if (target) showToast(`Deleted playlist "${target.name}".`);
+    },
+    [playlists, showToast]
+  );
+
+  const handleToggleTrackInPlaylist = useCallback(
+    async (playlistId: string, trackId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      if (!target) return;
+      const exists = target.trackIds.includes(trackId);
+      const nextTrackIds = exists
+        ? target.trackIds.filter((id) => id !== trackId)
+        : [...target.trackIds, trackId];
+      const updated: PlaylistRecord = {
+        ...target,
+        trackIds: nextTrackIds,
+        updatedAt: Date.now(),
+      };
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      await savePlaylist(updated);
+      showToast(
+        exists
+          ? `Removed song from "${target.name}".`
+          : `Added song to "${target.name}".`
+      );
+    },
+    [playlists, showToast]
+  );
+
+  const handleRemoveTrackFromPlaylist = useCallback(
+    async (playlistId: string, trackId: string) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      if (!target) return;
+      const updated: PlaylistRecord = {
+        ...target,
+        trackIds: target.trackIds.filter((id) => id !== trackId),
+        updatedAt: Date.now(),
+      };
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      await savePlaylist(updated);
+    },
+    [playlists]
+  );
+
+  const handleReorderPlaylistTracks = useCallback(
+    async (playlistId: string, fromIdx: number, toIdx: number) => {
+      const target = playlists.find((p) => p.id === playlistId);
+      if (!target || fromIdx === toIdx) return;
+      const copy = [...target.trackIds];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      const updated: PlaylistRecord = {
+        ...target,
+        trackIds: copy,
+        updatedAt: Date.now(),
+      };
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      await savePlaylist(updated);
+    },
+    [playlists]
+  );
 
   // Drag & Drop mixed audio, lyric, or ZIP backup files anywhere in window
   const handleDropFiles = async (e: React.DragEvent) => {
@@ -1159,11 +1325,6 @@ export default function App() {
     if (lyricFiles.length > 0) await handleBatchImportLyricFiles(lyricFiles);
   };
 
-  const favoriteCount = useMemo(
-    () => activeTracks.filter((t) => t.isFavorite).length,
-    [activeTracks]
-  );
-
   return (
     <div
       onDragOver={(e) => {
@@ -1180,13 +1341,11 @@ export default function App() {
         audioInputRef={audioInputRef}
         batchLyricInputRef={batchLyricInputRef}
         singleLyricInputRef={singleLyricInputRef}
-        likedSongsInputRef={likedSongsInputRef}
         zipInputRef={zipInputRef}
         pendingLyricTrackRef={pendingLyricTrackRef}
         onImportAudioFiles={handleImportAudioFiles}
         onBatchImportLyricFiles={handleBatchImportLyricFiles}
         onImportSingleLyricFile={handleImportSingleLyricFile}
-        onImportSpotifyFile={handleImportSpotifyFile}
         onImportZipFile={handleImportZipFile}
       />
 
@@ -1208,6 +1367,8 @@ export default function App() {
         onTimeUpdate={(e) => {
           const audioEl = e.currentTarget;
           setPlaybackTimeStore(audioEl.currentTime);
+          const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
+          applyVolumeRamp(audioEl.currentTime, d);
           if (showLyricsInMediaPlayerRef.current && currentTrackRef.current && currentLyricRef.current) {
             syncMediaSessionLyricArtwork({
               track: currentTrackRef.current,
@@ -1219,7 +1380,6 @@ export default function App() {
           }
           const now = performance.now();
           if (now - lastMediaPositionSyncRef.current >= 1000) {
-            const d = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : duration;
             syncMediaSessionPositionState(d, audioEl.currentTime, audioEl.playbackRate || 1);
             lastMediaPositionSyncRef.current = now;
           }
@@ -1293,7 +1453,7 @@ export default function App() {
           onCollapseDesktop={() => setSidebarOpen(false)}
           activeSection={activeSection}
           trackCount={activeTracks.length}
-          favoriteCount={favoriteCount}
+          playlistCount={playlists.length}
           trashCount={trashedTracks.length}
           totalVaultBytes={storageBreakdown.totalVaultBytes}
           activeTheme={activeTheme}
@@ -1307,8 +1467,7 @@ export default function App() {
           isOpenMobile={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           onSelectSection={(sec) => {
-            setShowNotAvailableOnly(false);
-            navigateTo({ section: sec, album: null, artist: null });
+            navigateTo({ section: sec, album: null, artist: null, playlistId: null });
           }}
           onTriggerImportAudio={() => audioInputRef.current?.click()}
           queue={queue}
@@ -1328,19 +1487,26 @@ export default function App() {
             setCurrentIndex(idx);
           }}
           onMoveQueueItem={(from, to) => {
-            setQueue((prev) => {
-              const copy = [...prev];
-              const [item] = copy.splice(from, 1);
-              copy.splice(to, 0, item);
-              if (currentIndex === from) setCurrentIndex(to);
-              else if (from < currentIndex && to >= currentIndex) setCurrentIndex(currentIndex - 1);
-              else if (from > currentIndex && to <= currentIndex) setCurrentIndex(currentIndex + 1);
-              return copy;
-            });
+            const prev = queueRef.current;
+            if (from === to || from < 0 || to < 0 || from >= prev.length || to >= prev.length) {
+              return;
+            }
+            const copy = [...prev];
+            const [item] = copy.splice(from, 1);
+            copy.splice(to, 0, item);
+            const cur = currentIndexRef.current;
+            let nextIdx = cur;
+            if (cur === from) nextIdx = to;
+            else if (from < cur && to >= cur) nextIdx = cur - 1;
+            else if (from > cur && to <= cur) nextIdx = cur + 1;
+            setQueue(copy);
+            if (nextIdx !== cur) setCurrentIndex(nextIdx);
           }}
           onRemoveQueueItem={(idx) => {
-            setQueue((prev) => prev.filter((_, i) => i !== idx));
-            if (idx < currentIndex) setCurrentIndex((c) => c - 1);
+            const prev = queueRef.current;
+            if (idx < 0 || idx >= prev.length) return;
+            setQueue(prev.filter((_, i) => i !== idx));
+            if (idx < currentIndexRef.current) setCurrentIndex(currentIndexRef.current - 1);
           }}
           onClearUpNext={() => {
             if (currentTrack) {
@@ -1378,7 +1544,7 @@ export default function App() {
               ) : (
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
-                    key={`${activeSection}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}`}
+                    key={`${activeSection}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}:${selectedPlaylistId ?? ''}`}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
@@ -1415,20 +1581,20 @@ export default function App() {
                         tracks={activeTracks}
                         trashedTracks={trashedTracks}
                         lyricsMap={lyricsMap}
-                        missingSpotifyTracks={spotifyDiff.missingTracks}
-                        spotifyTotalCount={spotifyTracks.length}
-                        showNotAvailableOnly={showNotAvailableOnly}
-                        onToggleNotAvailable={() => setShowNotAvailableOnly((v) => !v)}
-                        onTriggerImportLikedFile={() => likedSongsInputRef.current?.click()}
-                        onNotify={(msg) => showToast(msg)}
+                        playlists={playlists}
                         selectedAlbum={selectedAlbum}
                         selectedArtist={selectedArtist}
+                        selectedPlaylistId={selectedPlaylistId}
                         searchQuery={searchQuery}
                         sortKey={sortKey}
                         sortDir={sortDir}
                         shuffleSeed={shuffleSeed}
                         currentTrackId={currentTrack?.id ?? null}
                         isPlaying={isPlaying}
+                        isOnline={isOnline}
+                        wordUpgradeCandidateCount={wordUpgradeCandidateCount}
+                        isUpgradingWordSync={isUpgradingWordSync}
+                        onUpgradeToWordSync={handleUpgradeToWordSync}
                         onChangeSort={(key) => {
                           if (key === 'shuffle') {
                             setSortKey('shuffle');
@@ -1446,8 +1612,8 @@ export default function App() {
                         }}
                         onPlayTrack={handlePlayTrack}
                         onPlayCollection={handlePlayCollection}
-                        onToggleFavorite={handleToggleFavorite}
                         onAddToQueue={handleAddToQueue}
+                        onAddToPlaylist={(track) => setAddToPlaylistTrack(track)}
                         onRenameTrack={(track) => setRenameTrack(track)}
                         onDownloadTrack={handleDownloadTrack}
                         onDeleteTrack={handleDeleteTrack}
@@ -1466,11 +1632,32 @@ export default function App() {
                           setSyncEditorTrack(track);
                         }}
                         onSelectAlbum={(albumName) =>
-                          navigateTo({ section: 'albums', album: albumName, artist: null })
+                          navigateTo({ section: 'albums', album: albumName, artist: null, playlistId: null })
                         }
                         onSelectArtist={(artistName) =>
-                          navigateTo({ section: 'artists', album: null, artist: artistName })
+                          navigateTo({ section: 'artists', album: null, artist: artistName, playlistId: null })
                         }
+                        onSelectPlaylist={(playlistId) =>
+                          navigateTo({ section: 'playlists', album: null, artist: null, playlistId })
+                        }
+                        onCreatePlaylist={(name) => {
+                          void handleCreatePlaylist(name);
+                        }}
+                        onRenamePlaylist={(playlistId, name) => {
+                          void handleRenamePlaylist(playlistId, name);
+                        }}
+                        onDeletePlaylist={(playlistId) => {
+                          void handleDeletePlaylist(playlistId);
+                        }}
+                        onToggleTrackInPlaylist={(playlistId, trackId) => {
+                          void handleToggleTrackInPlaylist(playlistId, trackId);
+                        }}
+                        onRemoveTrackFromPlaylist={(playlistId, trackId) => {
+                          void handleRemoveTrackFromPlaylist(playlistId, trackId);
+                        }}
+                        onReorderPlaylistTracks={(playlistId, fromIdx, toIdx) => {
+                          void handleReorderPlaylistTracks(playlistId, fromIdx, toIdx);
+                        }}
                         onRestoreTrack={handleRestoreTrack}
                         onPermanentDeleteTrack={handlePermanentDeleteTrack}
                         onRestoreAllTrashed={handleRestoreAllTrashed}
@@ -1525,7 +1712,9 @@ export default function App() {
         onCycleRepeat={() =>
           setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
         }
-        onToggleFavorite={handleToggleFavorite}
+        hasActiveExtras={hasActiveExtras}
+        sleepBadge={sleepBadge}
+        onOpenPlaybackExtras={() => setPlaybackExtrasOpen(true)}
         onOpenNowPlaying={() => {
           setRequestedNowPlayingPane(null);
           setNowPlayingOpen(true);
@@ -1641,7 +1830,6 @@ export default function App() {
         onPrev={handlePrev}
         onNext={handleNext}
         onSeek={handleSeek}
-        onToggleFavorite={handleToggleFavorite}
         onImportLyricFile={handleImportSingleLyricFile}
         onFetchOnlineLyrics={(track, opts) => {
           void handleFetchOnlineLyrics(track, opts);
@@ -1682,7 +1870,6 @@ export default function App() {
         onPrev={handlePrev}
         onNext={handleNext}
         onSeek={handleSeek}
-        onToggleFavorite={handleToggleFavorite}
         onImportLyricFile={handleImportSingleLyricFile}
         onFetchOnlineLyrics={(track, opts) => {
           void handleFetchOnlineLyrics(track, opts);
@@ -1732,7 +1919,8 @@ export default function App() {
         onCycleRepeat={() =>
           setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
         }
-        onToggleFavorite={handleToggleFavorite}
+        hasActiveExtras={hasActiveExtras}
+        onOpenPlaybackExtras={() => setPlaybackExtrasOpen(true)}
         onRenameTrack={(track) => setRenameTrack(track)}
         onJumpToQueueIndex={(idx) => {
           userPausedRef.current = false;
@@ -1777,28 +1965,19 @@ export default function App() {
             onToggleSkipLyricsSync={handleToggleSkipLyricsSync}
             onTriggerImportAudio={() => audioInputRef.current?.click()}
             onTriggerImportLyrics={() => batchLyricInputRef.current?.click()}
-            onTriggerImportLiked={() => likedSongsInputRef.current?.click()}
             zipBusyLabel={zipBusyLabel}
             onExportAllZip={() => {
               void handleExportAllZip();
             }}
             onTriggerImportZip={() => zipInputRef.current?.click()}
-            onOpenNotAvailableSongs={() => {
-              if (activeSection !== 'songs') {
-                navigateTo({ section: 'songs', album: null, artist: null });
-                setShowNotAvailableOnly(true);
-              } else {
-                setShowNotAvailableOnly((v) => !v);
-              }
-            }}
-            spotifyTotalCount={spotifyTracks.length}
-            missingSpotifyCount={spotifyDiff.missingTracks.length}
-            showNotAvailableOnly={showNotAvailableOnly && activeSection === 'songs'}
             tracks={activeTracks}
             hasLyricsMap={hasLyricsMap}
             isOnline={isOnline}
+            wordUpgradeCandidateCount={wordUpgradeCandidateCount}
+            isUpgradingWordSync={isUpgradingWordSync}
             onToggleLyricsQueuePause={handleToggleLyricsQueuePause}
             onRetryMissingLyrics={handleRetryMissingLyrics}
+            onUpgradeToWordSync={handleUpgradeToWordSync}
             onDeleteAllLyrics={() => {
               void handleDeleteAllLyrics();
             }}
@@ -1809,8 +1988,7 @@ export default function App() {
             offlineProgress={offlineProgress}
             onLoadOffline={handleLoadOffline}
             onOpenOfflineStorage={() => {
-              setShowNotAvailableOnly(false);
-              navigateTo({ section: 'storage', album: null, artist: null });
+              navigateTo({ section: 'storage', album: null, artist: null, playlistId: null });
             }}
             activeTheme={activeTheme}
             dynamicPalette={dynamicPalette}
@@ -1862,6 +2040,40 @@ export default function App() {
               showToast(message, type === 'error' ? 'error' : 'info')
             }
             onClose={() => setVersionsTrack(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {addToPlaylistTrack && (
+          <AddToPlaylistModal
+            key={addToPlaylistTrack.id}
+            track={addToPlaylistTrack}
+            playlists={playlists}
+            onToggleTrackInPlaylist={(playlistId, trackId) => {
+              void handleToggleTrackInPlaylist(playlistId, trackId);
+            }}
+            onCreatePlaylistWithTrack={(name, trackId) => {
+              void handleCreatePlaylistWithTrack(name, trackId);
+            }}
+            onClose={() => setAddToPlaylistTrack(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {playbackExtrasOpen && (
+          <PlaybackExtrasMenu
+            crossfadeSec={crossfadeSec}
+            onChangeCrossfade={setCrossfadeSec}
+            playbackSpeed={playbackSpeed}
+            onChangeSpeed={setPlaybackSpeed}
+            eqPreset={eqPreset}
+            onChangeEq={setEqPreset}
+            sleepMode={sleepMode}
+            sleepRemainingSec={sleepRemainingSec}
+            onChangeSleep={setSleepTimer}
+            onClose={() => setPlaybackExtrasOpen(false)}
           />
         )}
       </AnimatePresence>

@@ -18,11 +18,44 @@ const isProduction = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  app.use(express.json({ limit: '24mb' }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '2mb' }));
+
+  const RATE_WINDOW_MS = 60_000;
+  const RATE_MAX_REQUESTS = 90;
+  const rateBuckets = new Map<string, number[]>();
+
+  const lyricsRateLimit: express.RequestHandler = (req, res, next) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - RATE_WINDOW_MS;
+    const prev = rateBuckets.get(key) ?? [];
+    const recent = prev.filter((ts) => ts > cutoff);
+    if (recent.length >= RATE_MAX_REQUESTS) {
+      const oldest = recent[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many lyrics requests. Please wait a moment and try again.',
+        rateLimited: true,
+        retryAfterSec,
+      });
+    }
+    recent.push(now);
+    rateBuckets.set(key, recent);
+    if (rateBuckets.size > 1000) {
+      for (const [ip, hits] of rateBuckets.entries()) {
+        if (!hits.some((ts) => ts > cutoff)) rateBuckets.delete(ip);
+      }
+    }
+    next();
+  };
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
+
+  app.use('/api/lyrics', lyricsRateLimit);
 
   app.post('/api/lyrics/romanize', async (req, res) => {
     try {

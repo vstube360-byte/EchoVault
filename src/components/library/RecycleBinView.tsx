@@ -22,6 +22,7 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   onEmptyRecycleBin,
 }) => {
   const [confirmEmptyBin, setConfirmEmptyBin] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const q = searchQuery.trim().toLowerCase();
   const visibleTrashed = q
@@ -158,16 +159,40 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Restore</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onPermanentDeleteTrack(track.id)}
-                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
-                    aria-label={`Delete ${track.title} forever`}
-                    title="Delete permanently from offline storage"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Delete Forever</span>
-                  </button>
+                  {confirmDeleteId === track.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          onPermanentDeleteTrack(track.id);
+                        }}
+                        className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-red-500 px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                        aria-label={`Confirm permanent deletion of ${track.title}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Confirm</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="min-h-[44px] rounded-xl border border-ev-border bg-ev-elevated px-3 py-2 text-xs font-medium text-ev-muted hover:text-ev-text"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(track.id)}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/20"
+                      aria-label={`Delete ${track.title} forever`}
+                      title="Delete permanently from offline storage"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Delete Forever</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );

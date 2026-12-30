@@ -82,8 +82,8 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
     return result;
   }
 
-  const version = bytes[3]; // 3 = ID3v2.3, 4 = ID3v2.4
-  if (version !== 3 && version !== 4) return result;
+  const version = bytes[3]; // 2 = ID3v2.2, 3 = ID3v2.3, 4 = ID3v2.4
+  if (version !== 2 && version !== 3 && version !== 4) return result;
 
   const tagSize = parseSynchsafeInt(bytes[6], bytes[7], bytes[8], bytes[9]);
   const fullTagLength = 10 + tagSize;
@@ -98,13 +98,57 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
   const limit = Math.min(bytes.length, fullTagLength);
   let offset = 10;
 
-  // Skip extended header if present
-  if ((bytes[5] & 0x40) !== 0 && offset + 4 <= limit) {
+  // Skip extended header if present (ID3v2.3 / v2.4)
+  if (version !== 2 && (bytes[5] & 0x40) !== 0 && offset + 4 <= limit) {
     const extSize =
       version === 4
         ? parseSynchsafeInt(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
         : parseUint32BE(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
     offset += extSize + (version === 3 ? 4 : 0);
+  }
+
+  if (version === 2) {
+    while (offset + 6 <= limit) {
+      const frameId = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2]);
+      if (!/^[A-Z0-9]{3}$/.test(frameId)) break;
+      const frameSize = (bytes[offset + 3] << 16) | (bytes[offset + 4] << 8) | bytes[offset + 5];
+      if (frameSize <= 0 || offset + 6 + frameSize > limit) break;
+      const frameData = bytes.subarray(offset + 6, offset + 6 + frameSize);
+
+      if (frameId === 'TT2') result.title = decodeTextFrame(frameData);
+      else if (frameId === 'TP1') result.artist = decodeTextFrame(frameData);
+      else if (frameId === 'TAL') result.album = decodeTextFrame(frameData);
+      else if (frameId === 'TCO') result.genre = decodeTextFrame(frameData).replace(/^\(\d+\)/, '').trim();
+      else if (frameId === 'TYE') {
+        const y = parseInt(decodeTextFrame(frameData).slice(0, 4), 10);
+        if (!Number.isNaN(y) && y > 1900 && y < 2100) result.year = y;
+      } else if (frameId === 'PIC' && !result.artworkDataUrl && frameData.length > 10) {
+        const encoding = frameData[0];
+        const imgFmt = String.fromCharCode(frameData[1], frameData[2], frameData[3]).toUpperCase();
+        const safeMime = imgFmt === 'PNG' ? 'image/png' : imgFmt === 'WEB' ? 'image/webp' : 'image/jpeg';
+        let idx = 5; // encoding + 3-byte format + picture type
+        if (encoding === 1 || encoding === 2) {
+          while (idx + 1 < frameData.length && !(frameData[idx] === 0 && frameData[idx + 1] === 0)) {
+            idx += 2;
+          }
+          idx += 2;
+        } else {
+          while (idx < frameData.length && frameData[idx] !== 0) {
+            idx++;
+          }
+          idx += 1;
+        }
+        if (idx < frameData.length) {
+          const imgBytes = frameData.subarray(idx);
+          const optimized = await optimizeArtworkBlob(new Blob([imgBytes], { type: safeMime }));
+          result.artworkDataUrl = optimized.dataUrl;
+          result.artworkBytes = optimized.byteLength;
+        }
+      }
+
+      offset += 6 + frameSize;
+    }
+    return result;
   }
 
   while (offset + 10 <= limit) {
@@ -155,10 +199,9 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
       if (idx < frameData.length) {
         const imgBytes = frameData.subarray(idx);
         const safeMime = mime && mime.startsWith('image/') ? mime : 'image/jpeg';
-        const imgBlob = new Blob([imgBytes], { type: safeMime });
-        const dataUrl = await blobToDataUrl(imgBlob);
-        result.artworkDataUrl = dataUrl;
-        result.artworkBytes = imgBytes.byteLength;
+        const optimized = await optimizeArtworkBlob(new Blob([imgBytes], { type: safeMime }));
+        result.artworkDataUrl = optimized.dataUrl;
+        result.artworkBytes = optimized.byteLength;
       }
     }
 
@@ -166,6 +209,51 @@ async function parseId3v2Tags(file: File): Promise<ParsedID3> {
   }
 
   return result;
+}
+
+const MAX_ARTWORK_DIM = 512;
+const MAX_ARTWORK_BYTES = 200 * 1024;
+
+async function optimizeArtworkBlob(blob: Blob): Promise<{ dataUrl: string; byteLength: number }> {
+  const rawDataUrl = await blobToDataUrl(blob);
+  if (typeof document === 'undefined' || blob.size <= MAX_ARTWORK_BYTES) {
+    // Still check dimensions only when oversized or potentially huge
+    if (blob.size <= 96 * 1024) {
+      return { dataUrl: rawDataUrl, byteLength: blob.size };
+    }
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Artwork decode failed'));
+      el.src = rawDataUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return { dataUrl: rawDataUrl, byteLength: blob.size };
+    if (w <= MAX_ARTWORK_DIM && h <= MAX_ARTWORK_DIM && blob.size <= MAX_ARTWORK_BYTES) {
+      return { dataUrl: rawDataUrl, byteLength: blob.size };
+    }
+    const scale = Math.min(1, MAX_ARTWORK_DIM / Math.max(w, h));
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { dataUrl: rawDataUrl, byteLength: blob.size };
+    ctx.drawImage(img, 0, 0, tw, th);
+    const resizedUrl = canvas.toDataURL('image/jpeg', 0.82);
+    const base64Len = resizedUrl.length - resizedUrl.indexOf(',') - 1;
+    const approxBytes = Math.floor((base64Len * 3) / 4);
+    if (approxBytes > 0 && approxBytes < blob.size) {
+      return { dataUrl: resizedUrl, byteLength: approxBytes };
+    }
+    return { dataUrl: rawDataUrl, byteLength: blob.size };
+  } catch {
+    return { dataUrl: rawDataUrl, byteLength: blob.size };
+  }
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -305,7 +393,6 @@ export async function createTrackFromFile(file: File): Promise<TrackRecord> {
     dominantColor,
     addedAt: Date.now(),
     playCount: 0,
-    isFavorite: false,
     isSample: false,
   };
 }

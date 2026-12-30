@@ -30,12 +30,16 @@ export function useAppRouting(
   const [selectedArtist, setSelectedArtist] = useState<string | null>(
     initialRouteResolution.route.artist
   );
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
+    initialRouteResolution.route.playlistId
+  );
 
   const navigateTo = useCallback(
     (next: AppRouteState, options?: { replace?: boolean }) => {
       setActiveSection(next.section);
       setSelectedAlbum(next.album);
       setSelectedArtist(next.artist);
+      setSelectedPlaylistId(next.playlistId);
 
       const nextPath = buildPathFromRoute(next);
       if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
@@ -67,6 +71,7 @@ export function useAppRouting(
       setActiveSection(route.section);
       setSelectedAlbum(route.album);
       setSelectedArtist(route.artist);
+      setSelectedPlaylistId(route.playlistId);
       if (mainScrollRef.current) {
         mainScrollRef.current.scrollTop = 0;
       }
@@ -80,13 +85,15 @@ export function useAppRouting(
       section: activeSection,
       album: selectedAlbum,
       artist: selectedArtist,
+      playlistId: selectedPlaylistId,
     });
-  }, [activeSection, selectedAlbum, selectedArtist]);
+  }, [activeSection, selectedAlbum, selectedArtist, selectedPlaylistId]);
 
   return {
     activeSection,
     selectedAlbum,
     selectedArtist,
+    selectedPlaylistId,
     navigateTo,
   };
 }

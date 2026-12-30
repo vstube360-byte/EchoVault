@@ -13,7 +13,20 @@ import {
 import { LyricLine, LyricRecord, TrackRecord } from '../types/music';
 import { downloadLyricsFile, LyricDownloadFormat } from '../utils/lyricsParser';
 import { formatTime } from '../utils/audioMetadata';
-import { usePlaybackTime } from '../utils/backgroundStore';
+import { getPlaybackTimeSnapshot, usePlaybackTime } from '../utils/backgroundStore';
+
+const SyncModalClock: React.FC<{ isCurrentTrack: boolean; duration: number }> = ({
+  isCurrentTrack,
+  duration,
+}) => {
+  const playbackTime = usePlaybackTime();
+  const currentTime = isCurrentTrack ? playbackTime : 0;
+  return (
+    <div className="font-mono-tabular text-sm font-medium text-ev-text">
+      {formatTime(currentTime)} <span className="text-ev-muted">/ {formatTime(duration)}</span>
+    </div>
+  );
+};
 
 interface LyricsSyncModalProps {
   isOpen: boolean;
@@ -44,8 +57,6 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
   onSaveLyrics,
   onClose,
 }) => {
-  const playbackTime = usePlaybackTime();
-  const currentTime = isCurrentTrack ? playbackTime : 0;
   const [mode, setMode] = useState<'edit' | 'tap'>('tap');
   const [rawText, setRawText] = useState('');
   const [lines, setLines] = useState<EditableLine[]>([]);
@@ -53,6 +64,23 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const keyHandlersRef = useRef<{
+    onClose: () => void;
+    onTogglePlay: () => void;
+    onSeek: (time: number) => void;
+    onStamp: () => void;
+    mode: 'edit' | 'tap';
+    isCurrentTrack: boolean;
+    duration: number;
+  }>({
+    onClose,
+    onTogglePlay,
+    onSeek,
+    onStamp: () => {},
+    mode,
+    isCurrentTrack,
+    duration: track.duration,
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -79,29 +107,32 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const h = keyHandlersRef.current;
       if (e.code === 'Escape') {
         e.preventDefault();
-        onClose();
+        h.onClose();
         return;
       }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
+      const nowTime = h.isCurrentTrack ? getPlaybackTimeSnapshot() : 0;
       if (e.code === 'Space') {
         e.preventDefault();
-        onTogglePlay();
+        h.onTogglePlay();
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        onSeek(Math.max(0, currentTime - 2));
+        h.onSeek(Math.max(0, nowTime - 2));
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        onSeek(Math.min(track.duration || currentTime + 2, currentTime + 2));
-      } else if (mode === 'tap' && (e.code === 'KeyT' || e.code === 'Enter')) {
+        h.onSeek(Math.min(h.duration || nowTime + 2, nowTime + 2));
+      } else if (h.mode === 'tap' && (e.code === 'KeyT' || e.code === 'Enter')) {
         e.preventDefault();
-        handleStampCurrentLine();
+        h.onStamp();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [isOpen]);
 
   // Auto-scroll the active line into view as timestamps are stamped
   useEffect(() => {
@@ -147,11 +178,22 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
 
   const handleStampCurrentLine = () => {
     if (lines.length === 0 || cursorIndex >= lines.length) return;
-    const stamped = Math.max(0, Number(currentTime.toFixed(2)));
+    const liveTime = isCurrentTrack ? getPlaybackTimeSnapshot() : 0;
+    const stamped = Math.max(0, Number(liveTime.toFixed(2)));
     setLines((prev) =>
       prev.map((item, idx) => (idx === cursorIndex ? { ...item, startTime: stamped } : item))
     );
     setCursorIndex((prev) => Math.min(lines.length - 1, prev + 1));
+  };
+
+  keyHandlersRef.current = {
+    onClose,
+    onTogglePlay,
+    onSeek,
+    onStamp: handleStampCurrentLine,
+    mode,
+    isCurrentTrack,
+    duration: track.duration,
   };
 
   const handleNudgeLine = (idx: number, deltaSec: number) => {
@@ -200,10 +242,10 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
     const serialized = JSON.stringify(builtLines);
     return {
       trackId: track.id,
-      format: 'synced',
+      format: timedCount > 0 ? 'synced' : 'txt',
       syncMode: timedCount > 0 ? 'line' : 'plain',
       offsetMs: 0,
-      fileName: `${track.title}.lrc`,
+      fileName: `${track.title}.${timedCount > 0 ? 'lrc' : 'txt'}`,
       rawSize: new Blob([serialized]).size,
       updatedAt: Date.now(),
       lines: builtLines,
@@ -234,7 +276,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.18 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[9997] flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-labelledby="sync-studio-title"
@@ -316,7 +358,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => onSeek(Math.max(0, currentTime - 3))}
+              onClick={() => onSeek(Math.max(0, (isCurrentTrack ? getPlaybackTimeSnapshot() : 0) - 3))}
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-ev-border bg-ev-elevated text-ev-text hover:bg-ev-hover"
               aria-label="Rewind 3 seconds"
               title="Rewind 3s"
@@ -332,9 +374,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
               {isPlaying ? <Pause className="h-5 w-5 fill-current" /> : <Play className="h-5 w-5 fill-current ml-0.5" />}
             </button>
             <div className="ml-1">
-              <div className="font-mono-tabular text-sm font-medium text-ev-text">
-                {formatTime(currentTime)} <span className="text-ev-muted">/ {formatTime(track.duration)}</span>
-              </div>
+              <SyncModalClock isCurrentTrack={isCurrentTrack} duration={track.duration} />
               <div className="text-[11px] text-ev-muted">
                 {mode === 'tap'
                   ? 'Space to play/pause · Enter or T to stamp line · Left/Right arrows nudge 2s'

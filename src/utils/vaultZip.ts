@@ -423,11 +423,13 @@ function isSameTrack(a: TrackRecord, b: TrackRecord): boolean {
   ) {
     return true;
   }
+  const hasBothDurations = (a.duration || 0) > 0 && (b.duration || 0) > 0;
   const sameMeta =
+    hasBothDurations &&
     a.title.trim().toLowerCase() === b.title.trim().toLowerCase() &&
     a.artist.trim().toLowerCase() === b.artist.trim().toLowerCase() &&
-    Math.abs((a.duration || 0) - (b.duration || 0)) <= 2;
-  return sameMeta && a.fileSize === b.fileSize;
+    Math.abs(a.duration - b.duration) <= 2;
+  return sameMeta && a.fileSize > 0 && a.fileSize === b.fileSize;
 }
 
 export function triggerAnchorBlobDownload(blob: Blob, fileName: string): void {
@@ -680,7 +682,8 @@ export async function importSongsAndLyricsZip(options: {
     handledPaths.add('echovault-manifest.json');
     try {
       const manifestRaw = await manifestObj.async('string');
-      if (manifestRaw.length <= MAX_MANIFEST_BYTES) {
+      const manifestBytes = new TextEncoder().encode(manifestRaw).byteLength;
+      if (manifestBytes <= MAX_MANIFEST_BYTES) {
         const parsed = JSON.parse(manifestRaw) as Partial<VaultZipManifest>;
         if (
           parsed &&
@@ -730,15 +733,13 @@ export async function importSongsAndLyricsZip(options: {
               targetTrackId = duplicate.id;
               skippedDuplicateTracks++;
 
-              // Enrich missing artwork / favorite state cleanly without duplicating
+              // Enrich missing artwork cleanly without duplicating
               const shouldRestoreArt = !duplicate.artworkUrl && Boolean(resolvedArtworkUrl);
-              const shouldRestoreFav = !duplicate.isFavorite && Boolean(rawTrack.isFavorite);
-              if (shouldRestoreArt || shouldRestoreFav) {
+              if (shouldRestoreArt) {
                 const updated: TrackRecord = {
                   ...duplicate,
                   artworkUrl: duplicate.artworkUrl || resolvedArtworkUrl,
                   artworkBytes: duplicate.artworkBytes || rawTrack.artworkBytes,
-                  isFavorite: duplicate.isFavorite || rawTrack.isFavorite,
                 };
                 await updateTrack(updated);
               }

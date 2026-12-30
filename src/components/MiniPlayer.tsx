@@ -2,7 +2,6 @@ import React, { useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronUp,
-  Heart,
   ListMusic,
   MicVocal,
   Pause,
@@ -13,6 +12,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -28,6 +28,7 @@ import {
   DEFAULT_LYRIC_LEAD_SEC,
   getStoredShowRomanization,
   resolveActiveLyricState,
+  subscribeShowRomanization,
   useLiveLyricTime,
 } from './AnimatedLyricText';
 
@@ -55,7 +56,9 @@ interface MiniPlayerProps {
   onToggleMute: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
-  onToggleFavorite: (trackId: string) => void;
+  hasActiveExtras?: boolean;
+  sleepBadge?: string;
+  onOpenPlaybackExtras?: () => void;
   onOpenNowPlaying: () => void;
   onOpenVisualizer: () => void;
   onToggleFloatingMiniPlayer?: () => void;
@@ -91,7 +94,10 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
     () => buildLineRomanizationMaps(structuredLyric),
     [structuredLyric]
   );
-  const showRomanization = getStoredShowRomanization();
+  const [showRomanization, setShowRomanization] = React.useState<boolean>(() =>
+    getStoredShowRomanization()
+  );
+  React.useEffect(() => subscribeShowRomanization(setShowRomanization), []);
   const liveBaseTime = useLiveLyricTime(
     audioRef,
     isPlaying,
@@ -350,7 +356,9 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
   onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
-  onToggleFavorite,
+  hasActiveExtras = false,
+  sleepBadge,
+  onOpenPlaybackExtras,
   onOpenNowPlaying,
   onOpenVisualizer,
   onToggleFloatingMiniPlayer,
@@ -455,26 +463,27 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
           </button>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.84 }}
-              onClick={() => onToggleFavorite(track.id)}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text sm:h-11 sm:w-11"
-              aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
-              title={track.isFavorite ? 'Remove from Favorites' : 'Like Song'}
-            >
-              <motion.span
-                key={track.isFavorite ? 'fav' : 'unfav'}
-                initial={track.isFavorite ? { scale: 0.7 } : false}
-                animate={{ scale: 1 }}
-                transition={{ type: 'spring', stiffness: 520, damping: 20 }}
-                className="flex items-center justify-center"
+            {onOpenPlaybackExtras && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.86 }}
+                onClick={onOpenPlaybackExtras}
+                className={`relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 transition-colors sm:h-11 ${
+                  hasActiveExtras
+                    ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                    : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
+                }`}
+                aria-label="Playback controls (sleep timer, speed, EQ, crossfade)"
+                title="Playback Controls (Sleep Timer, Speed, EQ, Crossfade)"
               >
-                <Heart
-                  className={`h-4 w-4 transition-colors ${track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''}`}
-                />
-              </motion.span>
-            </motion.button>
+                <SlidersHorizontal className="h-4 w-4" />
+                {sleepBadge && (
+                  <span className="font-mono-tabular text-[10px] font-semibold">
+                    {sleepBadge}
+                  </span>
+                )}
+              </motion.button>
+            )}
 
             <motion.button
               type="button"

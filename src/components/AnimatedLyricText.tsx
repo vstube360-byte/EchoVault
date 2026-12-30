@@ -18,6 +18,7 @@ import {
 
 export const DEFAULT_LYRIC_LEAD_SEC = 0.28;
 export const ROMANIZE_STORAGE_KEY = 'echovault_romanize_v1';
+const ROMANIZE_EVENT = 'echovault:romanize-change';
 
 export function getStoredShowRomanization(): boolean {
   try {
@@ -33,6 +34,28 @@ export function setStoredShowRomanization(value: boolean): void {
   } catch {
     // Ignore storage write errors
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<boolean>(ROMANIZE_EVENT, { detail: value }));
+  }
+}
+
+export function subscribeShowRomanization(listener: (value: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onCustom = (e: Event) => {
+    const detail = (e as CustomEvent<boolean>).detail;
+    listener(typeof detail === 'boolean' ? detail : getStoredShowRomanization());
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === ROMANIZE_STORAGE_KEY) {
+      listener(getStoredShowRomanization());
+    }
+  };
+  window.addEventListener(ROMANIZE_EVENT, onCustom);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(ROMANIZE_EVENT, onCustom);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function groupWordsIntoClusters(words: LyricWord[]): LyricWord[][] {
@@ -296,112 +319,6 @@ export function resolveActiveLyricState(
 }
 
 export { getSpicyWordPhysics, LONG_WORD_CHAR_THRESHOLD_SEC };
-
-interface SpicyWordTrackProps {
-  keyPrefix: string;
-  words: LyricWord[];
-  isPrimaryMain: boolean;
-  compact?: boolean;
-  onWordClick?: (startTime: number) => void;
-}
-
-/**
- * Zero-re-render word & character track driven directly via `animateSpicyWordNodes()`
- * inside a single requestAnimationFrame loop (exact Spicy Lyrics architecture).
- */
-export const SpicyWordTrack: React.FC<SpicyWordTrackProps> = React.memo(({
-  keyPrefix,
-  words,
-  isPrimaryMain,
-  compact = false,
-  onWordClick,
-}) => {
-  const clusters = useMemo(() => groupWordsIntoClusters(words), [words]);
-  let globalWordIdx = 0;
-
-  return (
-    <span
-      className={`inline-flex items-baseline gap-x-[0.28em] ${
-        compact ? 'flex-nowrap gap-y-0' : 'flex-wrap gap-y-1'
-      }`}
-    >
-      {clusters.map((cluster, cIdx) => {
-        const isSyllableCluster = cluster.length > 1;
-        const renderedTokens = cluster.map((word) => {
-          const tokenKey = `${keyPrefix}_${globalWordIdx++}`;
-          const wordDur = Math.max(0.06, word.endTime - word.startTime);
-          const chars = Array.from(word.text);
-          const charCount = chars.length;
-          const isHeld =
-            wordDur >= LONG_WORD_CHAR_THRESHOLD_SEC && charCount >= 2 && charCount <= 28;
-
-          const handleClick = onWordClick
-            ? (ev: React.MouseEvent<HTMLSpanElement>) => {
-                ev.stopPropagation();
-                onWordClick(word.startTime);
-              }
-            : undefined;
-
-          if (isHeld) {
-            return (
-              <span
-                key={tokenKey}
-                data-ev-word="held"
-                data-start={word.startTime}
-                data-end={word.endTime}
-                data-primary={isPrimaryMain ? '1' : '0'}
-                onClick={handleClick}
-                className={`inline-flex items-baseline whitespace-pre ${
-                  onWordClick ? 'cursor-pointer' : ''
-                }`}
-              >
-                {chars.map((ch, charIdx) => (
-                  <span
-                    key={`${tokenKey}_c${charIdx}`}
-                    data-ev-char="1"
-                    data-state="upcoming"
-                    className="ev-spicy-char ev-spicy-word--held"
-                  >
-                    {ch}
-                  </span>
-                ))}
-              </span>
-            );
-          }
-
-          return (
-            <span
-              key={tokenKey}
-              data-ev-word="fast"
-              data-start={word.startTime}
-              data-end={word.endTime}
-              data-primary={isPrimaryMain ? '1' : '0'}
-              data-state="upcoming"
-              onClick={handleClick}
-              className={`ev-spicy-word ev-spicy-word--fast ${
-                onWordClick ? 'cursor-pointer' : ''
-              }`}
-            >
-              {word.text}
-            </span>
-          );
-        });
-
-        if (isSyllableCluster) {
-          return (
-            <span
-              key={`${keyPrefix}_cluster_${cIdx}`}
-              className="inline-flex items-baseline whitespace-nowrap"
-            >
-              {renderedTokens}
-            </span>
-          );
-        }
-        return renderedTokens[0];
-      })}
-    </span>
-  );
-});
 
 interface AnimatedWordTrackProps {
   keyPrefix: string;

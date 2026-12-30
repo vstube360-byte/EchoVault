@@ -31,6 +31,7 @@ export interface PendingZipSave {
 }
 
 export interface ToastMessage {
+  id?: number;
   text: string;
   tone?: 'info' | 'error';
   action?: { label: string; onAction: () => void };
@@ -40,7 +41,11 @@ export function readSavedSession(): SavedSession | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as SavedSession;
+    const parsed = JSON.parse(raw) as SavedSession;
+    if ((parsed.activeSection as string) === 'favorites') {
+      parsed.activeSection = 'songs';
+    }
+    return parsed;
   } catch {
     return null;
   }

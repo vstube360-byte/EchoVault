@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
-  Heart,
   ListMusic,
   MicVocal,
   Pause,
@@ -13,6 +12,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -52,7 +52,8 @@ interface NowPlayingOverlayProps {
   onToggleMute: () => void;
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
-  onToggleFavorite: (trackId: string) => void;
+  hasActiveExtras?: boolean;
+  onOpenPlaybackExtras?: () => void;
   onRenameTrack?: (track: TrackRecord) => void;
   onJumpToQueueIndex: (index: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
@@ -130,7 +131,8 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   onToggleMute,
   onToggleShuffle,
   onCycleRepeat,
-  onToggleFavorite,
+  hasActiveExtras = false,
+  onOpenPlaybackExtras,
   onRenameTrack,
   onJumpToQueueIndex,
   onImportLyricFile,
@@ -366,27 +368,22 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                         <Pencil className="h-4 w-4" />
                       </motion.button>
                     )}
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.85 }}
-                      onClick={() => onToggleFavorite(track.id)}
-                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.05] text-[#F2EFEA] transition-colors hover:bg-white/[0.12]"
-                      aria-label={track.isFavorite ? 'Remove favorite' : 'Add favorite'}
-                    >
-                      <motion.span
-                        key={track.isFavorite ? 'fav' : 'unfav'}
-                        initial={track.isFavorite ? { scale: 0.65 } : false}
-                        animate={{ scale: 1 }}
-                        transition={{ type: 'spring', stiffness: 520, damping: 20 }}
-                        className="flex items-center justify-center"
+                    {onOpenPlaybackExtras && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.85 }}
+                        onClick={onOpenPlaybackExtras}
+                        className={`flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-2xl border transition-colors ${
+                          hasActiveExtras
+                            ? 'border-ev-accent/50 bg-ev-accent/20 text-ev-accent'
+                            : 'border-white/10 bg-white/[0.05] text-[#C8CBD4] hover:bg-white/[0.12] hover:text-[#F2EFEA]'
+                        }`}
+                        aria-label="Playback controls (sleep timer, speed, EQ, crossfade)"
+                        title="Playback Controls"
                       >
-                        <Heart
-                          className={`h-5 w-5 transition-colors ${
-                            track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
-                          }`}
-                        />
-                      </motion.span>
-                    </motion.button>
+                        <SlidersHorizontal className="h-4 w-4" />
+                      </motion.button>
+                    )}
                   </div>
                 </div>
 

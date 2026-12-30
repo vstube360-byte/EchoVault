@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  GripVertical,
   ListMusic,
   X,
 } from 'lucide-react';
@@ -36,6 +37,8 @@ export const SidebarQueuePane: React.FC<SidebarQueuePaneProps> = ({
   onClearUpNext,
 }) => {
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [dragQueueIdx, setDragQueueIdx] = useState<number | null>(null);
+  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
 
   const { historyItems, upNextItems, upNextSeconds } = useMemo(() => {
     if (queue.length === 0 || currentIndex < 0) {
@@ -146,12 +149,52 @@ export const SidebarQueuePane: React.FC<SidebarQueuePaneProps> = ({
           </p>
         ) : (
           <div className="space-y-1">
-            {upNextItems.map(({ track: item, idx }, pos) => (
+            {upNextItems.map(({ track: item, idx }, pos) => {
+              const isDragging = dragQueueIdx === idx;
+              const isDropTarget =
+                dropTargetIdx === idx && dragQueueIdx !== null && dragQueueIdx !== idx;
+              return (
               <div
                 key={`${item.id}_${idx}`}
+                draggable
+                onDragStart={(e) => {
+                  setDragQueueIdx(idx);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', String(idx));
+                }}
+                onDragOver={(e) => {
+                  if (dragQueueIdx === null) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dropTargetIdx !== idx) setDropTargetIdx(idx);
+                }}
+                onDragLeave={() => {
+                  if (dropTargetIdx === idx) setDropTargetIdx(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragQueueIdx !== null && dragQueueIdx !== idx) {
+                    onMoveQueueItem(dragQueueIdx, idx);
+                  }
+                  setDragQueueIdx(null);
+                  setDropTargetIdx(null);
+                }}
+                onDragEnd={() => {
+                  setDragQueueIdx(null);
+                  setDropTargetIdx(null);
+                }}
                 onClick={() => onJumpToQueueIndex(idx)}
-                className="group flex min-h-[54px] cursor-pointer items-center gap-2.5 rounded-xl px-2 py-1.5 transition-colors hover:bg-ev-hover"
+                className={`group flex min-h-[54px] cursor-pointer items-center gap-2 rounded-xl px-2 py-1.5 transition-colors hover:bg-ev-hover ${
+                  isDragging ? 'opacity-45' : ''
+                } ${isDropTarget ? 'border-t-2 border-t-ev-accent' : ''}`}
               >
+                <span
+                  className="hidden cursor-grab text-ev-muted/55 transition-colors group-hover:text-ev-muted active:cursor-grabbing sm:flex"
+                  title="Drag to reorder"
+                  aria-hidden="true"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </span>
                 <ArtworkTile
                   src={item.artworkUrl}
                   alt={item.title}
@@ -209,7 +252,8 @@ export const SidebarQueuePane: React.FC<SidebarQueuePaneProps> = ({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

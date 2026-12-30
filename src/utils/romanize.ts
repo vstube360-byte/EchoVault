@@ -29,12 +29,12 @@ export function needsServerRomanization(
   const isJapanese = hasJapaneseKana(fullText);
   return lines.some((l) => {
     if (hasNonLatinScript(l.text)) {
-      if (isJapanese && CJK_KANJI_REGEX.test(l.text)) return true;
       if (!l.romanized) return true;
+      if (isJapanese && CJK_KANJI_REGEX.test(l.romanized)) return true;
     }
     if (l.backgroundText && hasNonLatinScript(l.backgroundText)) {
-      if (isJapanese && CJK_KANJI_REGEX.test(l.backgroundText)) return true;
       if (!l.backgroundRomanized) return true;
+      if (isJapanese && CJK_KANJI_REGEX.test(l.backgroundRomanized)) return true;
     }
     return false;
   });

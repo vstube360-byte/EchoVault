@@ -21,6 +21,7 @@ type WorkerRequest =
       preferredSource?: LyricsSourceId;
       sourceOnly?: boolean;
       preferWordLyrics?: boolean;
+      existingSyncMode?: 'word' | 'line' | 'plain';
     };
 
 export type WorkerResponse =
@@ -42,6 +43,7 @@ export type WorkerResponse =
       sourceId: LyricsSourceId;
       triedSources: LyricsSourceId[];
       instrumental: boolean;
+      upgraded?: boolean;
       rateLimited?: boolean;
       retryAfterMs?: number;
       error?: string;
@@ -84,7 +86,7 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (msg.type === 'fetch-lyrics') {
-    const { track, preferredSource, sourceOnly, preferWordLyrics } = msg;
+    const { track, preferredSource, sourceOnly, preferWordLyrics, existingSyncMode } = msg;
     const fallbackSourceId: LyricsSourceId = preferredSource ?? 'lrclib';
     try {
       let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
@@ -100,9 +102,12 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           break;
         } catch (err) {
           lastErr = err;
-          if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, 1200));
+          const msgText = err instanceof Error ? err.message : String(err ?? '');
+          const isRateLimitErr = /\b429\b|rate[\s-]?limit/i.test(msgText);
+          if (isRateLimitErr || attempt >= 2) {
+            break;
           }
+          await new Promise((r) => setTimeout(r, 1200));
         }
       }
 
@@ -116,12 +121,18 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           !track.artist || /^unknown(\s+artist)?$/i.test(track.artist.trim());
         const isGenericAlbum =
           !track.album || /^local\s*import$/i.test(track.album.trim());
+        const rawBaseName = (track.fileName || '').replace(/\.[^/.]+$/, '').trim().toLowerCase();
+        const normTitle = (track.title || '').trim().toLowerCase();
+        const isDefaultTitle =
+          !normTitle ||
+          /^untitled/i.test(normTitle) ||
+          (rawBaseName.length > 0 && normTitle === rawBaseName);
         const resolvedArt = track.artworkUrl || result.recognized.artworkUrl;
 
         const candidate: TrackRecord = {
           ...track,
           title:
-            isUnknownArtist && result.recognized.title
+            isUnknownArtist && isDefaultTitle && result.recognized.title
               ? result.recognized.title
               : track.title,
           artist:
@@ -152,7 +163,13 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
       }
 
-      if (result.found && result.lyric) {
+      const syncRank = (mode?: string) =>
+        mode === 'word' ? 3 : mode === 'line' ? 2 : mode === 'plain' ? 1 : 0;
+      const shouldSave =
+        Boolean(result.found && result.lyric) &&
+        (!existingSyncMode || syncRank(result.lyric?.syncMode) > syncRank(existingSyncMode));
+
+      if (shouldSave && result.lyric) {
         await saveLyric(result.lyric);
       }
 
@@ -160,13 +177,14 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         id: msg.id,
         type: 'fetch-lyrics-result',
         ok: true,
-        found: Boolean(result.found && result.lyric),
-        lyric: result.lyric,
+        found: shouldSave,
+        lyric: shouldSave ? result.lyric : null,
         updatedTrack,
         source: result.source,
         sourceId: result.sourceId,
         triedSources: result.triedSources,
         instrumental: result.instrumental,
+        upgraded: Boolean(existingSyncMode && shouldSave),
         rateLimited: result.rateLimited,
         retryAfterMs: result.retryAfterMs,
       };

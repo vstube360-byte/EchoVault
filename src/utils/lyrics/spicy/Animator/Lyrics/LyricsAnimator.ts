@@ -7,9 +7,9 @@
 // - Distance-based soft GPU blur (--BlurAmount) on inactive lines
 
 import {
-  CurrentLyricsType,
+  defaultLyricsStore,
   isBloomRenderer,
-  LyricsObject,
+  LyricsStore,
   SplitLetterItem,
   SyllableLead,
 } from '../../lyrics';
@@ -107,17 +107,49 @@ function getWordBloomEnvelope(startTime: number, endTime: number, position: numb
   return 0.88 * Math.pow(1 - tail, 2.2);
 }
 
-const _letterWidthsEm = new WeakMap<HTMLElement, number>();
+export interface LyricsAnimatorState {
+  blurringLastLine: number | null;
+  groupFlames: Map<object, RefreshedFlameState>;
+  groupFlamesAt: number;
+  lineSweeps: WeakMap<HTMLElement, LineSweep>;
+  romLineSweeps: WeakMap<HTMLElement, LineSweep>;
+  bgRomLineSweeps: WeakMap<HTMLElement, LineSweep>;
+  sweepLineSizes: WeakMap<Element, { W: number; H: number }>;
+  sweepResize: ResizeObserver | null;
+  styleCache: WeakMap<HTMLElement, Map<string, number | string>>;
+  styleQueue: Map<HTMLElement, Map<string, string>>;
+  letterWidthsEm: WeakMap<HTMLElement, number>;
+}
+
+export function createLyricsAnimatorState(): LyricsAnimatorState {
+  return {
+    blurringLastLine: null,
+    groupFlames: new Map(),
+    groupFlamesAt: NaN,
+    lineSweeps: new WeakMap(),
+    romLineSweeps: new WeakMap(),
+    bgRomLineSweeps: new WeakMap(),
+    sweepLineSizes: new WeakMap(),
+    sweepResize: null,
+    styleCache: new WeakMap(),
+    styleQueue: new Map(),
+    letterWidthsEm: new WeakMap(),
+  };
+}
+
+const defaultAnimatorState: LyricsAnimatorState = createLyricsAnimatorState();
+let activeState: LyricsAnimatorState = defaultAnimatorState;
 
 function getLetterWidthsEm(letters: SplitLetterItem[]): number[] {
+  const widthsCache = activeState.letterWidthsEm;
   return letters.map((letter) => {
     const el = letter.HTMLElement;
-    const cached = _letterWidthsEm.get(el);
+    const cached = widthsCache.get(el);
     if (cached !== undefined) return cached;
     const fontSize = parseFloat(getComputedStyle(el).fontSize) || 16;
     const rawWidth = el.offsetWidth || el.getBoundingClientRect().width;
     const widthEm = rawWidth / fontSize;
-    if (widthEm > 0) _letterWidthsEm.set(el, widthEm);
+    if (widthEm > 0) widthsCache.set(el, widthEm);
     return widthEm;
   });
 }
@@ -208,9 +240,6 @@ function getRefreshedFlame(
   return { Scale: scale, X: x, Y: y, Glow: glow, Moving: moving };
 }
 
-let _groupFlames = new Map<object, RefreshedFlameState>();
-let _groupFlamesAt = NaN;
-
 const sliceFlame = (flame: RefreshedFlameState, from: number, count: number): RefreshedFlameState =>
   flame.Rest !== undefined
     ? flame
@@ -231,18 +260,18 @@ function getWordFlame(word: SyllableLead, position: number): RefreshedFlameState
       getRefreshedWaveStrength(word.EndTime - word.StartTime)
     );
   }
-  if (position !== _groupFlamesAt) {
-    _groupFlames = new Map();
-    _groupFlamesAt = position;
+  if (position !== activeState.groupFlamesAt) {
+    activeState.groupFlames = new Map();
+    activeState.groupFlamesAt = position;
   }
-  let flame = _groupFlames.get(group);
+  let flame = activeState.groupFlames.get(group);
   if (!flame) {
     flame = getRefreshedFlame(
       group.Letters,
       position,
       getRefreshedWaveStrength(group.EndTime - group.StartTime)
     );
-    _groupFlames.set(group, flame);
+    activeState.groupFlames.set(group, flame);
   }
   return sliceFlame(flame, word.FlameOffset ?? 0, word.Letters?.length ?? 0);
 }
@@ -278,12 +307,6 @@ type LineSweep = {
   Edges: number[];
 };
 
-const _lineSweeps = new WeakMap<HTMLElement, LineSweep>();
-const _romLineSweeps = new WeakMap<HTMLElement, LineSweep>();
-const _bgRomLineSweeps = new WeakMap<HTMLElement, LineSweep>();
-const _sweepLineSizes = new WeakMap<Element, { W: number; H: number }>();
-let _sweepResize: ResizeObserver | null = null;
-
 function getSweepReach(word: SyllableLead, rowEnd: boolean): number {
   const R = RefreshedSweep.Reach;
   const letters =
@@ -296,7 +319,7 @@ function getSweepReach(word: SyllableLead, rowEnd: boolean): number {
 function getLineSweep(
   lineEl: HTMLElement,
   words: SyllableLead[],
-  cache: WeakMap<HTMLElement, LineSweep> = _lineSweeps
+  cache: WeakMap<HTMLElement, LineSweep> = activeState.lineSweeps
 ): LineSweep | null {
   const existing = cache.get(lineEl);
   if (existing && existing.Spans.length === words.length) return existing;
@@ -377,31 +400,38 @@ function getLineSweep(
 
   cache.set(lineEl, sweep);
   if (typeof ResizeObserver !== 'undefined') {
-    _sweepResize ??= new ResizeObserver((entries) => {
+    const state = activeState;
+    state.sweepResize ??= new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
-        const prevSize = _sweepLineSizes.get(entry.target);
+        const prevSize = state.sweepLineSizes.get(entry.target);
         if (prevSize !== undefined && (prevSize.W !== width || prevSize.H !== height)) {
-          _lineSweeps.delete(entry.target as HTMLElement);
-          _romLineSweeps.delete(entry.target as HTMLElement);
-          _bgRomLineSweeps.delete(entry.target as HTMLElement);
+          const targetEl = entry.target as HTMLElement;
+          state.lineSweeps.delete(targetEl);
+          state.romLineSweeps.delete(targetEl);
+          state.bgRomLineSweeps.delete(targetEl);
+          const letters = targetEl.querySelectorAll<HTMLElement>('[data-sl-letter="1"]');
+          for (let i = 0; i < letters.length; i++) {
+            state.letterWidthsEm.delete(letters[i]);
+          }
         }
-        _sweepLineSizes.set(entry.target, { W: width, H: height });
+        state.sweepLineSizes.set(entry.target, { W: width, H: height });
       }
     });
-    _sweepResize.observe(lineEl);
+    state.sweepResize.observe(lineEl);
   }
 
   return sweep;
 }
 
 function dropLineSweep(lineEl: HTMLElement): void {
-  const removedMain = _lineSweeps.delete(lineEl);
-  const removedRom = _romLineSweeps.delete(lineEl);
-  const removedBgRom = _bgRomLineSweeps.delete(lineEl);
+  const state = activeState;
+  const removedMain = state.lineSweeps.delete(lineEl);
+  const removedRom = state.romLineSweeps.delete(lineEl);
+  const removedBgRom = state.bgRomLineSweeps.delete(lineEl);
   if (!removedMain && !removedRom && !removedBgRom) return;
-  _sweepLineSizes.delete(lineEl);
-  _sweepResize?.unobserve(lineEl);
+  state.sweepLineSizes.delete(lineEl);
+  state.sweepResize?.unobserve(lineEl);
 }
 
 function getPacedShare(word: SyllableLead, span: SweepSpan, position: number): number | null {
@@ -589,14 +619,11 @@ function animateRefreshedDot(
 // ============================================================
 // Batched style cache (zero layout thrash)
 // ============================================================
-const _styleCache = new WeakMap<HTMLElement, Map<string, number | string>>();
-const _styleQueue = new Map<HTMLElement, Map<string, string>>();
-
 function queueStyle(el: HTMLElement, prop: string, value: string): void {
-  let pending = _styleQueue.get(el);
+  let pending = activeState.styleQueue.get(el);
   if (!pending) {
     pending = new Map();
-    _styleQueue.set(el, pending);
+    activeState.styleQueue.set(el, pending);
   }
   pending.set(prop, value);
 }
@@ -608,10 +635,10 @@ function setStyleIfChanged(
   epsilon = 0.0005,
   numeric?: number
 ): void {
-  let cache = _styleCache.get(el);
+  let cache = activeState.styleCache.get(el);
   if (!cache) {
     cache = new Map();
-    _styleCache.set(el, cache);
+    activeState.styleCache.set(el, cache);
   }
   const prev = cache.get(prop);
   if (typeof numeric === 'number' && typeof prev === 'number') {
@@ -625,13 +652,14 @@ function setStyleIfChanged(
 }
 
 function flushStyleBatch(): void {
-  if (_styleQueue.size === 0) return;
-  for (const [el, props] of _styleQueue) {
+  const queue = activeState.styleQueue;
+  if (queue.size === 0) return;
+  for (const [el, props] of queue) {
     for (const [prop, value] of props) {
       el.style.setProperty(prop, value);
     }
   }
-  _styleQueue.clear();
+  queue.clear();
 }
 
 function setClass(el: HTMLElement, cls: string, on: boolean): boolean {
@@ -765,15 +793,22 @@ function resetRomWords(words: SyllableLead[] | undefined, gradient: number): voi
 
 export let Blurring_LastLine: number | null = null;
 
-export function setBlurringLastLine(c: number | null): void {
-  Blurring_LastLine = c;
+export function setBlurringLastLine(
+  c: number | null,
+  state: LyricsAnimatorState = defaultAnimatorState
+): void {
+  state.blurringLastLine = c;
+  if (state === defaultAnimatorState) Blurring_LastLine = c;
 }
 
-export function clearSpicyAnimatorCaches(): void {
-  Blurring_LastLine = null;
-  _styleQueue.clear();
-  _groupFlames.clear();
-  _groupFlamesAt = NaN;
+export function clearSpicyAnimatorCaches(state: LyricsAnimatorState = defaultAnimatorState): void {
+  state.blurringLastLine = null;
+  if (state === defaultAnimatorState) Blurring_LastLine = null;
+  state.styleQueue.clear();
+  state.groupFlames.clear();
+  state.groupFlamesAt = NaN;
+  state.sweepResize?.disconnect();
+  state.sweepResize = null;
 }
 
 const _DIST_CLASSES = ['sl-dist-1', 'sl-dist-2', 'sl-dist-3', 'sl-dist-far'] as const;
@@ -812,12 +847,16 @@ function applyBlur(
   }
 }
 
-export function findActiveElement(currentTimeMs: number): [unknown, string] | null {
+export function findActiveElement(
+  currentTimeMs: number,
+  store: LyricsStore = defaultLyricsStore
+): [unknown, string] | null {
   const ProcessedPosition = currentTimeMs + timeOffset;
-  if (!CurrentLyricsType || CurrentLyricsType === 'None') return null;
+  const type = store.CurrentLyricsType;
+  if (!type || type === 'None') return null;
 
-  if (CurrentLyricsType === 'Syllable') {
-    const lines = LyricsObject.Types.Syllable.Lines;
+  if (type === 'Syllable') {
+    const lines = store.Types.Syllable.Lines;
     for (const line of lines) {
       if (getElementState(ProcessedPosition, line.StartTime, line.EndTime) === 'Active') {
         if (line.DotLine && line.Syllables?.Lead) {
@@ -846,8 +885,8 @@ export function findActiveElement(currentTimeMs: number): [unknown, string] | nu
         return [line, 'line'];
       }
     }
-  } else if (CurrentLyricsType === 'Line') {
-    const lines = LyricsObject.Types.Line.Lines;
+  } else if (type === 'Line') {
+    const lines = store.Types.Line.Lines;
     for (const line of lines) {
       if (getElementState(ProcessedPosition, line.StartTime, line.EndTime) === 'Active') {
         return [line, 'line'];
@@ -861,31 +900,39 @@ export function findActiveElement(currentTimeMs: number): [unknown, string] | nu
  * Main per-frame Spicy Lyrics Animator driver (expects playback position in milliseconds).
  * Mutates only changed CSS custom properties and transforms in a single flushed batch.
  */
-export function Animate(positionMs: number): number {
+export function Animate(
+  positionMs: number,
+  store: LyricsStore = defaultLyricsStore,
+  state: LyricsAnimatorState = defaultAnimatorState
+): number {
   const ProcessedPosition = positionMs + timeOffset - (isBloomRenderer() ? 33.5 : 0);
-  if (!CurrentLyricsType || CurrentLyricsType === 'None' || CurrentLyricsType === 'Static') {
+  const type = store.CurrentLyricsType;
+  if (!type || type === 'None' || type === 'Static') {
     return -1;
   }
 
-  let focusLineIndex = -1;
-  let lastStartedIndex = -1;
+  const prevState = activeState;
+  activeState = state;
+  try {
+    let focusLineIndex = -1;
+    let lastStartedIndex = -1;
 
-  if (CurrentLyricsType === 'Syllable') {
-    const arr = LyricsObject.Types.Syllable.Lines;
+    if (type === 'Syllable') {
+      const arr = store.Types.Syllable.Lines;
 
-    for (let index = 0; index < arr.length; index++) {
-      const line = arr[index];
-      if (!line.HTMLElement.isConnected) continue;
+      for (let index = 0; index < arr.length; index++) {
+        const line = arr[index];
+        if (!line.HTMLElement.isConnected) continue;
 
-      const lineState = getElementState(ProcessedPosition, line.StartTime, line.EndTime);
-      if (ProcessedPosition >= line.StartTime) lastStartedIndex = index;
-      if (lineState === 'Active') focusLineIndex = index;
+        const lineState = getElementState(ProcessedPosition, line.StartTime, line.EndTime);
+        if (ProcessedPosition >= line.StartTime) lastStartedIndex = index;
+        if (lineState === 'Active') focusLineIndex = index;
 
-      if (lineState === 'Active') {
-        if (Blurring_LastLine !== index) {
-          applyBlur(arr, index, BlurMultiplier, ProcessedPosition);
-          Blurring_LastLine = index;
-        }
+        if (lineState === 'Active') {
+          if (state.blurringLastLine !== index) {
+            applyBlur(arr, index, BlurMultiplier, ProcessedPosition);
+            state.blurringLastLine = index;
+          }
         setClass(line.HTMLElement, 'Active', true);
         setClass(line.HTMLElement, 'NotSung', false);
         setClass(line.HTMLElement, 'Sung', false);
@@ -999,8 +1046,8 @@ export function Animate(positionMs: number): number {
         }
 
         // Drive synchronized word-level romanized lyrics animations (main & background)
-        animateRomWords(line.HTMLElement, line.RomWords, _romLineSweeps, ProcessedPosition, 1);
-        animateRomWords(line.HTMLElement, line.BGRomWords, _bgRomLineSweeps, ProcessedPosition, 0.85);
+        animateRomWords(line.HTMLElement, line.RomWords, state.romLineSweeps, ProcessedPosition, 1);
+        animateRomWords(line.HTMLElement, line.BGRomWords, state.bgRomLineSweeps, ProcessedPosition, 0.85);
       } else if (lineState === 'NotSung') {
         if (line.AnimatedState === 'NotSung') continue;
         setClass(line.HTMLElement, 'NotSung', true);
@@ -1080,8 +1127,8 @@ export function Animate(positionMs: number): number {
             }
           }
 
-          animateRomWords(line.HTMLElement, line.RomWords, _romLineSweeps, ProcessedPosition, liftLeft);
-          animateRomWords(line.HTMLElement, line.BGRomWords, _bgRomLineSweeps, ProcessedPosition, liftLeft * 0.85);
+          animateRomWords(line.HTMLElement, line.RomWords, state.romLineSweeps, ProcessedPosition, liftLeft);
+          animateRomWords(line.HTMLElement, line.BGRomWords, state.bgRomLineSweeps, ProcessedPosition, liftLeft * 0.85);
 
           if (!stillMoving) {
             line.Settling = false;
@@ -1099,13 +1146,13 @@ export function Animate(positionMs: number): number {
       }
     }
 
-    if (Blurring_LastLine === null && (focusLineIndex >= 0 || lastStartedIndex >= 0)) {
+    if (state.blurringLastLine === null && (focusLineIndex >= 0 || lastStartedIndex >= 0)) {
       const target = focusLineIndex >= 0 ? focusLineIndex : lastStartedIndex;
       applyBlur(arr, target, BlurMultiplier, ProcessedPosition);
-      Blurring_LastLine = target;
+      state.blurringLastLine = target;
     }
-  } else if (CurrentLyricsType === 'Line') {
-    const arr = LyricsObject.Types.Line.Lines;
+  } else if (type === 'Line') {
+    const arr = store.Types.Line.Lines;
 
     for (let index = 0; index < arr.length; index++) {
       const line = arr[index];
@@ -1116,9 +1163,9 @@ export function Animate(positionMs: number): number {
       if (lineState === 'Active') focusLineIndex = index;
 
       if (lineState === 'Active') {
-        if (Blurring_LastLine !== index) {
+        if (state.blurringLastLine !== index) {
           applyBlur(arr, index, BlurMultiplier, ProcessedPosition);
-          Blurring_LastLine = index;
+          state.blurringLastLine = index;
         }
         setClass(line.HTMLElement, 'Active', true);
         setClass(line.HTMLElement, 'NotSung', false);
@@ -1174,13 +1221,16 @@ export function Animate(positionMs: number): number {
       }
     }
 
-    if (Blurring_LastLine === null && (focusLineIndex >= 0 || lastStartedIndex >= 0)) {
+    if (state.blurringLastLine === null && (focusLineIndex >= 0 || lastStartedIndex >= 0)) {
       const target = focusLineIndex >= 0 ? focusLineIndex : lastStartedIndex;
       applyBlur(arr, target, BlurMultiplier, ProcessedPosition);
-      Blurring_LastLine = target;
+      state.blurringLastLine = target;
     }
   }
 
-  flushStyleBatch();
-  return focusLineIndex >= 0 ? focusLineIndex : lastStartedIndex;
+    flushStyleBatch();
+    return focusLineIndex >= 0 ? focusLineIndex : lastStartedIndex;
+  } finally {
+    activeState = prevState;
+  }
 }

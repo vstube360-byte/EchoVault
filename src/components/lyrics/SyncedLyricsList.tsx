@@ -4,11 +4,15 @@ import { getPlaybackTimeSnapshot, subscribePlaybackTime } from '../../utils/back
 import {
   bindRenderedLinesToLyricsObject,
   ClearLyricsContentArrays,
+  createLyricsStore,
+  LyricsStore,
   SpicyTrackLineMeta,
 } from '../../utils/lyrics/spicy/lyrics';
 import { Lyrics } from '../../utils/lyrics/spicy/Animator/Main';
 import {
   clearSpicyAnimatorCaches,
+  createLyricsAnimatorState,
+  LyricsAnimatorState,
   setBlurringLastLine,
 } from '../../utils/lyrics/spicy/Animator/Lyrics/LyricsAnimator';
 import { IsLetterCapable } from '../../utils/lyrics/spicy/Animator/Shared';
@@ -371,7 +375,12 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     mediaTime: 0,
     perfNow: 0,
   });
+  const lyricsStoreRef = useRef<LyricsStore | null>(null);
+  if (!lyricsStoreRef.current) lyricsStoreRef.current = createLyricsStore();
+  const animatorStateRef = useRef<LyricsAnimatorState | null>(null);
+  if (!animatorStateRef.current) animatorStateRef.current = createLyricsAnimatorState();
   const lastFocusedEntryRef = useRef<number>(-1);
+  const [hasFocusLine, setHasFocusLine] = useState(false);
   const [isUserReading, setIsUserReading] = useState(false);
 
   const isPlain = lyric.syncMode === 'plain';
@@ -509,26 +518,29 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     setIsUserReading(reading);
   }, []);
 
-  // Bind rendered DOM elements into Spicy Lyrics' LyricsObject whenever track/lines/romanization changes
+  // Bind rendered DOM elements into this instance's isolated Spicy Lyrics store
   useEffect(() => {
+    const store = lyricsStoreRef.current!;
+    const animState = animatorStateRef.current!;
     entryRefs.current.length = entries.length;
-    clearSpicyAnimatorCaches();
-    bindRenderedLinesToLyricsObject(lyric, lineMetaList, entryRefs.current);
-    setBlurringLastLine(null);
+    clearSpicyAnimatorCaches(animState);
+    bindRenderedLinesToLyricsObject(lyric, lineMetaList, entryRefs.current, store);
+    setBlurringLastLine(null, animState);
 
     const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     const posMs = getEffectiveTimeMs(baseTime);
-    Lyrics.TimeSetter(posMs);
-    const focusIdx = Lyrics.Animate(posMs);
+    Lyrics.TimeSetter(posMs, store);
+    const focusIdx = Lyrics.Animate(posMs, store, animState);
     lastFocusedEntryRef.current = focusIdx;
+    setHasFocusLine(focusIdx >= 0);
 
     if (!isPlain && focusIdx >= 0 && Date.now() >= userScrollingUntilRef.current) {
       requestAnimationFrame(() => scrollEntryToFocus(focusIdx, true));
     }
 
     return () => {
-      ClearLyricsContentArrays();
-      clearSpicyAnimatorCaches();
+      ClearLyricsContentArrays(store);
+      clearSpicyAnimatorCaches(animState);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackId, lyric, lineMetaList, showRomanization]);
@@ -537,6 +549,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   useEffect(() => {
     cancelSmoothScroll();
     lastFocusedEntryRef.current = -1;
+    setHasFocusLine(false);
     userScrollingUntilRef.current = 0;
     activeManualScrollUntilRef.current = 0;
     scrollSpringRef.current.SetGoal(0, true);
@@ -555,15 +568,19 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   // Sync imperatively on store time updates (seeking while paused, initial load, offset change) — ZERO React re-renders
   useEffect(() => {
     if (isPlain) return;
+    const store = lyricsStoreRef.current!;
+    const animState = animatorStateRef.current!;
     const syncOnce = () => {
       if (performance.now() < activeManualScrollUntilRef.current) return;
       const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
       mediaClockRef.current = { mediaTime: baseTime, perfNow: performance.now() };
       const posMs = getEffectiveTimeMs(baseTime);
-      Lyrics.TimeSetter(posMs);
-      const focusIdx = Lyrics.Animate(posMs);
+      Lyrics.TimeSetter(posMs, store);
+      const focusIdx = Lyrics.Animate(posMs, store, animState);
       if (focusIdx >= 0 && focusIdx !== lastFocusedEntryRef.current) {
+        const hadFocus = lastFocusedEntryRef.current >= 0;
         lastFocusedEntryRef.current = focusIdx;
+        if (!hadFocus) setHasFocusLine(true);
         scrollEntryToFocus(focusIdx);
       }
     };
@@ -574,6 +591,8 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   // Primary 60/120fps Spicy Lyrics rAF animation loop with smooth media-clock interpolation
   useEffect(() => {
     if (!isPlaying || !audioRef?.current || isPlain) return;
+    const store = lyricsStoreRef.current!;
+    const animState = animatorStateRef.current!;
 
     const initEl = audioRef.current;
     mediaClockRef.current = {
@@ -598,10 +617,12 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         }
 
         const posMs = getEffectiveTimeMs(smoothTime);
-        Lyrics.TimeSetter(posMs);
-        const focusIdx = Lyrics.Animate(posMs);
+        Lyrics.TimeSetter(posMs, store);
+        const focusIdx = Lyrics.Animate(posMs, store, animState);
         if (focusIdx >= 0 && focusIdx !== lastFocusedEntryRef.current) {
+          const hadFocus = lastFocusedEntryRef.current >= 0;
           lastFocusedEntryRef.current = focusIdx;
+          if (!hadFocus) setHasFocusLine(true);
           scrollEntryToFocus(focusIdx);
         }
       }
@@ -708,7 +729,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         compact ? 'mt-0' : 'mt-1'
       }`}
     >
-      {isUserReading && lastFocusedEntryRef.current >= 0 && !isPlain && (
+      {isUserReading && hasFocusLine && !isPlain && (
         <button
           type="button"
           onClick={snapBackToActiveLine}

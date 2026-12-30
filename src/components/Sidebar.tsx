@@ -4,9 +4,9 @@ import {
   Clock,
   Disc3,
   HardDrive,
-  Heart,
   Library,
   ListMusic,
+  ListPlus,
   Mic2,
   Music2,
   PanelLeftClose,
@@ -33,7 +33,7 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   activeSection: NavSection;
   trackCount: number;
-  favoriteCount: number;
+  playlistCount: number;
   trashCount: number;
   totalVaultBytes: number;
   activeTheme: ThemeId;
@@ -67,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onCollapseDesktop,
   activeSection,
   trackCount,
-  favoriteCount,
+  playlistCount,
   trashCount,
   totalVaultBytes,
   activeTheme,
@@ -96,8 +96,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'songs', label: 'Songs', icon: Music2, count: trackCount },
     { id: 'albums', label: 'Albums', icon: Disc3 },
     { id: 'artists', label: 'Artists', icon: Mic2 },
+    { id: 'playlists', label: 'Playlists', icon: ListPlus, count: playlistCount },
     { id: 'recent', label: 'Recently Added', icon: Clock },
-    { id: 'favorites', label: 'Favorites', icon: Heart, count: favoriteCount },
   ];
 
   const vaultItems: SidebarNavItem[] = [

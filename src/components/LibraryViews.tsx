@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowUpDown, ListX, Play, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Loader2, Play, Shuffle, Sparkles, Trash2 } from 'lucide-react';
 import {
   LyricRecord,
   NavSection,
+  PlaylistRecord,
   SortDirection,
   SortKey,
-  SpotifyLikedTrack,
   TrackRecord,
 } from '../types/music';
 import { formatBytes, formatTime } from '../utils/audioMetadata';
@@ -15,33 +15,33 @@ import { AlbumGroup, ArtistGroup } from './library/libraryTypes';
 import { TrackList } from './library/TrackList';
 import { AlbumsView } from './library/AlbumsView';
 import { ArtistsView } from './library/ArtistsView';
+import { PlaylistsView } from './library/PlaylistsView';
 import { RecycleBinView } from './library/RecycleBinView';
-import { MissingSpotifySongsView } from './library/MissingSpotifySongsView';
 
 interface LibraryViewsProps {
   section: NavSection;
   tracks: TrackRecord[];
   trashedTracks: TrackRecord[];
   lyricsMap: Record<string, LyricRecord>;
-  missingSpotifyTracks: SpotifyLikedTrack[];
-  spotifyTotalCount: number;
-  showNotAvailableOnly: boolean;
-  onToggleNotAvailable: () => void;
-  onTriggerImportLikedFile: () => void;
-  onNotify: (message: string) => void;
+  playlists: PlaylistRecord[];
   selectedAlbum: string | null;
   selectedArtist: string | null;
+  selectedPlaylistId: string | null;
   searchQuery: string;
   sortKey: SortKey;
   sortDir: SortDirection;
   shuffleSeed?: number;
   currentTrackId: string | null;
   isPlaying: boolean;
+  isOnline?: boolean;
+  wordUpgradeCandidateCount?: number;
+  isUpgradingWordSync?: boolean;
+  onUpgradeToWordSync?: () => void;
   onChangeSort: (key: SortKey) => void;
   onPlayTrack: (track: TrackRecord, contextQueue: TrackRecord[]) => void;
   onPlayCollection: (queue: TrackRecord[], shuffle?: boolean) => void;
-  onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onAddToPlaylist: (track: TrackRecord) => void;
   onRenameTrack: (track: TrackRecord) => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
@@ -51,6 +51,13 @@ interface LibraryViewsProps {
   onOpenSyncEditorForTrack: (track: TrackRecord) => void;
   onSelectAlbum: (albumName: string | null) => void;
   onSelectArtist: (artistName: string | null) => void;
+  onSelectPlaylist: (playlistId: string | null) => void;
+  onCreatePlaylist: (name: string) => void;
+  onRenamePlaylist: (playlistId: string, name: string) => void;
+  onDeletePlaylist: (playlistId: string) => void;
+  onToggleTrackInPlaylist: (playlistId: string, trackId: string) => void;
+  onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+  onReorderPlaylistTracks: (playlistId: string, fromIdx: number, toIdx: number) => void;
   onRestoreTrack: (trackId: string) => void;
   onPermanentDeleteTrack: (trackId: string) => void;
   onRestoreAllTrashed: () => void;
@@ -73,25 +80,25 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   tracks,
   trashedTracks,
   lyricsMap,
-  missingSpotifyTracks,
-  spotifyTotalCount,
-  showNotAvailableOnly,
-  onToggleNotAvailable,
-  onTriggerImportLikedFile,
-  onNotify,
+  playlists,
   selectedAlbum,
   selectedArtist,
+  selectedPlaylistId,
   searchQuery,
   sortKey,
   sortDir,
   shuffleSeed = 0,
   currentTrackId,
   isPlaying,
+  isOnline = true,
+  wordUpgradeCandidateCount = 0,
+  isUpgradingWordSync = false,
+  onUpgradeToWordSync,
   onChangeSort,
   onPlayTrack,
   onPlayCollection,
-  onToggleFavorite,
   onAddToQueue,
+  onAddToPlaylist,
   onRenameTrack,
   onDownloadTrack,
   onDeleteTrack,
@@ -101,6 +108,13 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onOpenSyncEditorForTrack,
   onSelectAlbum,
   onSelectArtist,
+  onSelectPlaylist,
+  onCreatePlaylist,
+  onRenamePlaylist,
+  onDeletePlaylist,
+  onToggleTrackInPlaylist,
+  onRemoveTrackFromPlaylist,
+  onReorderPlaylistTracks,
   onRestoreTrack,
   onPermanentDeleteTrack,
   onRestoreAllTrashed,
@@ -110,7 +124,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
 }) => {
   const [confirmRemoveAllLyrics, setConfirmRemoveAllLyrics] = useState(false);
 
-  const resetKey = `${section}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}`;
+  const resetKey = `${section}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}:${selectedPlaylistId ?? ''}`;
   useEffect(() => {
     setConfirmRemoveAllLyrics(false);
   }, [resetKey]);
@@ -118,10 +132,6 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   const filteredAndSortedTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list = [...tracks];
-
-    if (section === 'favorites') {
-      list = list.filter((t) => t.isFavorite);
-    }
 
     if (q) {
       list = list.filter(
@@ -165,7 +175,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   }, [tracks, section, searchQuery, sortKey, sortDir, shuffleSeed]);
 
   const albums = useMemo(() => {
-    const map = new Map<string, AlbumGroup>();
+    const map = new Map<string, AlbumGroup & { artistKeys: Set<string> }>();
     const q = searchQuery.trim().toLowerCase();
     for (const t of tracks) {
       if (
@@ -176,43 +186,58 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
       ) {
         continue;
       }
-      const existing = map.get(t.album);
+      const key = t.album.trim().toLowerCase();
+      const artistKey = t.artist.trim().toLowerCase();
+      const existing = map.get(key);
       if (existing) {
         existing.tracks.push(t);
+        existing.artistKeys.add(artistKey);
+        if (existing.artistKeys.size > 1) {
+          existing.artist = 'Various Artists';
+        }
         if (!existing.artworkUrl && t.artworkUrl) existing.artworkUrl = t.artworkUrl;
       } else {
-        map.set(t.album, {
+        map.set(key, {
           name: t.album,
           artist: t.artist,
           artworkUrl: t.artworkUrl,
           dominantColor: t.dominantColor,
           tracks: [t],
           year: t.year,
+          artistKeys: new Set([artistKey]),
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return Array.from(map.values())
+      .map(({ artistKeys: _unused, ...group }) => group)
+      .sort((a, b) => a.name.localeCompare(b.name));
   }, [tracks, searchQuery]);
 
   const artists = useMemo(() => {
     const map = new Map<string, ArtistGroup>();
     const q = searchQuery.trim().toLowerCase();
     for (const t of tracks) {
-      if (q && !t.artist.toLowerCase().includes(q) && !t.title.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !t.artist.toLowerCase().includes(q) &&
+        !t.title.toLowerCase().includes(q) &&
+        !t.album.toLowerCase().includes(q)
+      ) {
         continue;
       }
-      const existing = map.get(t.artist);
+      const key = t.artist.trim().toLowerCase();
+      const existing = map.get(key);
       if (existing) {
         existing.tracks.push(t);
-        existing.albums.add(t.album);
+        existing.albums.add(t.album.trim().toLowerCase());
         if (!existing.artworkUrl && t.artworkUrl) existing.artworkUrl = t.artworkUrl;
       } else {
-        map.set(t.artist, {
+        map.set(key, {
           name: t.artist,
           artworkUrl: t.artworkUrl,
           dominantColor: t.dominantColor,
           tracks: [t],
-          albums: new Set([t.album]),
+          albums: new Set([t.album.trim().toLowerCase()]),
         });
       }
     }
@@ -232,8 +257,8 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
       emptyHeading={options?.emptyHeading}
       emptySub={options?.emptySub}
       onPlayTrack={onPlayTrack}
-      onToggleFavorite={onToggleFavorite}
       onAddToQueue={onAddToQueue}
+      onAddToPlaylist={onAddToPlaylist}
       onRenameTrack={onRenameTrack}
       onDownloadTrack={onDownloadTrack}
       onDeleteTrack={onDeleteTrack}
@@ -269,6 +294,29 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
     );
   }
 
+  if (section === 'playlists') {
+    return (
+      <PlaylistsView
+        playlists={playlists}
+        tracks={tracks}
+        lyricsMap={lyricsMap}
+        selectedPlaylistId={selectedPlaylistId}
+        searchQuery={searchQuery}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        onSelectPlaylist={onSelectPlaylist}
+        onCreatePlaylist={onCreatePlaylist}
+        onRenamePlaylist={onRenamePlaylist}
+        onDeletePlaylist={onDeletePlaylist}
+        onToggleTrackInPlaylist={onToggleTrackInPlaylist}
+        onRemoveTrackFromPlaylist={onRemoveTrackFromPlaylist}
+        onReorderPlaylistTracks={onReorderPlaylistTracks}
+        onPlayTrack={onPlayTrack}
+        onPlayCollection={onPlayCollection}
+      />
+    );
+  }
+
   if (section === 'trash') {
     return (
       <RecycleBinView
@@ -282,12 +330,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
     );
   }
 
-  const heading =
-    section === 'favorites'
-      ? 'Favorites'
-      : section === 'recent'
-        ? 'Recently Added'
-        : 'Songs';
+  const heading = section === 'recent' ? 'Recently Added' : 'Songs';
 
   const totalSize = filteredAndSortedTracks.reduce((sum, t) => sum + t.fileSize, 0);
   const featuredTrack = filteredAndSortedTracks[0];
@@ -356,6 +399,27 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
             </p>
           </div>
 
+          {section === 'songs' && onUpgradeToWordSync && wordUpgradeCandidateCount > 0 && (
+            <button
+              type="button"
+              onClick={onUpgradeToWordSync}
+              disabled={!isOnline || isUpgradingWordSync}
+              className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-ev-accent/35 bg-ev-accent/12 px-3 py-1.5 text-xs font-medium text-ev-accent transition-colors hover:bg-ev-accent/20 disabled:opacity-45 whitespace-nowrap"
+              title="Scan line/plain synced songs for word-by-word lyrics"
+            >
+              {isUpgradingWordSync ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {isUpgradingWordSync
+                  ? 'Upgrading Lyrics...'
+                  : `Upgrade to Word (${wordUpgradeCandidateCount})`}
+              </span>
+            </button>
+          )}
+
           {section === 'songs' && Object.keys(lyricsMap).length > 0 && (
             !confirmRemoveAllLyrics ? (
               <button
@@ -398,15 +462,12 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
         {section !== 'recent' && (
           <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ev-border bg-ev-surface p-1">
             {SORT_OPTIONS.map((opt) => {
-              const active = !showNotAvailableOnly && sortKey === opt.key;
+              const active = sortKey === opt.key;
               return (
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => {
-                    if (showNotAvailableOnly) onToggleNotAvailable();
-                    onChangeSort(opt.key);
-                  }}
+                  onClick={() => onChangeSort(opt.key)}
                   title={
                     opt.key === 'shuffle'
                       ? 'Shuffle song list (click again to reshuffle)'
@@ -437,57 +498,16 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
                 </button>
               );
             })}
-
-            {section === 'songs' && (
-              <button
-                type="button"
-                onClick={onToggleNotAvailable}
-                className={`relative flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                  showNotAvailableOnly
-                    ? 'text-amber-300'
-                    : 'text-ev-muted hover:text-ev-text'
-                }`}
-              >
-                {showNotAvailableOnly && (
-                  <motion.span
-                    layoutId="library-sort-pill"
-                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="pointer-events-none absolute inset-0 rounded-lg bg-amber-500/15"
-                    aria-hidden="true"
-                  />
-                )}
-                <ListX className="relative z-10 h-3.5 w-3.5" />
-                <span className="relative z-10">
-                  Not Available{spotifyTotalCount > 0 ? ` (${missingSpotifyTracks.length})` : ''}
-                </span>
-              </button>
-            )}
           </div>
         )}
       </div>
 
-      {section === 'songs' && showNotAvailableOnly ? (
-        <MissingSpotifySongsView
-          missingSpotifyTracks={missingSpotifyTracks}
-          spotifyTotalCount={spotifyTotalCount}
-          searchQuery={searchQuery}
-          onTriggerImportLikedFile={onTriggerImportLikedFile}
-          onNotify={onNotify}
-        />
-      ) : (
-        renderTrackList(filteredAndSortedTracks, {
-          emptyHeading:
-            section === 'favorites'
-              ? 'No favorite tracks yet'
-              : searchQuery
-                ? `No results for "${searchQuery}"`
-                : 'Your offline vault is empty',
-          emptySub:
-            section === 'favorites'
-              ? 'Tap the heart on any song to save it here.'
-              : 'Import audio files to build your library.',
-        })
-      )}
+      {renderTrackList(filteredAndSortedTracks, {
+        emptyHeading: searchQuery
+          ? `No results for "${searchQuery}"`
+          : 'Your offline vault is empty',
+        emptySub: 'Import audio files to build your library.',
+      })}
     </div>
   );
 });

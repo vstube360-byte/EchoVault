@@ -82,6 +82,7 @@ export async function runWorkerFetchLyrics(
     preferredSource?: LyricsSourceId;
     sourceOnly?: boolean;
     preferWordLyrics?: boolean;
+    existingSyncMode?: 'word' | 'line' | 'plain';
   }
 ): Promise<{
   found: boolean;
@@ -91,6 +92,7 @@ export async function runWorkerFetchLyrics(
   sourceId: LyricsSourceId;
   triedSources: LyricsSourceId[];
   instrumental: boolean;
+  upgraded?: boolean;
   rateLimited?: boolean;
   retryAfterMs?: number;
 }> {
@@ -109,6 +111,7 @@ export async function runWorkerFetchLyrics(
       preferredSource: options?.preferredSource,
       sourceOnly: options?.sourceOnly,
       preferWordLyrics: options?.preferWordLyrics,
+      existingSyncMode: options?.existingSyncMode,
     });
   });
 
@@ -126,6 +129,7 @@ export async function runWorkerFetchLyrics(
     sourceId: response.sourceId,
     triedSources: response.triedSources,
     instrumental: response.instrumental,
+    upgraded: response.upgraded,
     rateLimited: response.rateLimited,
     retryAfterMs: response.retryAfterMs,
   };

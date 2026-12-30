@@ -184,13 +184,15 @@ export function useBeatWavePreloader({
 
               if (isMountedRef.current) {
                 waveReadyIdsRef.current = { ...waveReadyIdsRef.current, [nextTrack.id]: true };
+                setWaveReadyIds((prev) =>
+                  prev[nextTrack.id] ? prev : { ...prev, [nextTrack.id]: true }
+                );
                 updateWaveQueueState((prev) => ({
                   ...prev,
                   readyIds: { ...prev.readyIds, [nextTrack.id]: true },
                   statusMap: { ...prev.statusMap, [nextTrack.id]: 'ready' },
                 }));
                 if (currentTrackIdRef.current === nextTrack.id) {
-                  setWaveReadyIds((prev) => ({ ...prev, [nextTrack.id]: true }));
                   setCurrentWaveAnimation(anim);
                 }
               }

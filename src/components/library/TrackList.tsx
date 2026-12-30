@@ -5,8 +5,8 @@ import {
   Download,
   FileText,
   Globe,
-  Heart,
   Layers,
+  ListMusic,
   ListPlus,
   MoreHorizontal,
   Pause,
@@ -31,8 +31,8 @@ interface TrackListProps {
   emptyHeading?: string;
   emptySub?: string;
   onPlayTrack: (track: TrackRecord, contextQueue: TrackRecord[]) => void;
-  onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onAddToPlaylist?: (track: TrackRecord) => void;
   onRenameTrack: (track: TrackRecord) => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
@@ -52,8 +52,8 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
   emptyHeading,
   emptySub,
   onPlayTrack,
-  onToggleFavorite,
   onAddToQueue,
+  onAddToPlaylist,
   onRenameTrack,
   onDownloadTrack,
   onDeleteTrack,
@@ -227,28 +227,6 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
 
               <motion.button
                 type="button"
-                whileTap={{ scale: 0.84 }}
-                onClick={() => onToggleFavorite(track.id)}
-                className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-text"
-                aria-label={track.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-              >
-                <motion.span
-                  key={track.isFavorite ? 'fav' : 'unfav'}
-                  initial={track.isFavorite ? { scale: 0.7 } : false}
-                  animate={{ scale: 1 }}
-                  transition={{ type: 'spring', stiffness: 520, damping: 20 }}
-                  className="flex items-center justify-center"
-                >
-                  <Heart
-                    className={`h-4 w-4 transition-colors ${
-                      track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
-                    }`}
-                  />
-                </motion.span>
-              </motion.button>
-
-              <motion.button
-                type="button"
                 whileTap={{ scale: 0.86 }}
                 onClick={() => onDownloadTrack(track)}
                 className="hidden h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent sm:flex"
@@ -355,6 +333,20 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
                     <Plus className="h-4 w-4 text-ev-muted" />
                     Add to Queue
                   </button>
+                  {onAddToPlaylist && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onAddToPlaylist(openMenu.track);
+                        setOpenMenu(null);
+                      }}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                    >
+                      <ListMusic className="h-4 w-4 text-ev-accent" />
+                      Add to Playlist
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

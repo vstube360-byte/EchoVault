@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Heart,
   Maximize,
   Minimize,
   Pause,
@@ -41,7 +40,6 @@ interface FullscreenLyricsOverlayProps {
   onPrev: () => void;
   onNext: () => void;
   onSeek: (time: number) => void;
-  onToggleFavorite: (trackId: string) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
   onFetchOnlineLyrics: (
     track: TrackRecord,
@@ -108,7 +106,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
   onPrev,
   onNext,
   onSeek,
-  onToggleFavorite,
   onImportLyricFile,
   onFetchOnlineLyrics,
   onUpdateOffset,
@@ -325,19 +322,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
             <div className="mt-2 flex items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={() => onToggleFavorite(track.id)}
-                className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-                aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
-              >
-                <Heart
-                  className={`h-4 w-4 ${
-                    track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
-                  }`}
-                />
-              </button>
-
-              <button
-                type="button"
                 onClick={onPrev}
                 className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/10"
                 aria-label="Previous track"
@@ -366,8 +350,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
               >
                 <SkipForward className="h-5 w-5 fill-current" />
               </button>
-
-              <div className="h-11 w-11" aria-hidden="true" />
             </div>
           </footer>
         </motion.div>

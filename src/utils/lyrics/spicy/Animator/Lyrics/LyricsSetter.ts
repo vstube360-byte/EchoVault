@@ -2,13 +2,17 @@
 // Only line Status is read by scrolling/focus helpers; words and letters are
 // animated straight from their times, so they carry no status.
 
-import { CurrentLyricsType, LyricsObject } from '../../lyrics';
+import { defaultLyricsStore, LyricsStore } from '../../lyrics';
 import { timeOffset } from '../Shared';
 
-export function TimeSetter(PreCurrentPosition: number): void {
+export function TimeSetter(
+  PreCurrentPosition: number,
+  store: LyricsStore = defaultLyricsStore
+): void {
   const CurrentPosition = PreCurrentPosition + timeOffset;
-  if (CurrentLyricsType !== 'Syllable' && CurrentLyricsType !== 'Line') return;
-  const lines = LyricsObject.Types[CurrentLyricsType].Lines;
+  const type = store.CurrentLyricsType;
+  if (type !== 'Syllable' && type !== 'Line') return;
+  const lines = store.Types[type].Lines;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (CurrentPosition < line.StartTime) line.Status = 'NotSung';

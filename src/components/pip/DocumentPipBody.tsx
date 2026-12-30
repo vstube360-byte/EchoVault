@@ -39,6 +39,40 @@ export interface DocumentPipBodyProps {
   onExpandFullscreen: () => void;
 }
 
+const PipScrubber: React.FC<{
+  duration: number;
+  onSeek: (time: number) => void;
+}> = ({ duration, onSeek }) => {
+  const storeTime = usePlaybackTime();
+  const progressPct = duration > 0 ? Math.min(100, (storeTime / duration) * 100) : 0;
+  return (
+    <div className="flex items-center gap-2">
+      <span className="font-mono-tabular w-9 text-[10.5px] text-white/60">
+        {formatTime(storeTime)}
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, duration)}
+        step={0.1}
+        value={Math.min(storeTime, duration || 1)}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        aria-label="Seek track"
+        className="ev-slider h-5 flex-1"
+        style={{
+          backgroundImage: `linear-gradient(to right, #FFFFFF 0%, #FFFFFF ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
+          backgroundSize: '100% 4px',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }}
+      />
+      <span className="font-mono-tabular w-9 text-right text-[10.5px] text-white/60">
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+};
+
 export const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
   track,
   lyric,
@@ -55,7 +89,6 @@ export const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
   onCycleRepeat,
   onExpandFullscreen,
 }) => {
-  const storeTime = usePlaybackTime();
   const structuredLyric = useMemo(
     () => (lyric ? ensureStructuredLyricRecord(lyric) : null),
     [lyric]
@@ -83,8 +116,6 @@ export const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
       </div>
     );
   }
-
-  const progressPct = duration > 0 ? Math.min(100, (storeTime / duration) * 100) : 0;
 
   return (
     <div className="ev-cinema-surface relative flex h-screen w-screen flex-col justify-between overflow-hidden bg-[#090A0D] text-white select-none">
@@ -184,30 +215,7 @@ export const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
 
       {/* Bottom Transport Controls */}
       <footer className="relative z-10 border-t border-white/10 bg-black/26 px-3.5 pb-3 pt-2">
-        <div className="flex items-center gap-2">
-          <span className="font-mono-tabular w-9 text-[10.5px] text-white/60">
-            {formatTime(storeTime)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(1, duration)}
-            step={0.1}
-            value={Math.min(storeTime, duration || 1)}
-            onChange={(e) => onSeek(parseFloat(e.target.value))}
-            aria-label="Seek track"
-            className="ev-slider h-5 flex-1"
-            style={{
-              backgroundImage: `linear-gradient(to right, #FFFFFF 0%, #FFFFFF ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
-              backgroundSize: '100% 4px',
-              backgroundRepeat: 'no-repeat',
-              backgroundPosition: 'center',
-            }}
-          />
-          <span className="font-mono-tabular w-9 text-right text-[10.5px] text-white/60">
-            {formatTime(duration)}
-          </span>
-        </div>
+        <PipScrubber duration={duration} onSeek={onSeek} />
 
         <div className="mt-1 flex items-center justify-center gap-2.5">
           <button

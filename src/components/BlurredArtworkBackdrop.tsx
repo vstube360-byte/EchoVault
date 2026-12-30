@@ -11,6 +11,16 @@ interface BlurredArtworkBackdropProps {
   className?: string;
 }
 
+function shortArtworkKey(url: string): string {
+  let hash = 2166136261;
+  const step = url.length > 512 ? Math.floor(url.length / 256) : 1;
+  for (let i = 0; i < url.length; i += step) {
+    hash ^= url.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `blur-${url.length}-${(hash >>> 0).toString(36)}`;
+}
+
 /**
  * GPU-composited, extremely blurred album-artwork theme layer.
  * Kept strictly in a pointer-events-none sibling container behind scrollable lyrics
@@ -29,6 +39,7 @@ export const BlurredArtworkBackdrop: React.FC<BlurredArtworkBackdropProps> = Rea
   const deep = palette?.artDeep || 'var(--ev-bg)';
 
   const blurPx = intensity === 'stage' ? 36 : 28;
+  const imgKey = artworkUrl ? shortArtworkKey(artworkUrl) : '';
 
   return (
     <div
@@ -51,7 +62,7 @@ export const BlurredArtworkBackdrop: React.FC<BlurredArtworkBackdropProps> = Rea
       {/* Single lightweight GPU-promoted blurred album cover layer */}
       {artworkUrl && (
         <img
-          key={`blur-a-${artworkUrl}`}
+          key={imgKey}
           src={artworkUrl}
           alt=""
           referrerPolicy="no-referrer"

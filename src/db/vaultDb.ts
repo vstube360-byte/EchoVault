@@ -2,7 +2,7 @@ import {
   AudioBlobRecord,
   BeatAnimationTrack,
   LyricRecord,
-  SpotifyLikedTrack,
+  PlaylistRecord,
   StorageBreakdown,
   TrackRecord,
 } from '../types/music';
@@ -15,7 +15,7 @@ const STORE_AUDIO = 'audioBlobs';
 const STORE_LYRICS = 'lyrics';
 const STORE_PLAYLISTS = 'playlists';
 const STORE_META = 'meta';
-const STORE_SPOTIFY = 'spotifyLiked';
+const STORE_SPOTIFY = 'spotifyLiked'; // kept in onupgradeneeded only for migration compatibility
 const STORE_BEAT_ANIMATIONS = 'beatAnimations';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -54,8 +54,22 @@ function openVaultDb(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('Failed to open IndexedDB'));
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB upgrade blocked by another open tab'));
+    };
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error ?? new Error('Failed to open IndexedDB'));
+    };
   });
 
   return dbPromise;
@@ -113,6 +127,31 @@ export async function setMetaFlag(key: string, value: string | boolean | number)
   await runTx([STORE_META], 'readwrite', (tx) => tx.objectStore(STORE_META).put({ key, value }));
 }
 
+export async function deleteMetaFlag(key: string): Promise<void> {
+  await runTx([STORE_META], 'readwrite', (tx) => tx.objectStore(STORE_META).delete(key));
+}
+
+export async function getCachedMetaJson<T>(key: string): Promise<T | null> {
+  const rec = await runTx<{ key: string; value: string } | undefined>(
+    [STORE_META],
+    'readonly',
+    (tx) => tx.objectStore(STORE_META).get(key)
+  );
+  if (!rec || typeof rec.value !== 'string') return null;
+  try {
+    return JSON.parse(rec.value) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function setCachedMetaJson<T>(key: string, data: T): Promise<void> {
+  const value = JSON.stringify(data);
+  await runTx([STORE_META], 'readwrite', (tx) =>
+    tx.objectStore(STORE_META).put({ key, value })
+  );
+}
+
 export async function getAllTracks(): Promise<TrackRecord[]> {
   return runTx<TrackRecord[]>([STORE_TRACKS], 'readonly', (tx) =>
     tx.objectStore(STORE_TRACKS).getAll()
@@ -142,15 +181,38 @@ export async function getAudioBlob(trackId: string): Promise<Blob | null> {
   return rec?.blob ?? null;
 }
 
+export async function getAllAudioBlobIds(): Promise<Set<string>> {
+  const keys = await runTx<IDBValidKey[]>([STORE_AUDIO], 'readonly', (tx) =>
+    tx.objectStore(STORE_AUDIO).getAllKeys()
+  );
+  return new Set(keys.map(String));
+}
+
 export async function deleteTrack(trackId: string): Promise<void> {
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS],
     'readwrite',
     (tx) => {
       tx.objectStore(STORE_TRACKS).delete(trackId);
       tx.objectStore(STORE_AUDIO).delete(trackId);
       tx.objectStore(STORE_LYRICS).delete(trackId);
       tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
+
+      // Remove deleted track from any custom playlists
+      const playlistStore = tx.objectStore(STORE_PLAYLISTS);
+      const req = playlistStore.getAll();
+      req.addEventListener('success', () => {
+        const all = (req.result as PlaylistRecord[]) || [];
+        for (const pl of all) {
+          if (pl.trackIds.includes(trackId)) {
+            playlistStore.put({
+              ...pl,
+              trackIds: pl.trackIds.filter((id) => id !== trackId),
+              updatedAt: Date.now(),
+            });
+          }
+        }
+      });
     }
   );
 }
@@ -210,17 +272,19 @@ export async function restoreAllTrashedTracks(): Promise<number> {
 export async function emptyRecycleBin(): Promise<string[]> {
   const deletedIds: string[] = [];
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS],
     'readwrite',
     (tx) => {
       const trackStore = tx.objectStore(STORE_TRACKS);
       const audioStore = tx.objectStore(STORE_AUDIO);
       const lyricStore = tx.objectStore(STORE_LYRICS);
       const beatStore = tx.objectStore(STORE_BEAT_ANIMATIONS);
+      const playlistStore = tx.objectStore(STORE_PLAYLISTS);
 
       const req = trackStore.getAll();
       req.addEventListener('success', () => {
         const all = (req.result as TrackRecord[]) || [];
+        const trashedSet = new Set<string>();
         for (const item of all) {
           if (item.deletedAt) {
             trackStore.delete(item.id);
@@ -228,7 +292,20 @@ export async function emptyRecycleBin(): Promise<string[]> {
             lyricStore.delete(item.id);
             beatStore.delete(item.id);
             deletedIds.push(item.id);
+            trashedSet.add(item.id);
           }
+        }
+        if (trashedSet.size > 0) {
+          const plReq = playlistStore.getAll();
+          plReq.addEventListener('success', () => {
+            const pls = (plReq.result as PlaylistRecord[]) || [];
+            for (const pl of pls) {
+              const filtered = pl.trackIds.filter((id) => !trashedSet.has(id));
+              if (filtered.length !== pl.trackIds.length) {
+                playlistStore.put({ ...pl, trackIds: filtered, updatedAt: Date.now() });
+              }
+            }
+          });
         }
       });
     }
@@ -252,6 +329,25 @@ export async function deleteLyric(trackId: string): Promise<void> {
 
 export async function clearAllLyrics(): Promise<void> {
   await runTx([STORE_LYRICS], 'readwrite', (tx) => tx.objectStore(STORE_LYRICS).clear());
+}
+
+export async function getAllPlaylists(): Promise<PlaylistRecord[]> {
+  const list = await runTx<PlaylistRecord[]>([STORE_PLAYLISTS], 'readonly', (tx) =>
+    tx.objectStore(STORE_PLAYLISTS).getAll()
+  );
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function savePlaylist(playlist: PlaylistRecord): Promise<void> {
+  await runTx([STORE_PLAYLISTS], 'readwrite', (tx) =>
+    tx.objectStore(STORE_PLAYLISTS).put(playlist)
+  );
+}
+
+export async function deletePlaylist(playlistId: string): Promise<void> {
+  await runTx([STORE_PLAYLISTS], 'readwrite', (tx) =>
+    tx.objectStore(STORE_PLAYLISTS).delete(playlistId)
+  );
 }
 
 export async function getAllBeatAnimationIds(): Promise<string[]> {
@@ -278,28 +374,6 @@ export async function deleteBeatAnimation(trackId: string): Promise<void> {
   );
 }
 
-export async function getAllSpotifyLikedTracks(): Promise<SpotifyLikedTrack[]> {
-  return runTx<SpotifyLikedTrack[]>([STORE_SPOTIFY], 'readonly', (tx) =>
-    tx.objectStore(STORE_SPOTIFY).getAll()
-  );
-}
-
-export async function replaceSpotifyLikedTracks(tracks: SpotifyLikedTrack[]): Promise<void> {
-  await runTx([STORE_SPOTIFY], 'readwrite', (tx) => {
-    const store = tx.objectStore(STORE_SPOTIFY);
-    const clearReq = store.clear();
-    clearReq.addEventListener('success', () => {
-      for (const item of tracks) {
-        store.put(item);
-      }
-    });
-  });
-}
-
-export async function clearSpotifyLikedTracks(): Promise<void> {
-  await runTx([STORE_SPOTIFY], 'readwrite', (tx) => tx.objectStore(STORE_SPOTIFY).clear());
-}
-
 const PREBUILT_DEMO_TRACK_IDS = new Set([
   'demo_amber_solstice',
   'demo_midnight_tram',
@@ -309,7 +383,7 @@ const PREBUILT_DEMO_TRACK_IDS = new Set([
 
 /**
  * Removes any pre-built demo songs from IndexedDB
- * without affecting user-imported tracks or Spotify lists.
+ * without affecting user-imported tracks or playlists.
  */
 export async function purgePrebuiltDemoLibrary(): Promise<void> {
   const alreadyPurged = await getMetaFlag('prebuilt_purged_v1');
@@ -341,9 +415,15 @@ export async function clearAllVaultData(): Promise<void> {
 }
 
 export async function getStorageBreakdown(): Promise<StorageBreakdown> {
-  const [tracks, lyrics] = await Promise.all([
+  const [tracks, lyrics, beatAnimations, metaRecords] = await Promise.all([
     getAllTracks(),
     getAllLyrics(),
+    runTx<BeatAnimationTrack[]>([STORE_BEAT_ANIMATIONS], 'readonly', (tx) =>
+      tx.objectStore(STORE_BEAT_ANIMATIONS).getAll()
+    ).catch(() => [] as BeatAnimationTrack[]),
+    runTx<Array<{ key: string; value: unknown }>>([STORE_META], 'readonly', (tx) =>
+      tx.objectStore(STORE_META).getAll()
+    ).catch(() => [] as Array<{ key: string; value: unknown }>),
   ]);
 
   let audioBytes = 0;
@@ -358,8 +438,23 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
     lyricsBytes += l.rawSize || new Blob([JSON.stringify(l.lines)]).size;
   }
 
+  let beatAnimationBytes = 0;
+  for (const anim of beatAnimations) {
+    beatAnimationBytes += anim.data?.byteLength || 0;
+  }
+
+  let cacheBytes = 0;
+  const encoder = new TextEncoder();
+  for (const rec of metaRecords) {
+    if (typeof rec?.key === 'string' && rec.key.startsWith('lyric_candidates_v1::') && typeof rec.value === 'string') {
+      cacheBytes += encoder.encode(rec.value).byteLength;
+    }
+  }
+
   const metadataBytes =
-    new Blob([JSON.stringify(tracks.map((t) => ({ ...t, artworkUrl: undefined })))]).size;
+    new Blob([JSON.stringify(tracks.map((t) => ({ ...t, artworkUrl: undefined })))]).size +
+    beatAnimationBytes +
+    cacheBytes;
 
   let browserUsage: number | undefined;
   let browserQuota: number | undefined;

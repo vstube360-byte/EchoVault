@@ -6,6 +6,7 @@ import { getPlaybackTimeSnapshot } from '../utils/backgroundStore';
 interface UseKeyboardShortcutsOptions {
   currentTrack: TrackRecord | null;
   syncEditorTrack: TrackRecord | null;
+  hasBlockingModal?: boolean;
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -14,13 +15,16 @@ interface UseKeyboardShortcutsOptions {
   onSetVolume: React.Dispatch<React.SetStateAction<number>>;
   onSetFullscreenLyricsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onSetNowPlayingOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onSetVisualizerOpen?: React.Dispatch<React.SetStateAction<boolean>>;
   onSetSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onSetMobileMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onCloseModals?: () => void;
 }
 
 export function useKeyboardShortcuts({
   currentTrack,
   syncEditorTrack,
+  hasBlockingModal = false,
   onTogglePlay,
   onNext,
   onPrev,
@@ -29,16 +33,42 @@ export function useKeyboardShortcuts({
   onSetVolume,
   onSetFullscreenLyricsOpen,
   onSetNowPlayingOpen,
+  onSetVisualizerOpen,
   onSetSettingsOpen,
   onSetMobileMenuOpen,
+  onCloseModals,
 }: UseKeyboardShortcutsOptions) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        if (hasBlockingModal || syncEditorTrack !== null) {
+          onCloseModals?.();
+          return;
+        }
+        onSetSettingsOpen(false);
+        onSetFullscreenLyricsOpen(false);
+        onSetNowPlayingOpen(false);
+        onSetVisualizerOpen?.(false);
+        onSetMobileMenuOpen(false);
+        onCloseModals?.();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
       if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        syncEditorTrack !== null
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable ||
+        syncEditorTrack !== null ||
+        hasBlockingModal
       ) {
+        return;
+      }
+
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
         return;
       }
 
@@ -48,7 +78,13 @@ export function useKeyboardShortcuts({
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         if (e.shiftKey) onNext();
-        else onSeek(getPlaybackTimeSnapshot() + 5);
+        else {
+          const maxDur =
+            currentTrack && Number.isFinite(currentTrack.duration) && currentTrack.duration > 0
+              ? currentTrack.duration
+              : Infinity;
+          onSeek(Math.min(maxDur, getPlaybackTimeSnapshot() + 5));
+        }
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         if (e.shiftKey) onPrev();
@@ -66,11 +102,6 @@ export function useKeyboardShortcuts({
         onSetFullscreenLyricsOpen((v) => !v);
       } else if (e.code === 'KeyF' && currentTrack) {
         onSetNowPlayingOpen((v) => !v);
-      } else if (e.code === 'Escape') {
-        onSetSettingsOpen(false);
-        onSetFullscreenLyricsOpen(false);
-        onSetNowPlayingOpen(false);
-        onSetMobileMenuOpen(false);
       }
     };
 
@@ -83,11 +114,14 @@ export function useKeyboardShortcuts({
     onSeek,
     currentTrack,
     syncEditorTrack,
+    hasBlockingModal,
     onSetIsMuted,
     onSetVolume,
     onSetFullscreenLyricsOpen,
     onSetNowPlayingOpen,
+    onSetVisualizerOpen,
     onSetSettingsOpen,
     onSetMobileMenuOpen,
+    onCloseModals,
   ]);
 }

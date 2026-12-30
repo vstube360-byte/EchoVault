@@ -79,6 +79,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
 
     const activeModeRef = useRef<SystemPipMode>('none');
     const programmaticVideoOpRef = useRef(false);
+    const opResetTimerRef = useRef<number | null>(null);
     const pauseGuardTimerRef = useRef<number | null>(null);
 
     // Keep latest props in refs so the canvas render loop runs zero-allocation without restarting
@@ -161,7 +162,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
           drawCanvasFrame();
           timerId = window.setInterval(() => {
             if (!stopped) drawCanvasFrame();
-          }, 33);
+          }, 500);
         } else {
           const tick = (now: number) => {
             if (stopped) return;
@@ -192,24 +193,40 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       const video = videoRef.current;
       if (!video) return;
 
+      if (opResetTimerRef.current !== null) {
+        window.clearTimeout(opResetTimerRef.current);
+        opResetTimerRef.current = null;
+      }
+
+      const scheduleOpReset = () => {
+        if (opResetTimerRef.current !== null) {
+          window.clearTimeout(opResetTimerRef.current);
+        }
+        opResetTimerRef.current = window.setTimeout(() => {
+          opResetTimerRef.current = null;
+          programmaticVideoOpRef.current = false;
+        }, 80);
+      };
+
       if (isPlaying && video.paused) {
         programmaticVideoOpRef.current = true;
         video
           .play()
           .catch(() => {})
-          .finally(() => {
-            window.setTimeout(() => {
-              programmaticVideoOpRef.current = false;
-            }, 80);
-          });
+          .finally(scheduleOpReset);
       } else if (!isPlaying && !video.paused) {
         programmaticVideoOpRef.current = true;
         video.pause();
-        window.setTimeout(() => {
-          programmaticVideoOpRef.current = false;
-        }, 80);
+        scheduleOpReset();
       }
       drawCanvasFrame();
+
+      return () => {
+        if (opResetTimerRef.current !== null) {
+          window.clearTimeout(opResetTimerRef.current);
+          opResetTimerRef.current = null;
+        }
+      };
     }, [activeMode, isPlaying, drawCanvasFrame]);
 
     // Immediately repaint frame on track / lyric change during Video PiP
@@ -440,6 +457,11 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       return () => {
         if (pauseGuardTimerRef.current !== null) {
           window.clearTimeout(pauseGuardTimerRef.current);
+          pauseGuardTimerRef.current = null;
+        }
+        if (opResetTimerRef.current !== null) {
+          window.clearTimeout(opResetTimerRef.current);
+          opResetTimerRef.current = null;
         }
         if (streamRef.current) {
           streamRef.current.getTracks().forEach((t) => t.stop());

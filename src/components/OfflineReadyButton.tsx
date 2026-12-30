@@ -56,7 +56,7 @@ export const OfflineReadyButton: React.FC<OfflineReadyButtonProps> = ({
     if (!detailsOpen) return null;
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+        className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
         role="dialog"
         aria-modal="true"
         aria-labelledby="offline-bundle-title"

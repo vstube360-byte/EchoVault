@@ -117,18 +117,34 @@ export interface LyricsStatic {
 
 export type LyricsType = 'Syllable' | 'Line' | 'Static';
 
-export const LyricsObject = {
+export interface LyricsStore {
   Types: {
-    Syllable: {
-      Lines: [] as LyricsSyllable[],
+    Syllable: { Lines: LyricsSyllable[] };
+    Line: { Lines: LyricsLine[] };
+    Static: { Lines: LyricsStatic[] };
+  };
+  CurrentLyricsType: LyricsType | 'None';
+  CurrentLineLyricsObject: number;
+  LINE_SYNCED_CurrentLineLyricsObject: number;
+}
+
+export function createLyricsStore(): LyricsStore {
+  return {
+    Types: {
+      Syllable: { Lines: [] },
+      Line: { Lines: [] },
+      Static: { Lines: [] },
     },
-    Line: {
-      Lines: [] as LyricsLine[],
-    },
-    Static: {
-      Lines: [] as LyricsStatic[],
-    },
-  },
+    CurrentLyricsType: 'None',
+    CurrentLineLyricsObject: -1,
+    LINE_SYNCED_CurrentLineLyricsObject: -1,
+  };
+}
+
+export const defaultLyricsStore: LyricsStore = createLyricsStore();
+
+export const LyricsObject = {
+  Types: defaultLyricsStore.Types,
 };
 
 export let CurrentLyricsType: LyricsType | 'None' = 'None';
@@ -138,6 +154,7 @@ export let CurrentRendererStyle: 'bloom' | 'spring' = 'bloom';
 
 export function setCurrentLyricsType(type: LyricsType | 'None'): void {
   CurrentLyricsType = type;
+  defaultLyricsStore.CurrentLyricsType = type;
 }
 
 export function setCurrentRendererStyle(style: 'bloom' | 'spring'): void {
@@ -148,33 +165,44 @@ export function isBloomRenderer(): boolean {
   return CurrentRendererStyle === 'bloom';
 }
 
-export function SetWordArrayInAllLines(): void {
-  LyricsObject.Types.Syllable.Lines.forEach((_, i) => {
-    LyricsObject.Types.Syllable.Lines[i].Syllables = { Lead: [] };
+export function SetWordArrayInAllLines(store: LyricsStore = defaultLyricsStore): void {
+  store.Types.Syllable.Lines.forEach((_, i) => {
+    store.Types.Syllable.Lines[i].Syllables = { Lead: [] };
   });
 }
 
-export function SetWordArrayInCurentLine(): void {
-  CurrentLineLyricsObject = LyricsObject.Types.Syllable.Lines.length - 1;
-  if (CurrentLineLyricsObject >= 0) {
-    LyricsObject.Types.Syllable.Lines[CurrentLineLyricsObject].Syllables = { Lead: [] };
+export function SetWordArrayInCurentLine(store: LyricsStore = defaultLyricsStore): void {
+  const idx = store.Types.Syllable.Lines.length - 1;
+  store.CurrentLineLyricsObject = idx;
+  if (store === defaultLyricsStore) CurrentLineLyricsObject = idx;
+  if (idx >= 0) {
+    store.Types.Syllable.Lines[idx].Syllables = { Lead: [] };
   }
 }
 
-export function SetWordArrayInCurentLine_LINE_SYNCED(): void {
-  LINE_SYNCED_CurrentLineLyricsObject = LyricsObject.Types.Line.Lines.length - 1;
-  if (LINE_SYNCED_CurrentLineLyricsObject >= 0) {
-    LyricsObject.Types.Line.Lines[LINE_SYNCED_CurrentLineLyricsObject].Syllables = { Lead: [] };
+export function SetWordArrayInCurentLine_LINE_SYNCED(
+  store: LyricsStore = defaultLyricsStore
+): void {
+  const idx = store.Types.Line.Lines.length - 1;
+  store.LINE_SYNCED_CurrentLineLyricsObject = idx;
+  if (store === defaultLyricsStore) LINE_SYNCED_CurrentLineLyricsObject = idx;
+  if (idx >= 0) {
+    store.Types.Line.Lines[idx].Syllables = { Lead: [] };
   }
 }
 
-export function ClearLyricsContentArrays(): void {
-  LyricsObject.Types.Syllable.Lines = [];
-  LyricsObject.Types.Line.Lines = [];
-  LyricsObject.Types.Static.Lines = [];
-  CurrentLineLyricsObject = -1;
-  LINE_SYNCED_CurrentLineLyricsObject = -1;
-  CurrentLyricsType = 'None';
+export function ClearLyricsContentArrays(store: LyricsStore = defaultLyricsStore): void {
+  store.Types.Syllable.Lines = [];
+  store.Types.Line.Lines = [];
+  store.Types.Static.Lines = [];
+  store.CurrentLineLyricsObject = -1;
+  store.LINE_SYNCED_CurrentLineLyricsObject = -1;
+  store.CurrentLyricsType = 'None';
+  if (store === defaultLyricsStore) {
+    CurrentLineLyricsObject = -1;
+    LINE_SYNCED_CurrentLineLyricsObject = -1;
+    CurrentLyricsType = 'None';
+  }
 }
 
 export interface SpicyTrackLineMeta {
@@ -193,19 +221,21 @@ export interface SpicyTrackLineMeta {
 export function bindRenderedLinesToLyricsObject(
   lyric: LyricRecord,
   lineMetaList: SpicyTrackLineMeta[],
-  lineElements: Array<HTMLElement | null>
+  lineElements: Array<HTMLElement | null>,
+  store: LyricsStore = defaultLyricsStore
 ): LyricsType {
-  ClearLyricsContentArrays();
+  ClearLyricsContentArrays(store);
 
   const type: LyricsType =
     lyric.syncMode === 'word' ? 'Syllable' : lyric.syncMode === 'line' ? 'Line' : 'Static';
-  setCurrentLyricsType(type);
+  store.CurrentLyricsType = type;
+  if (store === defaultLyricsStore) setCurrentLyricsType(type);
 
   if (type === 'Static') {
     for (let i = 0; i < lineElements.length; i++) {
       const el = lineElements[i];
       if (!el) continue;
-      LyricsObject.Types.Static.Lines.push({ HTMLElement: el });
+      store.Types.Static.Lines.push({ HTMLElement: el });
     }
     return type;
   }
@@ -232,7 +262,7 @@ export function bindRenderedLinesToLyricsObject(
       });
 
       if (type === 'Syllable') {
-        LyricsObject.Types.Syllable.Lines.push({
+        store.Types.Syllable.Lines.push({
           HTMLElement: el,
           StartTime: meta.startTimeMs,
           EndTime: meta.endTimeMs,
@@ -242,7 +272,7 @@ export function bindRenderedLinesToLyricsObject(
           Syllables: { Lead: leads },
         });
       } else {
-        LyricsObject.Types.Line.Lines.push({
+        store.Types.Line.Lines.push({
           HTMLElement: el,
           StartTime: meta.startTimeMs,
           EndTime: meta.endTimeMs,
@@ -258,7 +288,7 @@ export function bindRenderedLinesToLyricsObject(
     if (type === 'Line') {
       const romEl = el.querySelector<HTMLElement>('[data-sl-rom-row="main"]') ?? undefined;
       const bgRomEl = el.querySelector<HTMLElement>('[data-sl-rom-row="bg"]') ?? undefined;
-      LyricsObject.Types.Line.Lines.push({
+      store.Types.Line.Lines.push({
         HTMLElement: el,
         StartTime: meta.startTimeMs,
         EndTime: meta.endTimeMs,
@@ -366,7 +396,7 @@ export function bindRenderedLinesToLyricsObject(
     const romWords = collectRomWords('[data-sl-rom-word="main"]');
     const bgRomWords = collectRomWords('[data-sl-rom-word="bg"]');
 
-    LyricsObject.Types.Syllable.Lines.push({
+    store.Types.Syllable.Lines.push({
       HTMLElement: el,
       StartTime: meta.startTimeMs,
       EndTime: meta.endTimeMs,

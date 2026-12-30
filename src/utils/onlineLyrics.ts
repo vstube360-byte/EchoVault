@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { deleteMetaFlag, getCachedMetaJson, setCachedMetaJson } from '../db/vaultDb';
 import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { parseLyricsFile } from './lyricsParser';
 import { enrichLyricRomanization } from './romanize';
@@ -214,6 +215,82 @@ export interface LyricsCandidatesResponse {
     duration?: number;
   };
   usedFallback?: boolean;
+  fromCache?: boolean;
+  cachedAt?: number;
+  rateLimited?: boolean;
+  rateLimitedSources?: LyricsSourceId[];
+}
+
+const CANDIDATES_CACHE_INDEX_KEY = 'lyric_candidates_index_v1';
+const CANDIDATES_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const CANDIDATES_CACHE_MAX_ENTRIES = 60;
+
+interface CachedCandidatesEntry {
+  response: LyricsCandidatesResponse;
+  cachedAt: number;
+}
+
+interface CandidatesCacheIndexItem {
+  key: string;
+  updatedAt: number;
+}
+
+function buildCandidatesCacheKey(title: string, artist: string): string {
+  const normTitle = title.toLowerCase().replace(/\s+/g, ' ').trim();
+  const normArtist = artist.toLowerCase().replace(/\s+/g, ' ').trim();
+  return `lyric_candidates_v1::${normTitle}::${normArtist}`;
+}
+
+async function readCachedCandidates(
+  key: string,
+  allowStaleOffline = false
+): Promise<CachedCandidatesEntry | null> {
+  try {
+    const entry = await getCachedMetaJson<CachedCandidatesEntry>(key);
+    if (!entry || !entry.response || !Array.isArray(entry.response.candidates)) return null;
+    if (entry.response.candidates.length === 0) return null;
+    const isFresh = Date.now() - (entry.cachedAt || 0) <= CANDIDATES_CACHE_TTL_MS;
+    if (isFresh || allowStaleOffline) return entry;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedCandidates(
+  key: string,
+  response: LyricsCandidatesResponse
+): Promise<void> {
+  if (!response.candidates || response.candidates.length === 0) return;
+  try {
+    const now = Date.now();
+    const stored: CachedCandidatesEntry = {
+      response: {
+        ...response,
+        fromCache: undefined,
+        cachedAt: now,
+      },
+      cachedAt: now,
+    };
+    await setCachedMetaJson(key, stored);
+
+    const prevIndex =
+      (await getCachedMetaJson<CandidatesCacheIndexItem[]>(CANDIDATES_CACHE_INDEX_KEY)) ?? [];
+    const nextIndex = [
+      { key, updatedAt: now },
+      ...prevIndex.filter((item) => item && item.key && item.key !== key),
+    ];
+
+    if (nextIndex.length > CANDIDATES_CACHE_MAX_ENTRIES) {
+      const evicted = nextIndex.splice(CANDIDATES_CACHE_MAX_ENTRIES);
+      for (const old of evicted) {
+        await deleteMetaFlag(old.key).catch(() => {});
+      }
+    }
+    await setCachedMetaJson(CANDIDATES_CACHE_INDEX_KEY, nextIndex);
+  } catch {
+    // Ignore IndexedDB quota/private mode errors gracefully
+  }
 }
 
 function cleanTextForDirectSearch(raw: string): string {
@@ -1096,7 +1173,7 @@ async function fetchDirectCorsCandidatesFallback(
 
 export async function fetchLyricsCandidatesForTrack(
   track: TrackRecord,
-  options?: { customTitle?: string; customArtist?: string }
+  options?: { customTitle?: string; customArtist?: string; forceRefresh?: boolean }
 ): Promise<LyricsCandidatesResponse> {
   const defaultMeta = extractCleanTitleArtist(track);
   const queryTitle = (options?.customTitle ?? defaultMeta.title).trim();
@@ -1109,6 +1186,37 @@ export async function fetchLyricsCandidatesForTrack(
       triedSources: ['lrclib', 'netease', 'kugou', 'lyricsovh'],
       sourceCounts: { lrclib: 0, netease: 0, kugou: 0, lyricsovh: 0 },
       query: { title: '', artist: queryArtist, duration: dur },
+    };
+  }
+
+  const cacheKey = buildCandidatesCacheKey(queryTitle, queryArtist);
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+
+  if (!options?.forceRefresh) {
+    const cached = await readCachedCandidates(cacheKey, isOffline);
+    if (cached) {
+      return {
+        ...cached.response,
+        fromCache: true,
+        cachedAt: cached.cachedAt,
+      };
+    }
+  }
+
+  if (isOffline) {
+    const stale = await readCachedCandidates(cacheKey, true);
+    if (stale) {
+      return {
+        ...stale.response,
+        fromCache: true,
+        cachedAt: stale.cachedAt,
+      };
+    }
+    return {
+      candidates: [],
+      triedSources: [],
+      sourceCounts: { lrclib: 0, netease: 0, kugou: 0, lyricsovh: 0 },
+      query: { title: queryTitle, artist: queryArtist, duration: dur },
     };
   }
 
@@ -1151,22 +1259,40 @@ export async function fetchLyricsCandidatesForTrack(
     needFallback = true;
   }
 
+  let finalResponse: LyricsCandidatesResponse;
   if (needFallback || !serverData) {
-    return fetchDirectCorsCandidatesFallback(queryTitle, queryArtist, dur);
+    finalResponse = await fetchDirectCorsCandidatesFallback(queryTitle, queryArtist, dur);
+  } else if (serverData.candidates.length === 0) {
+    // Merge direct browser CORS results if the server came back empty
+    const corsRescue = await fetchDirectCorsCandidatesFallback(queryTitle, queryArtist, dur);
+    finalResponse =
+      corsRescue.candidates.length > 0
+        ? {
+            ...corsRescue,
+            triedSources: serverData.triedSources,
+            rateLimited: serverData.rateLimited,
+            rateLimitedSources: serverData.rateLimitedSources,
+          }
+        : serverData;
+  } else {
+    finalResponse = serverData;
   }
 
-  // Merge direct browser CORS results if the server came back empty
-  if (serverData.candidates.length === 0) {
-    const corsRescue = await fetchDirectCorsCandidatesFallback(queryTitle, queryArtist, dur);
-    if (corsRescue.candidates.length > 0) {
+  if (finalResponse.candidates.length > 0) {
+    await writeCachedCandidates(cacheKey, finalResponse);
+  } else {
+    // Fall back to cached copy if network returned nothing
+    const cached = await readCachedCandidates(cacheKey, true);
+    if (cached) {
       return {
-        ...corsRescue,
-        triedSources: serverData.triedSources,
+        ...cached.response,
+        fromCache: true,
+        cachedAt: cached.cachedAt,
       };
     }
   }
 
-  return serverData;
+  return finalResponse;
 }
 
 export function getCandidateRawContent(

@@ -1,4 +1,4 @@
-import { getAudioBlob } from '../db/vaultDb';
+import { getAllAudioBlobIds, getAudioBlob } from '../db/vaultDb';
 import { TrackRecord } from '../types/music';
 
 const SHELL_CACHE_NAME = 'echovault-shell-v1';
@@ -83,6 +83,16 @@ export async function inspectOfflineStatus(tracks: TrackRecord[]): Promise<Offli
     }
   }
 
+  let cachedTracksCount = 0;
+  try {
+    const blobIds = await getAllAudioBlobIds();
+    for (const track of tracks) {
+      if (blobIds.has(track.id)) cachedTracksCount++;
+    }
+  } catch {
+    cachedTracksCount = 0;
+  }
+
   const isReady = (swActive || swControlling) && cachedShellAssets >= 3 && Boolean(meta?.lastSyncedAt);
 
   return {
@@ -90,7 +100,7 @@ export async function inspectOfflineStatus(tracks: TrackRecord[]): Promise<Offli
     swActive,
     swControlling,
     cachedShellAssets,
-    cachedTracksCount: tracks.length,
+    cachedTracksCount,
     totalTracksCount: tracks.length,
     persistedStorage,
     lastSyncedAt: meta?.lastSyncedAt ?? null,
@@ -212,7 +222,7 @@ async function cacheUrlList(
     await Promise.all(
       batch.map(async (url) => {
         try {
-          const response = await fetch(url, { credentials: 'same-origin', cache: 'reload' });
+          const response = await fetch(url, { credentials: 'same-origin', cache: 'default' });
           if (response.ok || response.type === 'opaque') {
             await cache.put(url, response.clone());
             saved++;

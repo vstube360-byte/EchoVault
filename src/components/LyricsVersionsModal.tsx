@@ -127,11 +127,17 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [usedFallback, setUsedFallback] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
+  const [rateLimitedSources, setRateLimitedSources] = useState<LyricsSourceId[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState(false);
   const [downloadedId, setDownloadedId] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
+  const trackRef = useRef(track);
+  trackRef.current = track;
+  const lastTrackIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -145,40 +151,65 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
   }, [onClose]);
 
   const runSearch = useCallback(
-    async (customTitle?: string, customArtist?: string) => {
+    async (
+      customTitle?: string,
+      customArtist?: string,
+      forceRefresh = false,
+      resetFilter = false
+    ) => {
+      const currentTrack = trackRef.current;
       const seq = ++reqSeqRef.current;
       setIsLoading(true);
       setError(null);
       setExpandedId(null);
 
       try {
-        const res = await fetchLyricsCandidatesForTrack(track, {
-          customTitle: customTitle ?? track.title,
+        const res = await fetchLyricsCandidatesForTrack(currentTrack, {
+          customTitle: customTitle ?? currentTrack.title,
           customArtist:
             customArtist ??
-            (/^unknown(\s+artist)?$/i.test(track.artist.trim()) ? '' : track.artist),
+            (/^unknown(\s+artist)?$/i.test(currentTrack.artist.trim()) ? '' : currentTrack.artist),
+          forceRefresh,
         });
         if (seq !== reqSeqRef.current) return;
         setCandidates(res.candidates);
         setSourceCounts(res.sourceCounts);
         setUsedFallback(Boolean(res.usedFallback));
-        setActiveFilter('all');
+        setFromCache(Boolean(res.fromCache));
+        setCachedAt(res.cachedAt ?? null);
+        setRateLimitedSources(res.rateLimitedSources ?? []);
+        if (resetFilter) {
+          setActiveFilter('all');
+        }
       } catch {
         if (seq !== reqSeqRef.current) return;
         setError('Could not load lyric versions. Check your connection and try again.');
         setCandidates([]);
+        setRateLimitedSources([]);
       } finally {
         if (seq === reqSeqRef.current) {
           setIsLoading(false);
         }
       }
     },
-    [track]
+    []
   );
 
   useEffect(() => {
-    void runSearch(track.title, /^unknown(\s+artist)?$/i.test(track.artist.trim()) ? '' : track.artist);
-  }, [track.id, runSearch, track.title, track.artist]);
+    const t = trackRef.current;
+    const isNewTrack = lastTrackIdRef.current !== track.id;
+    lastTrackIdRef.current = track.id;
+    if (isNewTrack) {
+      setSearchTitle(t.title);
+      setSearchArtist(/^unknown(\s+artist)?$/i.test(t.artist.trim()) ? '' : t.artist);
+    }
+    void runSearch(
+      t.title,
+      /^unknown(\s+artist)?$/i.test(t.artist.trim()) ? '' : t.artist,
+      false,
+      isNewTrack
+    );
+  }, [track.id, runSearch]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,10 +273,23 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
     if (currentLyric.sourceId !== candidate.sourceId) return false;
     const curMode = currentLyric.syncMode ?? 'plain';
     if (curMode !== candidate.syncMode) return false;
-    return currentLyric.lines.length > 0 && candidate.previewLines.length > 0
-      ? currentLyric.lines[0]?.text.trim().toLowerCase() ===
-          candidate.previewLines[0]?.trim().toLowerCase()
-      : false;
+    if (
+      candidate.duration &&
+      candidate.duration > 0 &&
+      track.duration > 0 &&
+      Math.abs(candidate.duration - track.duration) > 2
+    ) {
+      return false;
+    }
+    const normalizeLine = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const curLines = currentLyric.lines.map((l) => normalizeLine(l.text)).filter(Boolean);
+    const candPreview = candidate.previewLines.map((l) => normalizeLine(l)).filter(Boolean);
+    if (curLines.length === 0 || candPreview.length === 0) return false;
+    const checkCount = Math.min(3, curLines.length, candPreview.length);
+    for (let i = 0; i < checkCount; i++) {
+      if (curLines[i] !== candPreview[i]) return false;
+    }
+    return true;
   };
 
   const downloadCount = filteredCandidates.length;
@@ -256,7 +300,7 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -392,12 +436,44 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
                 </button>
               );
             })}
-            {usedFallback && !isLoading && (
-              <span className="ml-auto text-[11px] text-amber-300/85">
-                Direct browser sources used
-              </span>
+            {!isLoading && (
+              <div className="ml-auto flex items-center gap-2 text-[11px]">
+                {fromCache && (
+                  <span
+                    className="text-ev-muted"
+                    title={
+                      cachedAt
+                        ? `Cached offline on ${new Date(cachedAt).toLocaleDateString()}`
+                        : 'Loaded from offline cache'
+                    }
+                  >
+                    Offline cache
+                  </span>
+                )}
+                {usedFallback && !fromCache && (
+                  <span className="text-amber-300/85">Direct browser sources used</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void runSearch(searchTitle.trim() || track.title, searchArtist.trim(), true)}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-ev-border bg-ev-elevated px-2 py-0.5 text-[11px] font-medium text-ev-text transition-colors hover:bg-ev-hover"
+                  title="Fetch fresh versions from online sources"
+                >
+                  <RefreshCw className="h-3 w-3 text-ev-accent" />
+                  Refresh
+                </button>
+              </div>
             )}
           </div>
+          {!isLoading && rateLimitedSources.length > 0 && (
+            <p className="text-[11px] text-amber-300/90" role="status">
+              Some sources were temporarily rate-limited (
+              {rateLimitedSources
+                .map((id) => LYRICS_SOURCES.find((s) => s.id === id)?.label ?? id)
+                .join(', ')}
+              ). Wait a moment and tap Refresh to retry.
+            </p>
+          )}
         </div>
 
         {/* Results List */}

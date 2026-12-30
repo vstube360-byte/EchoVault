@@ -8,7 +8,6 @@ const LRCLIB_HEADERS = {
 const NETEASE_HEADERS = {
   Referer: 'https://music.163.com/',
   Origin: 'https://music.163.com',
-  'X-Real-IP': '118.88.88.88',
   'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
   Accept: 'application/json, text/plain, */*',
   'User-Agent':
@@ -2013,12 +2012,31 @@ export async function fetchLyricsCandidatesPayload(input: {
     }
   }
 
+  const rateLimitedBefore = new Set<ServerLyricsSourceId>();
+  for (const src of ORDERED_LYRICS_SOURCES) {
+    if (getProviderCooldownRemainingMs(src) > 0) {
+      rateLimitedBefore.add(src);
+    }
+  }
+
   const [lrclibRes, neteaseRes, kugouRes, ovhRes] = await Promise.allSettled([
-    fetchLrcLibCandidateList(queryTitle, queryArtist, trackDur),
-    fetchNetEaseCandidateList(queryTitle, queryArtist, trackDur),
-    fetchKugouCandidateList(queryTitle, queryArtist, trackDur),
-    fetchLyricsOvhCandidateList(queryTitle, queryArtist, trackDur),
+    rateLimitedBefore.has('lrclib')
+      ? Promise.resolve([] as LyricsCandidateItem[])
+      : fetchLrcLibCandidateList(queryTitle, queryArtist, trackDur),
+    rateLimitedBefore.has('netease')
+      ? Promise.resolve([] as LyricsCandidateItem[])
+      : fetchNetEaseCandidateList(queryTitle, queryArtist, trackDur),
+    rateLimitedBefore.has('kugou')
+      ? Promise.resolve([] as LyricsCandidateItem[])
+      : fetchKugouCandidateList(queryTitle, queryArtist, trackDur),
+    rateLimitedBefore.has('lyricsovh')
+      ? Promise.resolve([] as LyricsCandidateItem[])
+      : fetchLyricsOvhCandidateList(queryTitle, queryArtist, trackDur),
   ]);
+
+  const rateLimitedSources = ORDERED_LYRICS_SOURCES.filter(
+    (src) => rateLimitedBefore.has(src) || getProviderCooldownRemainingMs(src) > 0
+  );
 
   const candidates: LyricsCandidateItem[] = [
     ...(lrclibRes.status === 'fulfilled' ? lrclibRes.value : []),
@@ -2053,6 +2071,8 @@ export async function fetchLyricsCandidatesPayload(input: {
       candidates,
       triedSources: [...ORDERED_LYRICS_SOURCES],
       sourceCounts,
+      rateLimited: rateLimitedSources.length > 0,
+      rateLimitedSources,
       query: {
         title: queryTitle,
         artist: queryArtist,

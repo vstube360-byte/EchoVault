@@ -58,6 +58,11 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
   const preloadedRef = useRef<BeatAnimationTrack | null>(preloadedAnimation);
   preloadedRef.current = preloadedAnimation;
 
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const startLoopRef = useRef<(() => void) | null>(null);
+
   const activePalette = buildPalette(themeId, track.dominantColor, accentColorOverride);
 
   useEffect(() => {
@@ -215,8 +220,9 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
       const preloaded = preloadedRef.current;
       const audioEl = audioRef?.current;
 
+      const playing = isPlayingRef.current;
       const frame =
-        isPlaying && preloaded
+        playing && preloaded
           ? samplePreloadedAnimation(
               preloaded,
               audioEl ? audioEl.currentTime : 0,
@@ -226,7 +232,7 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
             )
           : sampleSyntheticVisualizerFrame(
               audioEl ? audioEl.currentTime : 0,
-              isPlaying,
+              playing,
               sampledBins,
               sampledWave
             );
@@ -330,7 +336,7 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
       beatWavePulse *= Math.pow(0.86, dtScale);
       drumTickAlpha *= Math.pow(0.86, dtScale);
       rotation +=
-        (isPlaying ? 0.002 + smoothOverall * 0.007 + smoothHigh * 0.004 : 0) * dtScale;
+        (playing ? 0.002 + smoothOverall * 0.007 + smoothHigh * 0.004 : 0) * dtScale;
 
       if (frame.hasLiveSignal) {
         const targetPeak = Math.max(0.24, smoothOverall * 1.15);
@@ -351,7 +357,7 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
           const contrasted = Math.max(0, (raw - 0.06) / 0.94);
           const freqLift = 0.88 + t * 0.72;
           target = Math.min(1.65, Math.pow(contrasted, 1.25) * freqLift * autoGain * beatBoost);
-        } else if (isPlaying) {
+        } else if (playing) {
           const lobe = Math.max(0, Math.sin(timeSec * 2.2 + i * 0.52));
           target = 0.04 + Math.pow(lobe, 2) * 0.14;
         }
@@ -400,7 +406,7 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
       ctx.fillStyle = 'rgba(244, 244, 245, 0.82)';
       for (let i = dust.length - 1; i >= 0; i--) {
         const d = dust[i];
-        if (isPlaying) {
+        if (playing) {
           d.dist += d.speed * dustSpeedBoost * dtScale;
           d.life += dtScale;
         }
@@ -452,7 +458,7 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
       // 4. Optional Tunnel Rings
       const activeMode = modeRef.current;
       if (activeMode === 'tunnel') {
-        if (isPlaying && Math.random() < 0.045 + smoothOverall * 0.09) {
+        if (playing && Math.random() < 0.045 + smoothOverall * 0.09) {
           tunnelRings.push({ radius: baseRadius * 0.94, alpha: 0.38, width: 1.1 });
         }
         for (let i = tunnelRings.length - 1; i >= 0; i--) {
@@ -551,34 +557,49 @@ export const CircularWaveStage: React.FC<CircularWaveStageProps> = React.memo(({
       ctx.stroke();
 
       if (
-        isPlaying ||
+        playing ||
         beatWaves.length > 0 ||
         tunnelRings.length > 0 ||
         drumStreaks.length > 0 ||
         opticalSplit > 0.02
       ) {
         rafId = window.requestAnimationFrame(drawLoop);
+      } else {
+        rafId = 0;
       }
     };
 
-    rafId = window.requestAnimationFrame(drawLoop);
+    const ensureRunning = () => {
+      if (!rafId) {
+        lastFrameAt = performance.now();
+        rafId = window.requestAnimationFrame(drawLoop);
+      }
+    };
+    startLoopRef.current = ensureRunning;
+    ensureRunning();
+
     return () => {
+      startLoopRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
       window.removeEventListener('resize', resize);
     };
   }, [
     isActive,
-    isPlaying,
     audioRef,
     track.dominantColor,
     track.id,
     themeId,
     accentColorOverride,
     maxStageSize,
-    preloadedAnimation,
     fpsBadgeRef,
   ]);
+
+  useEffect(() => {
+    if (isActive && isPlaying) {
+      startLoopRef.current?.();
+    }
+  }, [isActive, isPlaying]);
 
   return (
     <div

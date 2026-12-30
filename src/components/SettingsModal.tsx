@@ -24,19 +24,17 @@ interface SettingsModalProps {
   onToggleSkipLyricsSync: (trackId: string) => void;
   onTriggerImportAudio: () => void;
   onTriggerImportLyrics: () => void;
-  onTriggerImportLiked: () => void;
   zipBusyLabel?: string | null;
   onExportAllZip: () => void;
   onTriggerImportZip: () => void;
-  onOpenNotAvailableSongs: () => void;
-  spotifyTotalCount: number;
-  missingSpotifyCount: number;
-  showNotAvailableOnly: boolean;
   tracks: TrackRecord[];
   hasLyricsMap: Record<string, boolean>;
   isOnline: boolean;
+  wordUpgradeCandidateCount?: number;
+  isUpgradingWordSync?: boolean;
   onToggleLyricsQueuePause: () => void;
   onRetryMissingLyrics: () => void;
+  onUpgradeToWordSync?: () => void;
   onDeleteAllLyrics: () => void;
   onToggleWaveQueuePause: () => void;
   onRetryMissingWaves: () => void;
@@ -68,19 +66,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleSkipLyricsSync,
   onTriggerImportAudio,
   onTriggerImportLyrics,
-  onTriggerImportLiked,
   zipBusyLabel = null,
   onExportAllZip,
   onTriggerImportZip,
-  onOpenNotAvailableSongs,
-  spotifyTotalCount,
-  missingSpotifyCount,
-  showNotAvailableOnly,
   tracks,
   hasLyricsMap,
   isOnline,
+  wordUpgradeCandidateCount = 0,
+  isUpgradingWordSync = false,
   onToggleLyricsQueuePause,
   onRetryMissingLyrics,
+  onUpgradeToWordSync,
   onDeleteAllLyrics,
   onToggleWaveQueuePause,
   onRetryMissingWaves,
@@ -120,7 +116,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16 }}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-md sm:items-center sm:p-5"
+      className="fixed inset-0 z-[9997] flex items-end justify-center bg-black/65 p-0 backdrop-blur-md sm:items-center sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
@@ -176,16 +172,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <ImportExportSection
             libraryTrackCount={libraryTracks.length}
             zipBusyLabel={zipBusyLabel}
-            spotifyTotalCount={spotifyTotalCount}
-            missingSpotifyCount={missingSpotifyCount}
-            showNotAvailableOnly={showNotAvailableOnly}
             onClose={onClose}
             onTriggerImportAudio={onTriggerImportAudio}
             onTriggerImportLyrics={onTriggerImportLyrics}
-            onTriggerImportLiked={onTriggerImportLiked}
             onExportAllZip={onExportAllZip}
             onTriggerImportZip={onTriggerImportZip}
-            onOpenNotAvailableSongs={onOpenNotAvailableSongs}
           />
 
           <hr className="border-ev-border" />
@@ -195,8 +186,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             hasLyricsMap={hasLyricsMap}
             skippedLyricsSyncIds={skippedLyricsSyncIds}
             isOnline={isOnline}
+            wordUpgradeCandidateCount={wordUpgradeCandidateCount}
+            isUpgradingWordSync={isUpgradingWordSync}
             onToggleLyricsQueuePause={onToggleLyricsQueuePause}
             onRetryMissingLyrics={onRetryMissingLyrics}
+            onUpgradeToWordSync={onUpgradeToWordSync}
             onToggleWaveQueuePause={onToggleWaveQueuePause}
             onRetryMissingWaves={onRetryMissingWaves}
           />

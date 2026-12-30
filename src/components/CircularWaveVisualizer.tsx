@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Crown,
-  Heart,
   Loader2,
   Maximize2,
   MicVocal,
@@ -54,7 +53,6 @@ interface CircularWaveVisualizerProps {
   onPrev: () => void;
   onNext: () => void;
   onSeek: (time: number) => void;
-  onToggleFavorite: (trackId: string) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
   onFetchOnlineLyrics: (
     track: TrackRecord,
@@ -66,6 +64,57 @@ interface CircularWaveVisualizerProps {
   onOpenVersionsModal?: () => void;
   onOpenFullscreenLyrics: () => void;
 }
+
+const VISUAL_MODES: ReadonlyArray<{
+  id: VisualMode;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'drift', label: 'Drift', icon: Waves },
+  { id: 'crown', label: 'Crown', icon: Crown },
+  { id: 'tunnel', label: 'Tunnel', icon: Radio },
+];
+
+const VISUAL_THEMES: ReadonlyArray<{ id: VisualThemeId; label: string }> = [
+  { id: 'track', label: 'Artwork' },
+  { id: 'crimson', label: 'Blood' },
+  { id: 'mono', label: 'Obsidian' },
+  { id: 'violet', label: 'Dusk' },
+];
+
+const VisualizerScrubber: React.FC<{
+  duration: number;
+  onSeek: (time: number) => void;
+}> = ({ duration, onSeek }) => {
+  const currentTime = usePlaybackTime();
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  return (
+    <div className="flex items-center gap-3">
+      <span className="font-mono-tabular w-10 text-right text-[11px] text-white/70">
+        {formatTime(currentTime)}
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, duration)}
+        step={0.1}
+        value={Math.min(currentTime, duration || 1)}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        aria-label="Seek track"
+        style={{
+          backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
+          backgroundSize: '100% 4px',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }}
+        className="ev-slider h-5 flex-1 cursor-pointer"
+      />
+      <span className="font-mono-tabular w-10 text-[11px] text-white/70">
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+};
 
 export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = React.memo(({
   isOpen,
@@ -88,7 +137,6 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
   onPrev,
   onNext,
   onSeek,
-  onToggleFavorite,
   onImportLyricFile,
   onFetchOnlineLyrics,
   onUpdateOffset,
@@ -97,7 +145,6 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
   onOpenVersionsModal,
   onOpenFullscreenLyrics,
 }) => {
-  const currentTime = usePlaybackTime();
   const fpsBadgeRef = useRef<HTMLSpanElement | null>(null);
 
   const [visualMode, setVisualMode] = useState<VisualMode>('drift');
@@ -120,7 +167,49 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
 
   if (typeof document === 'undefined') return null;
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const renderModeAndThemeControls = (compactLayout: boolean) => (
+    <>
+      <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
+        {VISUAL_MODES.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setVisualMode(id)}
+            className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+              visualMode === id
+                ? 'bg-white text-black shadow'
+                : compactLayout
+                  ? 'text-white/80'
+                  : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            {!compactLayout && <Icon className="h-3.5 w-3.5" />}
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
+        {VISUAL_THEMES.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setThemeId(id)}
+            className={`flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              themeId === id
+                ? 'bg-white text-black shadow'
+                : compactLayout
+                  ? 'text-white/80'
+                  : 'text-white/80 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            {!compactLayout && <Sparkles className="h-3 w-3" />}
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
 
   return createPortal(
     <AnimatePresence>
@@ -169,54 +258,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
 
             {/* Mode + Theme + Combine Lyrics Controls */}
             <div className="hidden items-center gap-2 md:flex">
-              <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
-                {(
-                  [
-                    { id: 'drift', label: 'Drift', icon: Waves },
-                    { id: 'crown', label: 'Crown', icon: Crown },
-                    { id: 'tunnel', label: 'Tunnel', icon: Radio },
-                  ] as const
-                ).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setVisualMode(id)}
-                    className={`flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                      visualMode === id
-                        ? 'bg-white text-black shadow'
-                        : 'text-white/80 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
-                {(
-                  [
-                    { id: 'track', label: 'Artwork' },
-                    { id: 'crimson', label: 'Blood' },
-                    { id: 'mono', label: 'Obsidian' },
-                    { id: 'violet', label: 'Dusk' },
-                  ] as const
-                ).map(({ id, label }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setThemeId(id)}
-                    className={`flex min-h-[34px] cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      themeId === id
-                        ? 'bg-white text-black shadow'
-                        : 'text-white/80 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>{label}</span>
-                  </button>
-                ))}
-              </div>
+              {renderModeAndThemeControls(false)}
             </div>
 
             <div className="flex items-center gap-2">
@@ -323,47 +365,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
 
           {/* Mobile & Portrait iPad Mode + Theme Touch Switcher */}
           <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-center gap-2 px-4 pt-2 pb-1 md:hidden">
-            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
-              {(
-                [
-                  { id: 'drift', label: 'Drift' },
-                  { id: 'crown', label: 'Crown' },
-                  { id: 'tunnel', label: 'Tunnel' },
-                ] as const
-              ).map(({ id, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setVisualMode(id)}
-                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    visualMode === id ? 'bg-white text-black shadow' : 'text-white/80'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-black/25 p-1">
-              {(
-                [
-                  { id: 'track', label: 'Artwork' },
-                  { id: 'crimson', label: 'Blood' },
-                  { id: 'mono', label: 'Obsidian' },
-                  { id: 'violet', label: 'Dusk' },
-                ] as const
-              ).map(({ id, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setThemeId(id)}
-                  className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                    themeId === id ? 'bg-white text-black shadow' : 'text-white/80'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            {renderModeAndThemeControls(true)}
           </div>
 
           {/* Bottom Controls Strip */}
@@ -375,44 +377,9 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                   {track.artist} · {track.album}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(track.id)}
-                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/15 bg-black/25 text-white/85 transition hover:bg-white/15"
-                aria-label={track.isFavorite ? 'Remove favorite' : 'Mark favorite'}
-              >
-                <Heart
-                  className={`h-4 w-4 ${
-                    track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
-                  }`}
-                />
-              </button>
             </div>
 
-            <div className="flex items-center gap-3">
-              <span className="font-mono-tabular w-10 text-right text-[11px] text-white/70">
-                {formatTime(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, duration)}
-                step={0.1}
-                value={Math.min(currentTime, duration || 1)}
-                onChange={(e) => onSeek(parseFloat(e.target.value))}
-                aria-label="Seek track"
-                style={{
-                  backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
-                  backgroundSize: '100% 4px',
-                  backgroundRepeat: 'no-repeat',
-                  backgroundPosition: 'center',
-                }}
-                className="ev-slider h-5 flex-1 cursor-pointer"
-              />
-              <span className="font-mono-tabular w-10 text-[11px] text-white/70">
-                {formatTime(duration)}
-              </span>
-            </div>
+            <VisualizerScrubber duration={duration} onSeek={onSeek} />
 
             <div className="mt-2.5 flex items-center justify-center gap-4">
               <button
