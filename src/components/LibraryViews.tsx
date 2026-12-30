@@ -1,0 +1,487 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
+import { ArrowUpDown, ListX, Play, Shuffle, Trash2 } from 'lucide-react';
+import {
+  LyricRecord,
+  NavSection,
+  SortDirection,
+  SortKey,
+  SpotifyLikedTrack,
+  TrackRecord,
+} from '../types/music';
+import { formatBytes, formatTime } from '../utils/audioMetadata';
+import { ArtworkTile } from './ArtworkTile';
+import { AlbumGroup, ArtistGroup } from './library/libraryTypes';
+import { TrackList } from './library/TrackList';
+import { AlbumsView } from './library/AlbumsView';
+import { ArtistsView } from './library/ArtistsView';
+import { RecycleBinView } from './library/RecycleBinView';
+import { MissingSpotifySongsView } from './library/MissingSpotifySongsView';
+
+interface LibraryViewsProps {
+  section: NavSection;
+  tracks: TrackRecord[];
+  trashedTracks: TrackRecord[];
+  lyricsMap: Record<string, LyricRecord>;
+  missingSpotifyTracks: SpotifyLikedTrack[];
+  spotifyTotalCount: number;
+  showNotAvailableOnly: boolean;
+  onToggleNotAvailable: () => void;
+  onTriggerImportLikedFile: () => void;
+  onNotify: (message: string) => void;
+  selectedAlbum: string | null;
+  selectedArtist: string | null;
+  searchQuery: string;
+  sortKey: SortKey;
+  sortDir: SortDirection;
+  shuffleSeed?: number;
+  currentTrackId: string | null;
+  isPlaying: boolean;
+  onChangeSort: (key: SortKey) => void;
+  onPlayTrack: (track: TrackRecord, contextQueue: TrackRecord[]) => void;
+  onPlayCollection: (queue: TrackRecord[], shuffle?: boolean) => void;
+  onToggleFavorite: (trackId: string) => void;
+  onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onDownloadTrack: (track: TrackRecord) => void;
+  onDeleteTrack: (trackId: string) => void;
+  onAttachLyrics: (track: TrackRecord) => void;
+  onFetchOnlineLyricsForTrack: (track: TrackRecord) => void;
+  onOpenSyncEditorForTrack: (track: TrackRecord) => void;
+  onSelectAlbum: (albumName: string | null) => void;
+  onSelectArtist: (artistName: string | null) => void;
+  onRestoreTrack: (trackId: string) => void;
+  onPermanentDeleteTrack: (trackId: string) => void;
+  onRestoreAllTrashed: () => void;
+  onEmptyRecycleBin: () => void;
+  onDeleteAllLyrics: () => void;
+  onTriggerImportAudio: () => void;
+}
+
+const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
+  { key: 'addedAt', label: 'Recent' },
+  { key: 'title', label: 'Title' },
+  { key: 'artist', label: 'Artist' },
+  { key: 'album', label: 'Album' },
+  { key: 'duration', label: 'Length' },
+  { key: 'shuffle', label: 'Shuffle' },
+];
+
+export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
+  section,
+  tracks,
+  trashedTracks,
+  lyricsMap,
+  missingSpotifyTracks,
+  spotifyTotalCount,
+  showNotAvailableOnly,
+  onToggleNotAvailable,
+  onTriggerImportLikedFile,
+  onNotify,
+  selectedAlbum,
+  selectedArtist,
+  searchQuery,
+  sortKey,
+  sortDir,
+  shuffleSeed = 0,
+  currentTrackId,
+  isPlaying,
+  onChangeSort,
+  onPlayTrack,
+  onPlayCollection,
+  onToggleFavorite,
+  onAddToQueue,
+  onDownloadTrack,
+  onDeleteTrack,
+  onAttachLyrics,
+  onFetchOnlineLyricsForTrack,
+  onOpenSyncEditorForTrack,
+  onSelectAlbum,
+  onSelectArtist,
+  onRestoreTrack,
+  onPermanentDeleteTrack,
+  onRestoreAllTrashed,
+  onEmptyRecycleBin,
+  onDeleteAllLyrics,
+  onTriggerImportAudio,
+}) => {
+  const [confirmRemoveAllLyrics, setConfirmRemoveAllLyrics] = useState(false);
+
+  const resetKey = `${section}:${selectedAlbum ?? ''}:${selectedArtist ?? ''}`;
+  useEffect(() => {
+    setConfirmRemoveAllLyrics(false);
+  }, [resetKey]);
+
+  const filteredAndSortedTracks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = [...tracks];
+
+    if (section === 'favorites') {
+      list = list.filter((t) => t.isFavorite);
+    }
+
+    if (q) {
+      list = list.filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          t.artist.toLowerCase().includes(q) ||
+          t.album.toLowerCase().includes(q) ||
+          t.format.toLowerCase().includes(q)
+      );
+    }
+
+    const activeSortKey: SortKey = section === 'recent' ? 'addedAt' : sortKey;
+    const activeDir: SortDirection = section === 'recent' ? 'desc' : sortDir;
+
+    if (activeSortKey === 'shuffle') {
+      let state = (shuffleSeed || 1) >>> 0;
+      const nextRand = () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(nextRand() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    }
+
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (activeSortKey === 'addedAt') cmp = a.addedAt - b.addedAt;
+      else if (activeSortKey === 'duration') cmp = a.duration - b.duration;
+      else if (activeSortKey === 'title') cmp = a.title.localeCompare(b.title);
+      else if (activeSortKey === 'artist') cmp = a.artist.localeCompare(b.artist);
+      else if (activeSortKey === 'album') cmp = a.album.localeCompare(b.album);
+      return activeDir === 'asc' ? cmp : -cmp;
+    });
+
+    return list;
+  }, [tracks, section, searchQuery, sortKey, sortDir, shuffleSeed]);
+
+  const albums = useMemo(() => {
+    const map = new Map<string, AlbumGroup>();
+    const q = searchQuery.trim().toLowerCase();
+    for (const t of tracks) {
+      if (
+        q &&
+        !t.album.toLowerCase().includes(q) &&
+        !t.artist.toLowerCase().includes(q) &&
+        !t.title.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      const existing = map.get(t.album);
+      if (existing) {
+        existing.tracks.push(t);
+        if (!existing.artworkUrl && t.artworkUrl) existing.artworkUrl = t.artworkUrl;
+      } else {
+        map.set(t.album, {
+          name: t.album,
+          artist: t.artist,
+          artworkUrl: t.artworkUrl,
+          dominantColor: t.dominantColor,
+          tracks: [t],
+          year: t.year,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [tracks, searchQuery]);
+
+  const artists = useMemo(() => {
+    const map = new Map<string, ArtistGroup>();
+    const q = searchQuery.trim().toLowerCase();
+    for (const t of tracks) {
+      if (q && !t.artist.toLowerCase().includes(q) && !t.title.toLowerCase().includes(q)) {
+        continue;
+      }
+      const existing = map.get(t.artist);
+      if (existing) {
+        existing.tracks.push(t);
+        existing.albums.add(t.album);
+        if (!existing.artworkUrl && t.artworkUrl) existing.artworkUrl = t.artworkUrl;
+      } else {
+        map.set(t.artist, {
+          name: t.artist,
+          artworkUrl: t.artworkUrl,
+          dominantColor: t.dominantColor,
+          tracks: [t],
+          albums: new Set([t.album]),
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [tracks, searchQuery]);
+
+  const renderTrackList = (
+    list: TrackRecord[],
+    options?: { emptyHeading?: string; emptySub?: string }
+  ) => (
+    <TrackList
+      list={list}
+      lyricsMap={lyricsMap}
+      currentTrackId={currentTrackId}
+      isPlaying={isPlaying}
+      resetKey={resetKey}
+      emptyHeading={options?.emptyHeading}
+      emptySub={options?.emptySub}
+      onPlayTrack={onPlayTrack}
+      onToggleFavorite={onToggleFavorite}
+      onAddToQueue={onAddToQueue}
+      onDownloadTrack={onDownloadTrack}
+      onDeleteTrack={onDeleteTrack}
+      onAttachLyrics={onAttachLyrics}
+      onFetchOnlineLyricsForTrack={onFetchOnlineLyricsForTrack}
+      onOpenSyncEditorForTrack={onOpenSyncEditorForTrack}
+      onTriggerImportAudio={onTriggerImportAudio}
+    />
+  );
+
+  if (section === 'albums') {
+    return (
+      <AlbumsView
+        albums={albums}
+        selectedAlbum={selectedAlbum}
+        onSelectAlbum={onSelectAlbum}
+        onPlayCollection={onPlayCollection}
+        renderTrackList={renderTrackList}
+      />
+    );
+  }
+
+  if (section === 'artists') {
+    return (
+      <ArtistsView
+        artists={artists}
+        selectedArtist={selectedArtist}
+        onSelectArtist={onSelectArtist}
+        onPlayCollection={onPlayCollection}
+        renderTrackList={renderTrackList}
+      />
+    );
+  }
+
+  if (section === 'trash') {
+    return (
+      <RecycleBinView
+        trashedTracks={trashedTracks}
+        searchQuery={searchQuery}
+        onRestoreTrack={onRestoreTrack}
+        onPermanentDeleteTrack={onPermanentDeleteTrack}
+        onRestoreAllTrashed={onRestoreAllTrashed}
+        onEmptyRecycleBin={onEmptyRecycleBin}
+      />
+    );
+  }
+
+  const heading =
+    section === 'favorites'
+      ? 'Favorites'
+      : section === 'recent'
+        ? 'Recently Added'
+        : 'Songs';
+
+  const totalSize = filteredAndSortedTracks.reduce((sum, t) => sum + t.fileSize, 0);
+  const featuredTrack = filteredAndSortedTracks[0];
+
+  return (
+    <div className="space-y-6">
+      {section === 'songs' && featuredTrack && !searchQuery && (
+        <div
+          className="relative overflow-hidden rounded-2xl border border-ev-border p-6 sm:p-7"
+          style={{
+            backgroundImage: `linear-gradient(125deg, ${featuredTrack.dominantColor}2A 0%, var(--ev-surface) 65%)`,
+          }}
+        >
+          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-center gap-5 min-w-0">
+              <ArtworkTile
+                src={featuredTrack.artworkUrl}
+                alt={featuredTrack.title}
+                dominantColor={featuredTrack.dominantColor}
+                iconSize="lg"
+                className="h-24 w-24 shrink-0 rounded-2xl shadow-xl sm:h-28 sm:w-28"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-ev-accent">Offline Vault Spotlight</p>
+                <h1 className="font-display mt-1 text-2xl font-bold tracking-tight text-ev-text text-balance sm:text-3xl truncate">
+                  {featuredTrack.title}
+                </h1>
+                <p className="mt-1 text-sm text-ev-muted truncate">
+                  {featuredTrack.artist} · {featuredTrack.album} ·{' '}
+                  <span className="font-mono-tabular">{formatTime(featuredTrack.duration)}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onPlayCollection(filteredAndSortedTracks, false)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-ev-accent px-5 py-2.5 text-sm font-semibold text-ev-on-accent transition-opacity hover:opacity-90 whitespace-nowrap"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Play All
+              </button>
+              <button
+                type="button"
+                onClick={() => onPlayCollection(filteredAndSortedTracks, true)}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-ev-border bg-ev-elevated px-4 py-2.5 text-sm font-medium text-ev-text transition-colors hover:bg-ev-hover whitespace-nowrap"
+              >
+                <Shuffle className="h-4 w-4 text-ev-accent" />
+                Shuffle
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h2 className="font-display text-2xl font-bold tracking-tight text-ev-text">
+              {heading}
+            </h2>
+            <p className="mt-1 text-xs text-ev-muted tabular-nums">
+              {filteredAndSortedTracks.length}{' '}
+              {filteredAndSortedTracks.length === 1 ? 'track' : 'tracks'} · {formatBytes(totalSize)} stored offline
+            </p>
+          </div>
+
+          {section === 'songs' && Object.keys(lyricsMap).length > 0 && (
+            !confirmRemoveAllLyrics ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveAllLyrics(true)}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/[0.08] px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/15 whitespace-nowrap"
+                title="Remove stored lyrics from all songs"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Remove All Lyrics</span>
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/[0.08] px-2.5 py-1.5">
+                <span className="text-xs font-medium text-red-300">
+                  Remove lyrics from {Object.keys(lyricsMap).length}{' '}
+                  {Object.keys(lyricsMap).length === 1 ? 'song' : 'songs'}?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAllLyrics();
+                    setConfirmRemoveAllLyrics(false);
+                  }}
+                  className="min-h-[30px] rounded-lg bg-red-500 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-600"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveAllLyrics(false)}
+                  className="min-h-[30px] rounded-lg border border-ev-border px-2.5 py-1 text-xs text-ev-muted hover:text-ev-text"
+                >
+                  Cancel
+                </button>
+              </div>
+            )
+          )}
+        </div>
+
+        {section !== 'recent' && (
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ev-border bg-ev-surface p-1">
+            {SORT_OPTIONS.map((opt) => {
+              const active = !showNotAvailableOnly && sortKey === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    if (showNotAvailableOnly) onToggleNotAvailable();
+                    onChangeSort(opt.key);
+                  }}
+                  title={
+                    opt.key === 'shuffle'
+                      ? 'Shuffle song list (click again to reshuffle)'
+                      : `Sort by ${opt.label}`
+                  }
+                  className={`relative flex min-h-[36px] items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    active ? 'text-ev-text' : 'text-ev-muted hover:text-ev-text'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="library-sort-pill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="pointer-events-none absolute inset-0 rounded-lg bg-ev-hover"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                  {opt.key === 'shuffle' ? (
+                    <Shuffle
+                      className={`relative z-10 h-3 w-3 ${
+                        active ? 'text-ev-accent' : 'opacity-70'
+                      }`}
+                    />
+                  ) : (
+                    active && <ArrowUpDown className="relative z-10 h-3 w-3 text-ev-accent" />
+                  )}
+                </button>
+              );
+            })}
+
+            {section === 'songs' && (
+              <button
+                type="button"
+                onClick={onToggleNotAvailable}
+                className={`relative flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  showNotAvailableOnly
+                    ? 'text-amber-300'
+                    : 'text-ev-muted hover:text-ev-text'
+                }`}
+              >
+                {showNotAvailableOnly && (
+                  <motion.span
+                    layoutId="library-sort-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="pointer-events-none absolute inset-0 rounded-lg bg-amber-500/15"
+                    aria-hidden="true"
+                  />
+                )}
+                <ListX className="relative z-10 h-3.5 w-3.5" />
+                <span className="relative z-10">
+                  Not Available{spotifyTotalCount > 0 ? ` (${missingSpotifyTracks.length})` : ''}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {section === 'songs' && showNotAvailableOnly ? (
+        <MissingSpotifySongsView
+          missingSpotifyTracks={missingSpotifyTracks}
+          spotifyTotalCount={spotifyTotalCount}
+          searchQuery={searchQuery}
+          onTriggerImportLikedFile={onTriggerImportLikedFile}
+          onNotify={onNotify}
+        />
+      ) : (
+        renderTrackList(filteredAndSortedTracks, {
+          emptyHeading:
+            section === 'favorites'
+              ? 'No favorite tracks yet'
+              : searchQuery
+                ? `No results for "${searchQuery}"`
+                : 'Your offline vault is empty',
+          emptySub:
+            section === 'favorites'
+              ? 'Tap the heart on any song to save it here.'
+              : 'Import audio files to build your library.',
+        })
+      )}
+    </div>
+  );
+});

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/lyrics/fetch.ts": {
+      "maxDuration": 30
+    },
+    "api/lyrics/romanize.ts": {
+      "maxDuration": 30,
+      "includeFiles": "node_modules/kuroshiro-analyzer-kuromoji/dict/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api(?:/|$)).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
