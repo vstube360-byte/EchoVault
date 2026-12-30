@@ -1,7 +1,0 @@
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-python-multipart>=0.0.12
-stable-ts>=2.17.3
-demucs>=4.0.1
-torch>=2.2.0
-torchaudio>=2.2.0

@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { runForcedAlignmentProxy } from '../_lib/forcedAlign.js';
+import { runGeminiAlignment } from '../_lib/geminiAlign.js';
 import {
   HttpBodyError,
   readJsonBody,
@@ -22,15 +22,15 @@ export default async function handler(req: ReqWithOptionalBody, res: ServerRespo
   }
 
   try {
-    const payload = await readJsonBody(req, 34 * 1024 * 1024);
-    const result = await runForcedAlignmentProxy(payload);
+    const payload = await readJsonBody(req, 12 * 1024 * 1024);
+    const result = await runGeminiAlignment(payload);
     sendJson(res, result.status, result.body);
   } catch (err) {
     if (err instanceof HttpBodyError) {
       sendJson(res, err.status, { error: err.message });
       return;
     }
-    console.error('Vercel lyrics/align error:', err);
-    sendJson(res, 500, { error: 'Failed to run forced alignment request.' });
+    console.error('Vercel Gemini align error:', err);
+    sendJson(res, 500, { error: 'Failed to align lyrics with Gemini.' });
   }
 }

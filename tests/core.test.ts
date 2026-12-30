@@ -29,9 +29,10 @@ import {
 } from '../src/utils/lyricsAudioVerify.ts';
 import { formatTrackName } from '../src/utils/trackNameFormatter.ts';
 import {
-  getForcedAlignmentStatus,
-  runForcedAlignmentProxy,
-} from '../api/_lib/forcedAlign.ts';
+  getGeminiAlignmentStatus,
+  normalizeAlignedLines,
+  runGeminiAlignment,
+} from '../api/_lib/geminiAlign.ts';
 import type { LyricRecord } from '../src/types/music.ts';
 
 describe('audioMetadata helpers', () => {
@@ -409,56 +410,79 @@ describe('formatTrackName', () => {
   });
 });
 
-describe('forcedAlign proxy', () => {
-  it('reports unconfigured status and returns 503 when ALIGNMENT_SERVICE_URL is unset', async () => {
-    const prev = process.env.ALIGNMENT_SERVICE_URL;
-    delete process.env.ALIGNMENT_SERVICE_URL;
+describe('geminiAlign', () => {
+  it('reports unconfigured status and returns 503 when GEMINI_API_KEY is unset', async () => {
+    const prev = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
     try {
-      const status = getForcedAlignmentStatus();
+      const status = getGeminiAlignmentStatus();
       assert.equal(status.configured, false);
-      assert.equal(status.supportsWordTimestamps, true);
-      assert.equal(status.supportsVocalSeparation, true);
+      assert.equal(status.model, 'gemini-helium');
 
-      const res = await runForcedAlignmentProxy({
+      const res = await runGeminiAlignment({
         lines: [{ id: 'l1', text: 'Hello world' }],
         audioBase64: Buffer.from('fake').toString('base64'),
       });
       assert.equal(res.status, 503);
       assert.equal(res.body.configured, false);
     } finally {
-      if (prev !== undefined) process.env.ALIGNMENT_SERVICE_URL = prev;
+      if (prev !== undefined) process.env.GEMINI_API_KEY = prev;
     }
   });
 
-  it('rejects non-http(s) ALIGNMENT_SERVICE_URL and validates missing lines/audio', async () => {
-    const prev = process.env.ALIGNMENT_SERVICE_URL;
+  it('validates missing lines and audio payload when GEMINI_API_KEY is set', async () => {
+    const prev = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-key-for-validation';
     try {
-      process.env.ALIGNMENT_SERVICE_URL = 'file:///etc/passwd';
-      const badUrl = await runForcedAlignmentProxy({
-        lines: [{ id: 'l1', text: 'Hello' }],
-        audioBase64: Buffer.from('fake').toString('base64'),
-      });
-      assert.equal(badUrl.status, 500);
-      assert.equal(badUrl.body.configured, false);
+      assert.equal(getGeminiAlignmentStatus().configured, true);
 
-      process.env.ALIGNMENT_SERVICE_URL = 'https://align.example.com';
-      assert.equal(getForcedAlignmentStatus().configured, true);
-
-      const noLines = await runForcedAlignmentProxy({
+      const noLines = await runGeminiAlignment({
         lines: [],
         audioBase64: Buffer.from('fake').toString('base64'),
       });
       assert.equal(noLines.status, 400);
 
-      const noAudio = await runForcedAlignmentProxy({
-        lines: [{ id: 'l1', text: 'Hello' }],
+      const noAudio = await runGeminiAlignment({
+        mode: 'offset',
+        lines: [{ id: 'l1', text: 'Hello', startTime: 2 }],
         audioBase64: '',
       });
       assert.equal(noAudio.status, 400);
     } finally {
-      if (prev === undefined) delete process.env.ALIGNMENT_SERVICE_URL;
-      else process.env.ALIGNMENT_SERVICE_URL = prev;
+      if (prev === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prev;
     }
+  });
+
+  it('normalizes compact tuple and object Gemini timestamps with offsets and track bounds', () => {
+    const normalized = normalizeAlignedLines(
+      [
+        [1, 12.25, 15.8],
+        { index: 0, startTime: 4.1, endTime: 4.12 },
+        [99, 1, 2],
+        [2, 200, 202],
+      ],
+      [
+        { id: 'a', text: 'First' },
+        { id: 'b', text: 'Second' },
+      ],
+      { chunkOffsetSec: 60, chunkDurationSec: 120, trackDurationSec: 180 }
+    );
+    assert.equal(normalized.length, 2);
+    assert.deepEqual(normalized[0], {
+      id: 'a',
+      index: 0,
+      text: 'First',
+      startTime: 64.1,
+      endTime: 64.25,
+    });
+    assert.deepEqual(normalized[1], {
+      id: 'b',
+      index: 1,
+      text: 'Second',
+      startTime: 72.25,
+      endTime: 75.8,
+    });
   });
 });
 

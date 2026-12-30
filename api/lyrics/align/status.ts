@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getForcedAlignmentStatus } from '../../_lib/forcedAlign.js';
+import { getGeminiAlignmentStatus } from '../../_lib/geminiAlign.js';
 import { sendJson } from '../../_lib/http.js';
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
@@ -16,5 +16,5 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     return;
   }
 
-  sendJson(res, 200, getForcedAlignmentStatus());
+  sendJson(res, 200, getGeminiAlignmentStatus());
 }

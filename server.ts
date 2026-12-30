@@ -9,9 +9,9 @@ import {
 } from './api/_lib/lyricsLookup.js';
 import { romanizeLyricsPayload } from './api/_lib/romanizeEngine.js';
 import {
-  getForcedAlignmentStatus,
-  runForcedAlignmentProxy,
-} from './api/_lib/forcedAlign.js';
+  getGeminiAlignmentStatus,
+  runGeminiAlignment,
+} from './api/_lib/geminiAlign.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,19 +93,19 @@ async function startServer() {
   });
 
   app.get('/api/lyrics/align/status', (_req, res) => {
-    return res.json(getForcedAlignmentStatus());
+    return res.json(getGeminiAlignmentStatus());
   });
 
   app.post(
     '/api/lyrics/align',
-    express.json({ limit: '34mb' }),
+    express.json({ limit: '24mb' }),
     async (req, res) => {
       try {
-        const result = await runForcedAlignmentProxy((req.body ?? {}) as Record<string, unknown>);
+        const result = await runGeminiAlignment((req.body ?? {}) as Record<string, unknown>);
         return res.status(result.status).json(result.body);
       } catch (err) {
-        console.error('Forced alignment error:', err);
-        return res.status(500).json({ error: 'Forced alignment failed.' });
+        console.error('Gemini alignment error:', err);
+        return res.status(500).json({ error: 'Gemini alignment failed.' });
       }
     }
   );
