@@ -42,6 +42,7 @@ interface LibraryViewsProps {
   onPlayCollection: (queue: TrackRecord[], shuffle?: boolean) => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onRenameTrack: (track: TrackRecord) => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
@@ -90,6 +91,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onPlayCollection,
   onToggleFavorite,
   onAddToQueue,
+  onRenameTrack,
   onDownloadTrack,
   onDeleteTrack,
   onAttachLyrics,
@@ -230,6 +232,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
       onPlayTrack={onPlayTrack}
       onToggleFavorite={onToggleFavorite}
       onAddToQueue={onAddToQueue}
+      onRenameTrack={onRenameTrack}
       onDownloadTrack={onDownloadTrack}
       onDeleteTrack={onDeleteTrack}
       onAttachLyrics={onAttachLyrics}

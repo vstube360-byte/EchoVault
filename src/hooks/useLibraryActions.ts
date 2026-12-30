@@ -194,6 +194,30 @@ export function useLibraryActions({
     [tracks, setQueue, setTracks]
   );
 
+  const handleRenameTrack = useCallback(
+    async (
+      trackId: string,
+      updates: { title: string; artist: string; album: string }
+    ) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      if (!target) return;
+      const trimmedTitle = updates.title.trim();
+      if (!trimmedTitle) return;
+      const updated: TrackRecord = {
+        ...target,
+        title: trimmedTitle,
+        artist: updates.artist.trim() || 'Unknown Artist',
+        album: updates.album.trim() || 'Unknown Album',
+      };
+      await updateTrack(updated);
+      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+      setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+      setSyncEditorTrack((prev) => (prev?.id === trackId ? updated : prev));
+      showToast(`Renamed to "${updated.title}".`);
+    },
+    [setQueue, setSyncEditorTrack, setTracks, showToast, tracksRef]
+  );
+
   const handleAddToQueue = useCallback(
     (track: TrackRecord, playNext = false) => {
       setQueue((prev) => {
@@ -486,6 +510,7 @@ export function useLibraryActions({
     handlePlayTrack,
     handlePlayCollection,
     handleToggleFavorite,
+    handleRenameTrack,
     handleAddToQueue,
     handleRestoreTrack,
     handleDeleteTrack,

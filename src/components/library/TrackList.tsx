@@ -9,6 +9,7 @@ import {
   ListPlus,
   MoreHorizontal,
   Pause,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -31,6 +32,7 @@ interface TrackListProps {
   onPlayTrack: (track: TrackRecord, contextQueue: TrackRecord[]) => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (track: TrackRecord, playNext?: boolean) => void;
+  onRenameTrack: (track: TrackRecord) => void;
   onDownloadTrack: (track: TrackRecord) => void;
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
@@ -50,6 +52,7 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
   onPlayTrack,
   onToggleFavorite,
   onAddToQueue,
+  onRenameTrack,
   onDownloadTrack,
   onDeleteTrack,
   onAttachLyrics,
@@ -348,6 +351,18 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
                   >
                     <Plus className="h-4 w-4 text-ev-muted" />
                     Add to Queue
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onRenameTrack(openMenu.track);
+                      setOpenMenu(null);
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                  >
+                    <Pencil className="h-4 w-4 text-ev-accent" />
+                    Rename Song
                   </button>
                   <button
                     type="button"

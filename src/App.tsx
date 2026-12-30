@@ -66,6 +66,7 @@ import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
 import { FloatingLyricsMiniPlayer } from './components/FloatingLyricsMiniPlayer';
 import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
+import { RenameTrackModal } from './components/RenameTrackModal';
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -119,6 +120,7 @@ export default function App() {
   const [systemPipActive, setSystemPipActive] = useState(false);
   const systemPipRef = useRef<SystemPipLyricsHandle | null>(null);
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
+  const [renameTrack, setRenameTrack] = useState<TrackRecord | null>(null);
 
   // Playback engine state
   const [queue, setQueue] = useState<TrackRecord[]>([]);
@@ -1093,6 +1095,7 @@ export default function App() {
     handlePlayTrack,
     handlePlayCollection,
     handleToggleFavorite,
+    handleRenameTrack,
     handleAddToQueue,
     handleRestoreTrack,
     handleDeleteTrack,
@@ -1442,6 +1445,7 @@ export default function App() {
                         onPlayCollection={handlePlayCollection}
                         onToggleFavorite={handleToggleFavorite}
                         onAddToQueue={handleAddToQueue}
+                        onRenameTrack={(track) => setRenameTrack(track)}
                         onDownloadTrack={handleDownloadTrack}
                         onDeleteTrack={handleDeleteTrack}
                         onAttachLyrics={(track) => {
@@ -1719,6 +1723,7 @@ export default function App() {
           setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
         }
         onToggleFavorite={handleToggleFavorite}
+        onRenameTrack={(track) => setRenameTrack(track)}
         onJumpToQueueIndex={(idx) => {
           userPausedRef.current = false;
           shouldAutoPlayRef.current = true;
@@ -1818,6 +1823,17 @@ export default function App() {
             onSeek={handleSeek}
             onSaveLyrics={handleSaveManualLyrics}
             onClose={() => setSyncEditorTrack(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {renameTrack && (
+          <RenameTrackModal
+            key={renameTrack.id}
+            track={renameTrack}
+            onSave={handleRenameTrack}
+            onClose={() => setRenameTrack(null)}
           />
         )}
       </AnimatePresence>

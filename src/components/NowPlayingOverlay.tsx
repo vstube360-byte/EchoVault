@@ -6,6 +6,7 @@ import {
   ListMusic,
   MicVocal,
   Pause,
+  Pencil,
   Play,
   Repeat,
   Repeat1,
@@ -52,6 +53,7 @@ interface NowPlayingOverlayProps {
   onToggleShuffle: () => void;
   onCycleRepeat: () => void;
   onToggleFavorite: (trackId: string) => void;
+  onRenameTrack?: (track: TrackRecord) => void;
   onJumpToQueueIndex: (index: number) => void;
   onImportLyricFile: (file: File, trackId: string) => void;
   onFetchOnlineLyrics: (
@@ -128,6 +130,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   onToggleShuffle,
   onCycleRepeat,
   onToggleFavorite,
+  onRenameTrack,
   onJumpToQueueIndex,
   onImportLyricFile,
   onFetchOnlineLyrics,
@@ -348,27 +351,41 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                       </p>
                     </motion.div>
                   </AnimatePresence>
-                  <motion.button
-                    type="button"
-                    whileTap={{ scale: 0.85 }}
-                    onClick={() => onToggleFavorite(track.id)}
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.05] text-[#F2EFEA] transition-colors hover:bg-white/[0.12]"
-                    aria-label={track.isFavorite ? 'Remove favorite' : 'Add favorite'}
-                  >
-                    <motion.span
-                      key={track.isFavorite ? 'fav' : 'unfav'}
-                      initial={track.isFavorite ? { scale: 0.65 } : false}
-                      animate={{ scale: 1 }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 20 }}
-                      className="flex items-center justify-center"
+                  <div className="flex shrink-0 items-center gap-2">
+                    {onRenameTrack && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.85 }}
+                        onClick={() => onRenameTrack(track)}
+                        className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-2xl border border-white/10 bg-white/[0.05] text-[#C8CBD4] transition-colors hover:bg-white/[0.12] hover:text-[#F2EFEA]"
+                        aria-label="Rename song"
+                        title="Rename song"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </motion.button>
+                    )}
+                    <motion.button
+                      type="button"
+                      whileTap={{ scale: 0.85 }}
+                      onClick={() => onToggleFavorite(track.id)}
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.05] text-[#F2EFEA] transition-colors hover:bg-white/[0.12]"
+                      aria-label={track.isFavorite ? 'Remove favorite' : 'Add favorite'}
                     >
-                      <Heart
-                        className={`h-5 w-5 transition-colors ${
-                          track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
-                        }`}
-                      />
-                    </motion.span>
-                  </motion.button>
+                      <motion.span
+                        key={track.isFavorite ? 'fav' : 'unfav'}
+                        initial={track.isFavorite ? { scale: 0.65 } : false}
+                        animate={{ scale: 1 }}
+                        transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                        className="flex items-center justify-center"
+                      >
+                        <Heart
+                          className={`h-5 w-5 transition-colors ${
+                            track.isFavorite ? 'fill-ev-accent text-ev-accent' : ''
+                          }`}
+                        />
+                      </motion.span>
+                    </motion.button>
+                  </div>
                 </div>
 
                 <NowPlayingScrubber duration={duration} onSeek={onSeek} />
