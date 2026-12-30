@@ -65,7 +65,6 @@ interface NowPlayingOverlayProps {
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
   onOpenVersionsModal?: () => void;
-  onOpenAudioCheck?: () => void;
   onOpenFullscreenLyrics?: () => void;
 }
 
@@ -142,7 +141,6 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   onRemoveLyrics,
   onOpenSyncEditor,
   onOpenVersionsModal,
-  onOpenAudioCheck,
   onOpenFullscreenLyrics,
 }) => {
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
@@ -533,7 +531,6 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
                   onOpenVersionsModal={onOpenVersionsModal}
-                  onOpenAudioCheck={onOpenAudioCheck}
                   onOpenFullscreenLyrics={
                     onOpenFullscreenLyrics
                       ? () => {

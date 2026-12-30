@@ -17,6 +17,7 @@ import {
 } from '../db/vaultDb';
 import { createTrackFromFile } from '../utils/audioMetadata';
 import { renameTracksWithGemini } from '../utils/geminiClient';
+import { recordGeminiRenameBatch } from '../utils/geminiRenameStats';
 import { resetPlaybackTimeStore } from '../utils/backgroundStore';
 import { setMediaSessionPlaybackState } from '../utils/mediaSession';
 
@@ -115,16 +116,33 @@ export function useLibraryActions({
             }))
           );
           usedGemini = renameRes.usedGemini;
+          const statsEntries: Parameters<typeof recordGeminiRenameBatch>[0] = [];
           for (let i = 0; i < importedTracks.length; i++) {
             const orig = importedTracks[i];
             const next = renameRes.results[i];
-            if (!next || !next.changed) continue;
+            if (!next) continue;
+            if (next.usedGemini) {
+              statsEntries.push({
+                trackId: orig.id,
+                originalTitle: orig.title,
+                originalArtist: orig.artist,
+                finalTitle: next.title,
+                finalArtist: next.artist,
+                renamed: next.changed,
+                usedGemini: true,
+                source: 'upload',
+              });
+            }
+            if (!next.changed) continue;
             await updateTrack({
               ...orig,
               title: next.title,
               artist: next.artist,
             });
             renamedCount++;
+          }
+          if (statsEntries.length > 0) {
+            recordGeminiRenameBatch(statsEntries);
           }
           if (renamedCount > 0) {
             await refreshLibraryFromDb();

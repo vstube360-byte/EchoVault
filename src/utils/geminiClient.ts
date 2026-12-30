@@ -111,17 +111,61 @@ export async function renameTracksWithGemini(
   return { results: out, usedGemini: anyGemini, totalTokens };
 }
 
+function normalizeMetaText(value?: string): string {
+  return (value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function metaTokenSimilarity(expected?: string, actual?: string): number {
+  const normExp = normalizeMetaText(expected);
+  const normAct = normalizeMetaText(actual);
+  if (!normExp || !normAct) return 0;
+  if (normExp === normAct) return 1;
+  if (normAct.includes(normExp) || normExp.includes(normAct)) return 0.78;
+  const expSet = new Set(normExp.split(' ').filter((w) => w.length >= 2));
+  const actSet = new Set(normAct.split(' ').filter((w) => w.length >= 2));
+  if (expSet.size === 0 || actSet.size === 0) return 0;
+  let shared = 0;
+  for (const w of expSet) {
+    if (actSet.has(w)) shared++;
+  }
+  return shared / Math.max(expSet.size, actSet.size);
+}
+
 function pickLocalFallbackIndex(track: TrackRecord, candidates: LyricsCandidate[]): number {
+  const hasRealArtist = Boolean(track.artist && !/^unknown(\s+artist)?$/i.test(track.artist.trim()));
+  const hasRealAlbum = Boolean(track.album && !/^unknown(\s+album)?$/i.test(track.album.trim()));
+
   let bestIdx = 0;
   let bestScore = -Infinity;
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
     let score = c.syncMode === 'word' ? 1000 : c.syncMode === 'line' ? 500 : 100;
-    if (track.duration > 0 && c.duration && c.duration > 0) {
-      score -= Math.min(400, Math.abs(c.duration - track.duration) * 12);
+
+    if (track.title) {
+      const titleSim = metaTokenSimilarity(track.title, c.title);
+      score += titleSim * 220;
+      if (titleSim === 0) score -= 180;
     }
-    const lineCount = c.previewLines?.length || 0;
-    score += Math.min(30, lineCount * 2);
+    if (hasRealArtist && c.artist) {
+      const artistSim = metaTokenSimilarity(track.artist, c.artist);
+      score += artistSim * 180;
+      if (artistSim === 0) score -= 120;
+    }
+    if (hasRealAlbum && c.album) {
+      score += metaTokenSimilarity(track.album, c.album) * 80;
+    }
+
+    if (track.duration > 0 && c.duration && c.duration > 0) {
+      const diff = Math.abs(c.duration - track.duration);
+      score -= Math.min(480, diff * 14);
+      if (diff <= 2) score += 60;
+    }
+    const lineCount = estimateCandidateLineCount(c);
+    score += Math.min(45, lineCount * 0.5);
     if (score > bestScore) {
       bestScore = score;
       bestIdx = i;
@@ -176,6 +220,9 @@ export async function pickBestLyricCandidateWithGemini(
         track: {
           title: track.title,
           artist: track.artist,
+          album: track.album,
+          year: track.year,
+          genre: track.genre,
           duration: track.duration,
           fileName: track.fileName,
         },
@@ -183,10 +230,11 @@ export async function pickBestLyricCandidateWithGemini(
           sourceId: c.sourceId,
           title: c.title,
           artist: c.artist,
+          album: c.album,
           duration: c.duration,
           syncMode: c.syncMode,
           lineCount: estimateCandidateLineCount(c),
-          preview: c.previewLines?.[0] || '',
+          preview: (c.previewLines || []).slice(0, 2).join(' / '),
         })),
       }),
     });

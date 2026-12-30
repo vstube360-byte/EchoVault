@@ -62,7 +62,6 @@ interface CircularWaveVisualizerProps {
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
   onOpenVersionsModal?: () => void;
-  onOpenAudioCheck?: () => void;
   onOpenFullscreenLyrics: () => void;
 }
 
@@ -144,7 +143,6 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
   onRemoveLyrics,
   onOpenSyncEditor,
   onOpenVersionsModal,
-  onOpenAudioCheck,
   onOpenFullscreenLyrics,
 }) => {
   const fpsBadgeRef = useRef<HTMLSpanElement | null>(null);
@@ -340,7 +338,6 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
                   onOpenVersionsModal={onOpenVersionsModal}
-                  onOpenAudioCheck={onOpenAudioCheck}
                   onOpenFullscreenLyrics={() => {
                     onClose();
                     onOpenFullscreenLyrics();

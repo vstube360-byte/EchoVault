@@ -11,18 +11,14 @@ import {
 } from './types/music';
 import {
   deletePlaylist,
-  deleteMetaFlag,
   getAllBeatAnimationIds,
   getAllLyrics,
   getAllPlaylists,
   getAllTracks,
   getAudioBlob,
-  getCachedMetaJson,
   getStorageBreakdown,
   purgePrebuiltDemoLibrary,
-  saveLyric,
   savePlaylist,
-  setCachedMetaJson,
   updateTrack,
 } from './db/vaultDb';
 import {
@@ -72,11 +68,9 @@ import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import { RenameTrackModal } from './components/RenameTrackModal';
 import { LyricsVersionsModal } from './components/LyricsVersionsModal';
-import { LyricsAudioCheckModal } from './components/LyricsAudioCheckModal';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { PlaybackExtrasMenu } from './components/PlaybackExtrasMenu';
 import { formatTrackName } from './utils/trackNameFormatter';
-import { getLyricBackupMetaKey } from './utils/lyricsAudioVerify';
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -136,7 +130,6 @@ export default function App() {
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
   const [renameTrack, setRenameTrack] = useState<TrackRecord | null>(null);
   const [versionsTrack, setVersionsTrack] = useState<TrackRecord | null>(null);
-  const [audioCheckTrack, setAudioCheckTrack] = useState<TrackRecord | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<TrackRecord | null>(null);
   const [playbackExtrasOpen, setPlaybackExtrasOpen] = useState(false);
 
@@ -1132,9 +1125,7 @@ export default function App() {
     onSetSettingsOpen: setSettingsOpen,
     onSetMobileMenuOpen: setMobileMenuOpen,
     onCloseModals: () => {
-      if (audioCheckTrack) {
-        setAudioCheckTrack(null);
-      } else if (versionsTrack) {
+      if (versionsTrack) {
         setVersionsTrack(null);
       } else if (renameTrack) {
         setRenameTrack(null);
@@ -1878,9 +1869,6 @@ export default function App() {
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
         }}
-        onOpenAudioCheck={() => {
-          if (currentTrack) setAudioCheckTrack(currentTrack);
-        }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
         }}
@@ -1920,9 +1908,6 @@ export default function App() {
         }}
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
-        }}
-        onOpenAudioCheck={() => {
-          if (currentTrack) setAudioCheckTrack(currentTrack);
         }}
       />
 
@@ -1985,9 +1970,6 @@ export default function App() {
         }}
         onOpenVersionsModal={() => {
           if (currentTrack) setVersionsTrack(currentTrack);
-        }}
-        onOpenAudioCheck={() => {
-          if (currentTrack) setAudioCheckTrack(currentTrack);
         }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
@@ -2081,127 +2063,12 @@ export default function App() {
             track={versionsTrack}
             currentLyric={lyricsMap[versionsTrack.id]}
             onApplyLyric={async (lyric, metaLabel) => {
-              await deleteMetaFlag(getLyricBackupMetaKey(lyric.trackId));
               await handleApplyLyricRecord(lyric, metaLabel);
             }}
             onNotify={(message, type) =>
               showToast(message, type === 'error' ? 'error' : 'info')
             }
             onClose={() => setVersionsTrack(null)}
-          />
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {audioCheckTrack && (
-          <LyricsAudioCheckModal
-            key={audioCheckTrack.id}
-            track={audioCheckTrack}
-            lyric={lyricsMap[audioCheckTrack.id] ?? null}
-            isCurrentTrack={currentTrack?.id === audioCheckTrack.id}
-            allTracks={activeTracks}
-            lyricsMap={lyricsMap}
-            onSelectTrack={(nextTrack) => setAudioCheckTrack(nextTrack)}
-            onApplyOffset={(trackId, nextOffsetMs) => {
-              const prevLyric = lyricsMap[trackId];
-              const prevOffsetMs = prevLyric?.offsetMs ?? 0;
-              const backupKey = getLyricBackupMetaKey(trackId);
-              if (prevLyric) {
-                void getCachedMetaJson<LyricRecord>(backupKey).then((existing) => {
-                  if (!existing) void setCachedMetaJson(backupKey, prevLyric);
-                });
-              }
-              void handleUpdateLyricOffset(trackId, nextOffsetMs);
-              showToast(
-                `Lyric offset set to ${nextOffsetMs > 0 ? `+${nextOffsetMs}` : nextOffsetMs} ms.`,
-                'info',
-                {
-                  label: 'Undo',
-                  onAction: () => {
-                    void handleUpdateLyricOffset(trackId, prevOffsetMs);
-                    showToast('Offset restored.');
-                  },
-                }
-              );
-            }}
-            onApplyFixedLyric={(fixedLyric, summaryLabel) => {
-              const prevLyric = lyricsMap[fixedLyric.trackId];
-              const backupKey = getLyricBackupMetaKey(fixedLyric.trackId);
-              if (prevLyric) {
-                void getCachedMetaJson<LyricRecord>(backupKey).then((existing) => {
-                  if (!existing) void setCachedMetaJson(backupKey, prevLyric);
-                });
-              }
-              setLyricsMap((prev) => ({ ...prev, [fixedLyric.trackId]: fixedLyric }));
-              void saveLyric(fixedLyric);
-              showToast(
-                summaryLabel,
-                'info',
-                prevLyric
-                  ? {
-                      label: 'Undo',
-                      onAction: () => {
-                        setLyricsMap((prev) => ({ ...prev, [fixedLyric.trackId]: prevLyric }));
-                        void saveLyric(prevLyric);
-                        showToast('Original lyrics restored.');
-                      },
-                    }
-                  : undefined
-              );
-            }}
-            onResetFixedLyric={async (trackId) => {
-              const backupKey = getLyricBackupMetaKey(trackId);
-              const original = await getCachedMetaJson<LyricRecord>(backupKey);
-              if (!original) return false;
-              const restored: LyricRecord = { ...original, updatedAt: Date.now() };
-              setLyricsMap((prev) => ({ ...prev, [trackId]: restored }));
-              await saveLyric(restored);
-              await deleteMetaFlag(backupKey);
-              showToast('Reset lyrics to original timestamps.');
-              return true;
-            }}
-            onApplyFixedLyricsBatch={async (updates) => {
-              if (updates.length === 0) return;
-              const prevSnapshot: Record<string, LyricRecord> = {};
-              const nextPatch: Record<string, LyricRecord> = {};
-              for (const u of updates) {
-                if (lyricsMap[u.trackId]) {
-                  prevSnapshot[u.trackId] = lyricsMap[u.trackId];
-                  const backupKey = getLyricBackupMetaKey(u.trackId);
-                  const existing = await getCachedMetaJson<LyricRecord>(backupKey);
-                  if (!existing) {
-                    await setCachedMetaJson(backupKey, lyricsMap[u.trackId]);
-                  }
-                }
-                nextPatch[u.trackId] = u.fixedLyric;
-              }
-              setLyricsMap((prev) => ({ ...prev, ...nextPatch }));
-              await Promise.all(updates.map((u) => saveLyric(u.fixedLyric)));
-              showToast(
-                `Fixed lyrics on ${updates.length} song${updates.length === 1 ? '' : 's'}.`,
-                'info',
-                {
-                  label: 'Undo',
-                  onAction: () => {
-                    setLyricsMap((prev) => ({ ...prev, ...prevSnapshot }));
-                    void Promise.all(
-                      Object.values(prevSnapshot).map((l) => saveLyric(l))
-                    ).then(() => {
-                      showToast('Restored original lyrics.');
-                    });
-                  },
-                }
-              );
-            }}
-            onSeekToTrackTime={(timeSec) => {
-              if (currentTrack?.id === audioCheckTrack.id) {
-                handleSeek(timeSec);
-              }
-            }}
-            onOpenVersions={() => setVersionsTrack(audioCheckTrack)}
-            onOpenVersionsForTrack={(targetTrack) => setVersionsTrack(targetTrack)}
-            onOpenSyncEditor={() => setSyncEditorTrack(audioCheckTrack)}
-            onClose={() => setAudioCheckTrack(null)}
           />
         )}
       </AnimatePresence>

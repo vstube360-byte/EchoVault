@@ -4,6 +4,7 @@ import { Check, ImagePlus, Loader2, Pencil, RotateCcw, Trash2, Wand2, X } from '
 import { TrackRecord } from '../types/music';
 import { extractDominantColorFromImage, optimizeArtworkBlob } from '../utils/audioMetadata';
 import { renameTracksWithGemini } from '../utils/geminiClient';
+import { recordGeminiRenameBatch } from '../utils/geminiRenameStats';
 import { ArtworkTile } from './ArtworkTile';
 
 export interface TrackMetadataUpdates {
@@ -106,6 +107,20 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
         { title, artist, fileName: track.fileName },
       ]);
       const formatted = results[0];
+      if (formatted?.usedGemini) {
+        recordGeminiRenameBatch([
+          {
+            trackId: track.id,
+            originalTitle: title,
+            originalArtist: artist,
+            finalTitle: formatted.title,
+            finalArtist: formatted.artist,
+            renamed: formatted.changed,
+            usedGemini: true,
+            source: 'manual',
+          },
+        ]);
+      }
       if (!formatted || !formatted.changed) {
         setAutoFormatNote(
           usedGemini ? 'Gemini: title is already cleanly formatted.' : 'Title is already cleanly formatted.'

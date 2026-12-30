@@ -379,7 +379,7 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
                 onClick={() => void handleAiPickBest()}
                 disabled={isPickingBest || Boolean(applyingId)}
                 className="flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
-                title="Compare all versions with Gemini and apply the best one (word-synced preferred)"
+                title="Use Gemini to match title, artist, album, duration, year & genre and auto-apply the best word-synced version"
               >
                 {isPickingBest ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

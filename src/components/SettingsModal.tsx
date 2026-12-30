@@ -7,6 +7,7 @@ import { DynamicArtworkPalette, ThemeId } from '../utils/themes';
 import { OfflineReadyButton } from './OfflineReadyButton';
 import { LyricsSourcesSection } from './settings/LyricsSourcesSection';
 import { ImportExportSection } from './settings/ImportExportSection';
+import { GeminiRenameStatsSection } from './settings/GeminiRenameStatsSection';
 import { BackgroundQueuesSection } from './settings/BackgroundQueuesSection';
 import { AppearanceSection } from './settings/AppearanceSection';
 import { AboutLegalSection } from './settings/AboutLegalSection';
@@ -179,6 +180,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onExportAllZip={onExportAllZip}
             onTriggerImportZip={onTriggerImportZip}
           />
+
+          <hr className="border-ev-border" />
+
+          <GeminiRenameStatsSection />
 
           <hr className="border-ev-border" />
 

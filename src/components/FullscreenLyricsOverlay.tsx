@@ -49,7 +49,6 @@ interface FullscreenLyricsOverlayProps {
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
   onOpenVersionsModal?: () => void;
-  onOpenAudioCheck?: () => void;
 }
 
 const FullscreenLyricsScrubber: React.FC<{
@@ -113,7 +112,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
   onRemoveLyrics,
   onOpenSyncEditor,
   onOpenVersionsModal,
-  onOpenAudioCheck,
 }) => {
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
 
@@ -287,7 +285,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
                     onRemoveLyrics={onRemoveLyrics}
                     onOpenSyncEditor={onOpenSyncEditor}
                     onOpenVersionsModal={onOpenVersionsModal}
-                    onOpenAudioCheck={onOpenAudioCheck}
                     cinemaMode
                     fullscreenMode
                   />
@@ -311,7 +308,6 @@ export const FullscreenLyricsOverlay: React.FC<FullscreenLyricsOverlayProps> = R
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
                   onOpenVersionsModal={onOpenVersionsModal}
-                  onOpenAudioCheck={onOpenAudioCheck}
                   cinemaMode
                   fullscreenMode
                 />

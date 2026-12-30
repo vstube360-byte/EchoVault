@@ -19,14 +19,6 @@ import {
 } from '../src/utils/romanize.ts';
 import { getSpicyWordPhysics } from '../src/utils/lyrics/spicyAnimator.ts';
 import { getSlowWordMotionFactor } from '../src/utils/lyrics/spicy/Animator/Lyrics/LyricsAnimator.ts';
-import {
-  autoFixLyricTimestamps,
-  autoFixSingleLine,
-  canAutoFixReport,
-  evaluateLyricMetadataMatch,
-  extractVocalEnvelopeFromPcm,
-  verifyLyricsAgainstEnvelope,
-} from '../src/utils/lyricsAudioVerify.ts';
 import { formatTrackName } from '../src/utils/trackNameFormatter.ts';
 import {
   getGeminiStatus,
@@ -35,7 +27,21 @@ import {
   runGeminiRenameBatch,
   selectBestLyricFallback,
 } from '../api/_lib/geminiTasks.ts';
-import type { LyricRecord } from '../src/types/music.ts';
+import {
+  autoDistributeWordTimings,
+  buildLyricRecordFromMaker,
+  formatMakerText,
+  makerLinesFromLyricRecord,
+  parseMakerText,
+  syncWordsFromText,
+} from '../src/utils/lyrics/makerUtils.ts';
+import type { TrackRecord } from '../src/types/music.ts';
+import {
+  clearGeminiRenameStats,
+  computeRenameBreakdown,
+  getGeminiRenameStats,
+  recordGeminiRenameBatch,
+} from '../src/utils/geminiRenameStats.ts';
 
 describe('audioMetadata helpers', () => {
   it('formats durations cleanly', () => {
@@ -173,162 +179,6 @@ describe('slow-word character motion scaling', () => {
   });
 });
 
-function buildSyntheticVocalPcm(
-  durationSec: number,
-  sampleRate: number,
-  phrases: Array<[number, number]>
-): Float32Array {
-  const len = Math.floor(durationSec * sampleRate);
-  const pcm = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
-    const t = i / sampleRate;
-    const inPhrase = phrases.some(([a, b]) => t >= a && t <= b);
-    // Low bass rumble everywhere (should be filtered out by 300Hz HPF)
-    const bass = Math.sin(2 * Math.PI * 75 * t) * 0.18;
-    // Vocal-band formant harmonic inside sung phrases
-    const vocal = inPhrase
-      ? (Math.sin(2 * Math.PI * 520 * t) * 0.45 + Math.sin(2 * Math.PI * 1040 * t) * 0.25)
-      : 0;
-    pcm[i] = bass + vocal;
-  }
-  return pcm;
-}
-
-describe('lyricsAudioVerify', () => {
-  const baseTrack = { id: 't1', title: 'Midnight City', artist: 'M83', duration: 24 };
-  const sampleRate = 8000;
-  const phrases: Array<[number, number]> = [
-    [3.0, 5.5],
-    [8.0, 10.5],
-    [13.0, 15.5],
-    [18.0, 20.5],
-  ];
-
-  function makeLyric(offsetSec: number, meta?: { title?: string; artist?: string }): LyricRecord {
-    return {
-      trackId: 't1',
-      format: 'lrc',
-      syncMode: 'line',
-      offsetMs: 0,
-      fileName: 'test.lrc',
-      rawSize: 100,
-      updatedAt: 0,
-      metadata: meta,
-      lines: phrases.map(([a, b], i) => ({
-        id: `l_${i}`,
-        startTime: a + offsetSec,
-        endTime: b + offsetSec,
-        text: `Line ${i + 1}`,
-      })),
-    };
-  }
-
-  it('evaluates lyric header metadata against track info', () => {
-    assert.equal(
-      evaluateLyricMetadataMatch(baseTrack, {
-        metadata: { title: 'Midnight City (Remastered)', artist: 'M83' },
-      }).status,
-      'match'
-    );
-    assert.equal(
-      evaluateLyricMetadataMatch(baseTrack, {
-        metadata: { title: 'Bohemian Rhapsody', artist: 'Queen' },
-      }).status,
-      'mismatch'
-    );
-    assert.equal(evaluateLyricMetadataMatch(baseTrack, {}).status, 'unknown');
-  });
-
-  it('verifies well-aligned lyrics as good', () => {
-    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
-    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
-    const report = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(0), env);
-    assert.equal(report.verdict, 'good');
-    assert.ok(report.vocalLineCoveragePct >= 95);
-    assert.ok(Math.abs(report.suggestedOffsetMs) <= 250);
-  });
-
-  it('detects shifted offset and suggests the right correction sign', () => {
-    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
-    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
-    // Lyrics stamped 1.6s too early -> audioTime = lyricTime + 1.6s -> suggestedOffsetMs ~ +1600ms
-    const report = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(-1.6), env);
-    assert.equal(report.verdict, 'offset');
-    assert.ok(
-      Math.abs(report.suggestedOffsetMs - 1600) <= 250,
-      `Expected ~+1600ms, got ${report.suggestedOffsetMs}ms`
-    );
-    assert.ok(report.suggestedSyncScore > report.currentSyncScore);
-  });
-
-  it('flags mismatched metadata and silent audio safely', () => {
-    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
-    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
-    const wrongMeta = verifyLyricsAgainstEnvelope(
-      baseTrack,
-      makeLyric(0, { title: 'Completely Different Song', artist: 'Other Band' }),
-      env
-    );
-    assert.equal(wrongMeta.verdict, 'mismatch');
-
-    const silentPcm = new Float32Array(24 * sampleRate);
-    const silentEnv = extractVocalEnvelopeFromPcm(silentPcm, null, sampleRate, 24);
-    const silentReport = verifyLyricsAgainstEnvelope(baseTrack, makeLyric(0), silentEnv);
-    assert.equal(silentReport.verdict, 'mismatch');
-    assert.ok(Number.isFinite(silentReport.overallScore));
-  });
-
-  it('auto-fixes shifted lines, word timestamps, and out-of-bounds lines to good alignment', () => {
-    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
-    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
-    const broken = makeLyric(-1.6);
-    broken.lines[0].words = [
-      { text: 'Line', startTime: broken.lines[0].startTime, endTime: broken.lines[0].startTime + 0.8 },
-      { text: '1', startTime: broken.lines[0].startTime + 0.8, endTime: broken.lines[0].endTime },
-    ];
-    // Push last line past end briefly via bad endTime
-    broken.lines[3].endTime = 28;
-
-    const before = verifyLyricsAgainstEnvelope(baseTrack, broken, env);
-    assert.equal(canAutoFixReport(before), true);
-
-    const fix = autoFixLyricTimestamps(broken, before);
-    assert.equal(fix.fixedLyric.offsetMs, 0);
-    assert.ok(fix.changedLineCount >= 4);
-    assert.ok(fix.fixedLyric.lines[3].endTime <= 24);
-    assert.ok(fix.fixedLyric.lines[0].words && fix.fixedLyric.lines[0].words[0].startTime >= fix.fixedLyric.lines[0].startTime - 0.01);
-
-    // Ensure strict monotonic ordering
-    for (let i = 1; i < fix.fixedLyric.lines.length; i++) {
-      assert.ok(fix.fixedLyric.lines[i].startTime > fix.fixedLyric.lines[i - 1].startTime);
-    }
-
-    const after = verifyLyricsAgainstEnvelope(baseTrack, fix.fixedLyric, env);
-    assert.equal(after.verdict, 'good');
-    assert.ok(after.overallScore > before.overallScore);
-    assert.ok(fix.lineChanges.length >= 4);
-  });
-
-  it('fixes a single shifted line individually without moving other lines', () => {
-    const pcm = buildSyntheticVocalPcm(24, sampleRate, phrases);
-    const env = extractVocalEnvelopeFromPcm(pcm, pcm, sampleRate, 24);
-    const lyric = makeLyric(0);
-    // Shift ONLY line 2 (index 1) 1.5s early
-    lyric.lines[1].startTime = 6.5;
-    lyric.lines[1].endTime = 9.0;
-
-    const report = verifyLyricsAgainstEnvelope(baseTrack, lyric, env);
-    const single = autoFixSingleLine(lyric, 'l_1', report);
-    assert.ok(single !== null);
-    assert.equal(single!.fixedLyric.lines[0].startTime, lyric.lines[0].startTime);
-    assert.equal(single!.fixedLyric.lines[2].startTime, lyric.lines[2].startTime);
-    assert.ok(
-      Math.abs(single!.fixedLyric.lines[1].startTime - 8.0) <= 0.35,
-      `Expected line 2 snapped near 8.0s, got ${single!.fixedLyric.lines[1].startTime}`
-    );
-  });
-});
-
 describe('formatTrackName', () => {
   it('removes TV size, official, video, and codec clutter', () => {
     assert.equal(
@@ -455,6 +305,38 @@ describe('geminiTasks (rename & pick-lyrics)', () => {
     ]);
     assert.equal(bestIdx, 2);
 
+    const metaMatchedIdx = selectBestLyricFallback(
+      {
+        title: 'Midnight City',
+        artist: 'M83',
+        album: "Hurry Up, We're Dreaming",
+        year: 2011,
+        genre: 'Synth-pop',
+        duration: 243,
+      },
+      [
+        {
+          title: 'Different Song',
+          artist: 'Other Artist',
+          album: 'Wrong Album',
+          syncMode: 'word',
+          duration: 180,
+          lineCount: 25,
+          preview: 'Unrelated line / Second line',
+        },
+        {
+          title: 'Midnight City',
+          artist: 'M83',
+          album: "Hurry Up, We're Dreaming",
+          syncMode: 'word',
+          duration: 243,
+          lineCount: 42,
+          preview: 'Waiting in a car / Waiting for a ride in the dark',
+        },
+      ]
+    );
+    assert.equal(metaMatchedIdx, 1);
+
     const renamed = normalizeRenameResults(
       [
         { i: 0, t: 'Idol', a: 'YOASOBI' },
@@ -473,6 +355,192 @@ describe('geminiTasks (rename & pick-lyrics)', () => {
       title: 'Blinding Lights (Slowed + Reverb)',
       artist: 'The Weeknd',
     });
+  });
+});
+
+describe('lyricsMakerUtils', () => {
+  const sampleTrack: TrackRecord = {
+    id: 'trk_maker',
+    title: 'Neon Nights',
+    artist: 'Duo',
+    album: 'Singles',
+    duration: 180,
+    format: 'MP3',
+    mimeType: 'audio/mpeg',
+    fileSize: 1024,
+    fileName: 'neon.mp3',
+    dominantColor: '#3366ff',
+    addedAt: 0,
+    playCount: 0,
+  };
+
+  it('parses multiple lyrics in one line, speakers, background-only, and 3+ pipe segments', () => {
+    const parsed = parseMakerText(
+      [
+        'Hold me closer | yeah don\'t let go',
+        'v2: Under neon skies (still waiting)',
+        '(ooh yeah)',
+        'Part A | Part B | Part C',
+      ].join('\n')
+    );
+
+    assert.equal(parsed.length, 5);
+    assert.equal(parsed[0].text, 'Hold me closer');
+    assert.equal(parsed[0].backgroundText, "yeah don't let go");
+    assert.equal(parsed[1].speaker, 'v2');
+    assert.equal(parsed[1].text, 'Under neon skies');
+    assert.equal(parsed[1].backgroundText, 'still waiting');
+    assert.equal(parsed[2].text, 'ooh yeah');
+    assert.equal(parsed[2].isBackgroundOnly, true);
+    assert.equal(parsed[3].text, 'Part A');
+    assert.equal(parsed[3].backgroundText, 'Part B');
+    assert.equal(parsed[4].text, 'Part C');
+    assert.equal(parsed[4].speaker, 'v2');
+
+    // Verify clean round-trip formatting
+    const formatted = formatMakerText(parsed.slice(0, 3));
+    assert.equal(
+      formatted,
+      "Hold me closer | yeah don't let go\nv2: Under neon skies | still waiting\n(ooh yeah)"
+    );
+  });
+
+  it('builds word-synced LyricRecord with both main and secondary word timestamps', () => {
+    const parsed = parseMakerText('Shine so bright | oh oh');
+    parsed[0].startTime = 10;
+    parsed[0].endTime = 14;
+    parsed[0].words = autoDistributeWordTimings(syncWordsFromText(parsed[0].text), 10, 14);
+    parsed[0].backgroundStartTime = 12;
+    parsed[0].backgroundEndTime = 14.5;
+    parsed[0].backgroundWords = autoDistributeWordTimings(
+      syncWordsFromText(parsed[0].backgroundText),
+      12,
+      14.5
+    );
+
+    const record = buildLyricRecordFromMaker(parsed, sampleTrack);
+    assert.equal(record.syncMode, 'word');
+    assert.equal(record.lines.length, 1);
+    assert.equal(record.lines[0].words?.length, 3);
+    assert.equal(record.lines[0].backgroundText, 'oh oh');
+    assert.equal(record.lines[0].backgroundWords?.length, 2);
+    assert.equal(record.lines[0].backgroundWords?.[0].isBackground, true);
+    assert.ok(record.lines[0].words![0].startTime >= 10);
+    assert.ok(record.lines[0].words![2].endTime <= 14.01);
+
+    // Hydrates back losslessly into maker lines
+    const rehydrated = makerLinesFromLyricRecord(record);
+    assert.equal(rehydrated[0].words.length, 3);
+    assert.equal(rehydrated[0].backgroundWords.length, 2);
+    assert.equal(rehydrated[0].backgroundText, 'oh oh');
+  });
+});
+
+describe('geminiRenameStats', () => {
+  it('computes renamed vs kept-original breakdown percentages accurately', () => {
+    assert.deepEqual(
+      computeRenameBreakdown({
+        renamedCount: 0,
+        unchangedCount: 0,
+        lastUpdatedAt: null,
+        entries: [],
+      }),
+      { total: 0, renamedCount: 0, unchangedCount: 0, renamedPct: 0, unchangedPct: 0 }
+    );
+
+    assert.deepEqual(
+      computeRenameBreakdown({
+        renamedCount: 3,
+        unchangedCount: 1,
+        lastUpdatedAt: 1000,
+        entries: [],
+      }),
+      { total: 4, renamedCount: 3, unchangedCount: 1, renamedPct: 75, unchangedPct: 25 }
+    );
+  });
+
+  it('records only Gemini decisions and deduplicates recent history entries by trackId', () => {
+    const prevStorage = globalThis.localStorage;
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+
+    try {
+      clearGeminiRenameStats();
+      recordGeminiRenameBatch([
+        {
+          trackId: 't1',
+          originalTitle: 'Idol (TV size ver.)',
+          originalArtist: 'YOASOBI',
+          finalTitle: 'Idol',
+          finalArtist: 'YOASOBI',
+          renamed: true,
+          usedGemini: true,
+          source: 'upload',
+        },
+        {
+          trackId: 't2',
+          originalTitle: 'Midnight City',
+          originalArtist: 'M83',
+          finalTitle: 'Midnight City',
+          finalArtist: 'M83',
+          renamed: false,
+          usedGemini: true,
+          source: 'upload',
+        },
+        {
+          trackId: 't3',
+          originalTitle: 'Offline Track (HD)',
+          originalArtist: 'Artist',
+          finalTitle: 'Offline Track',
+          finalArtist: 'Artist',
+          renamed: true,
+          usedGemini: false,
+          source: 'upload',
+        },
+      ]);
+
+      const stats = getGeminiRenameStats();
+      assert.equal(stats.renamedCount, 1);
+      assert.equal(stats.unchangedCount, 1);
+      assert.equal(stats.entries.length, 2);
+
+      // Re-checking t1 updates its recent history entry without duplicating
+      recordGeminiRenameBatch([
+        {
+          trackId: 't1',
+          originalTitle: 'Idol',
+          originalArtist: 'YOASOBI',
+          finalTitle: 'Idol',
+          finalArtist: 'YOASOBI',
+          renamed: false,
+          usedGemini: true,
+          source: 'manual',
+        },
+      ]);
+
+      const after = getGeminiRenameStats();
+      assert.equal(after.renamedCount, 1);
+      assert.equal(after.unchangedCount, 2);
+      assert.equal(after.entries.length, 2);
+      assert.equal(after.entries[0].trackId, 't1');
+      assert.equal(after.entries[0].renamed, false);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
   });
 });
 
