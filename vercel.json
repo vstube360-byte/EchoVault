@@ -7,6 +7,9 @@
     "api/lyrics/romanize.ts": {
       "maxDuration": 30,
       "includeFiles": "node_modules/kuroshiro-analyzer-kuromoji/dict/**"
+    },
+    "api/lyrics/align.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [
