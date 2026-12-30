@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldAlert,
   Sparkles,
   Wand2,
@@ -31,6 +32,11 @@ import {
   LineFixChange,
   LyricsAudioCheckReport,
 } from '../utils/lyricsAudioVerify';
+import {
+  fetchForcedAlignmentStatus,
+  ForcedAlignmentStatus,
+  runForcedAlignmentForTrack,
+} from '../utils/forcedAlignmentClient';
 import { AudioSyncBatchPanel } from './lyrics/AudioSyncBatchPanel';
 
 interface LyricsAudioCheckModalProps {
@@ -266,6 +272,9 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
   const [lastFixNote, setLastFixNote] = useState<string | null>(null);
   const [lastLineChanges, setLastLineChanges] = useState<LineFixChange[]>([]);
   const [hasBackup, setHasBackup] = useState(false);
+  const [alignStatus, setAlignStatus] = useState<ForcedAlignmentStatus | null>(null);
+  const [isForcedAligning, setIsForcedAligning] = useState(false);
+  const [forcedAlignError, setForcedAlignError] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -277,6 +286,16 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
       cancelled = true;
     };
   }, [track.id, lyric?.updatedAt]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchForcedAlignmentStatus().then((status) => {
+      if (!cancelled) setAlignStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -377,6 +396,35 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
     setLastLineChanges(summary.lineChanges);
     setHasBackup(true);
     onApplyFixedLyric(summary.fixedLyric, note);
+  };
+
+  const handleRunForcedAlignment = async () => {
+    if (!lyric || !onApplyFixedLyric) return;
+    setIsForcedAligning(true);
+    setForcedAlignError(null);
+    try {
+      const blob = await getAudioBlob(track.id);
+      if (!blob) {
+        setForcedAlignError('Audio file could not be loaded from offline storage.');
+        return;
+      }
+      const res = await runForcedAlignmentForTrack(track, lyric, blob);
+      if (!mountedRef.current) return;
+      const note = `Aligned ${res.alignedLineCount} lines with ${res.engine}${
+        res.vocalSeparated ? ' (vocals separated)' : ''
+      }`;
+      setLastFixNote(note);
+      setLastLineChanges([]);
+      setHasBackup(true);
+      onApplyFixedLyric(res.alignedLyric, note);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setForcedAlignError(
+        err instanceof Error ? err.message : 'Forced alignment failed.'
+      );
+    } finally {
+      if (mountedRef.current) setIsForcedAligning(false);
+    }
   };
 
   const handleFixSingleLine = (lineId: string) => {
@@ -648,11 +696,32 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                   </div>
                 )}
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
+                  {onApplyFixedLyric && alignStatus?.configured && (
+                    <button
+                      type="button"
+                      disabled={isForcedAligning}
+                      onClick={() => void handleRunForcedAlignment()}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60"
+                    >
+                      {isForcedAligning ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Server className="h-3.5 w-3.5" />
+                      )}
+                      {isForcedAligning
+                        ? 'Separating Vocals & Aligning…'
+                        : 'Vocal AI Align (Demucs + stable-ts)'}
+                    </button>
+                  )}
                   {canFixAllLines && (
                     <button
                       type="button"
                       onClick={handleFixAllLines}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90"
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-colors ${
+                        alignStatus?.configured
+                          ? 'border border-ev-border bg-ev-elevated font-medium text-ev-text hover:bg-ev-hover'
+                          : 'bg-ev-accent font-semibold text-ev-on-accent hover:opacity-90'
+                      }`}
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       Fix All Lines
@@ -663,7 +732,7 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                       type="button"
                       onClick={handleApplyOffset}
                       className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-colors ${
-                        canFixAllLines
+                        canFixAllLines || alignStatus?.configured
                           ? 'border border-ev-border bg-ev-elevated font-medium text-ev-text hover:bg-ev-hover'
                           : 'bg-ev-accent font-semibold text-ev-on-accent hover:opacity-90'
                       }`}
@@ -940,9 +1009,34 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                 </div>
               )}
 
+              {/* Forced Alignment (Demucs + stable-ts) Status / Error */}
+              {forcedAlignError && (
+                <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                  {forcedAlignError}
+                </div>
+              )}
+
+              {alignStatus && !alignStatus.configured && (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-sky-400/25 bg-sky-500/8 px-3.5 py-3 text-xs text-sky-100/90">
+                  <Server className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-sky-200">
+                      Forced Alignment Worker Not Connected (Demucs + stable-ts)
+                    </div>
+                    <p className="leading-relaxed text-sky-100/75">
+                      For true singing-voice separation and word-level forced alignment, deploy the
+                      included <span className="font-mono">alignment-service/</span> Python worker
+                      (Docker + GPU recommended) and set{' '}
+                      <span className="font-mono">ALIGNMENT_SERVICE_URL</span> on the server.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <p className="text-center text-[11px] text-ev-muted">
-                Checks run 100% offline using vocal-band energy (300Hz–3.4kHz), pauses, tempo
-                drift, and lyric metadata. No audio is uploaded.
+                The offline check uses vocal-band energy (300Hz–3.4kHz), so dense guitars or synths
+                can affect scores. Use the connected Demucs + stable-ts worker for exact word
+                alignment.
               </p>
             </>
           ) : null}

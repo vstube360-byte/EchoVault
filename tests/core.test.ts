@@ -28,6 +28,10 @@ import {
   verifyLyricsAgainstEnvelope,
 } from '../src/utils/lyricsAudioVerify.ts';
 import { formatTrackName } from '../src/utils/trackNameFormatter.ts';
+import {
+  getForcedAlignmentStatus,
+  runForcedAlignmentProxy,
+} from '../api/_lib/forcedAlign.ts';
 import type { LyricRecord } from '../src/types/music.ts';
 
 describe('audioMetadata helpers', () => {
@@ -404,3 +408,57 @@ describe('formatTrackName', () => {
     assert.equal(jp.title, 'アイドル');
   });
 });
+
+describe('forcedAlign proxy', () => {
+  it('reports unconfigured status and returns 503 when ALIGNMENT_SERVICE_URL is unset', async () => {
+    const prev = process.env.ALIGNMENT_SERVICE_URL;
+    delete process.env.ALIGNMENT_SERVICE_URL;
+    try {
+      const status = getForcedAlignmentStatus();
+      assert.equal(status.configured, false);
+      assert.equal(status.supportsWordTimestamps, true);
+      assert.equal(status.supportsVocalSeparation, true);
+
+      const res = await runForcedAlignmentProxy({
+        lines: [{ id: 'l1', text: 'Hello world' }],
+        audioBase64: Buffer.from('fake').toString('base64'),
+      });
+      assert.equal(res.status, 503);
+      assert.equal(res.body.configured, false);
+    } finally {
+      if (prev !== undefined) process.env.ALIGNMENT_SERVICE_URL = prev;
+    }
+  });
+
+  it('rejects non-http(s) ALIGNMENT_SERVICE_URL and validates missing lines/audio', async () => {
+    const prev = process.env.ALIGNMENT_SERVICE_URL;
+    try {
+      process.env.ALIGNMENT_SERVICE_URL = 'file:///etc/passwd';
+      const badUrl = await runForcedAlignmentProxy({
+        lines: [{ id: 'l1', text: 'Hello' }],
+        audioBase64: Buffer.from('fake').toString('base64'),
+      });
+      assert.equal(badUrl.status, 500);
+      assert.equal(badUrl.body.configured, false);
+
+      process.env.ALIGNMENT_SERVICE_URL = 'https://align.example.com';
+      assert.equal(getForcedAlignmentStatus().configured, true);
+
+      const noLines = await runForcedAlignmentProxy({
+        lines: [],
+        audioBase64: Buffer.from('fake').toString('base64'),
+      });
+      assert.equal(noLines.status, 400);
+
+      const noAudio = await runForcedAlignmentProxy({
+        lines: [{ id: 'l1', text: 'Hello' }],
+        audioBase64: '',
+      });
+      assert.equal(noAudio.status, 400);
+    } finally {
+      if (prev === undefined) delete process.env.ALIGNMENT_SERVICE_URL;
+      else process.env.ALIGNMENT_SERVICE_URL = prev;
+    }
+  });
+});
+

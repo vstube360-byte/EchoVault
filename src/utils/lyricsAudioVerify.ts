@@ -935,6 +935,10 @@ export function verifyLyricsAgainstEnvelope(
   let headline = 'Lyrics match & sync looks solid';
   let summary = `${vocalLineCoveragePct}% of lyric lines overlap detected vocals with tight timing alignment.`;
 
+  const suggestedCoveragePct = Math.round(suggestedVocalCoverage * 100);
+  const scoreGain = suggestedSyncScore - currentSyncScore;
+  const coverageGain = suggestedCoveragePct - vocalLineCoveragePct;
+
   if (
     metaCheck.status === 'mismatch' ||
     (structureMatchScore < 42 && suggestedVocalCoverage < 0.58) ||
@@ -947,27 +951,32 @@ export function verifyLyricsAgainstEnvelope(
         : 'Low audio-to-lyric match';
     summary =
       metaCheck.note ||
-      `Only ${Math.round(
-        suggestedVocalCoverage * 100
-      )}% of lines fit vocal activity even at the best offset. Check Versions to compare another source.`;
-  } else if (absDrift >= 800 && timedLines.length >= 6) {
+      `Only ${suggestedCoveragePct}% of lines fit vocal activity even at the best offset. Check Versions or use Forced Alignment for exact vocal syncing.`;
+  } else if (
+    absDrift >= 1400 &&
+    timedLines.length >= 8 &&
+    suggestedVocalCoverage >= 0.55
+  ) {
     verdict = 'drift';
-    headline = 'Timing drifts across the track';
-    summary = `The second half shifts by about ${formatOffsetShort(
+    headline = 'Possible timing drift across the track';
+    summary = `The second half appears shifted by ~${formatOffsetShort(
       driftMs!
-    )} relative to the first half — this often means a different edit, remix, or speed version.`;
-  } else if (absOffsetDelta >= 350 && suggestedSyncScore >= currentSyncScore + 4) {
+    )} vs the first half. For accurate music alignment, use Forced Alignment (Demucs + WhisperX/stable-ts).`;
+  } else if (
+    absOffsetDelta >= 550 &&
+    (scoreGain >= 16 || (scoreGain >= 10 && coverageGain >= 15))
+  ) {
     verdict = 'offset';
-    headline = `Sync is off by ~${formatOffsetShort(offsetDeltaMs)}`;
+    headline = `Likely off by ~${formatOffsetShort(offsetDeltaMs)}`;
     summary = `Shifting the offset from ${formatOffsetShort(
       currentOffsetMs
     )} to ${formatOffsetShort(
       suggestedOffsetMs
-    )} aligns the lyrics cleanly with the song's vocal peaks (${currentSyncScore}% → ${suggestedSyncScore}%).`;
-  } else if (silentLineCount >= Math.max(3, Math.round(timedLines.length * 0.35))) {
+    )} produces a much stronger vocal match (${currentSyncScore}% → ${suggestedSyncScore}%).`;
+  } else if (silentLineCount >= Math.max(4, Math.round(timedLines.length * 0.45))) {
     verdict = 'mismatch';
     headline = 'Many lines sit over quiet audio';
-    summary = `${silentLineCount} of ${timedLines.length} lines fall outside strong vocal energy. Try another version or verify the offset manually.`;
+    summary = `${silentLineCount} of ${timedLines.length} lines fall outside strong vocal energy. Try another version or Forced Alignment.`;
   } else if (unmatchedVocalGaps.length > 0) {
     summary += ` Found ${unmatchedVocalGaps.length} long vocal section${
       unmatchedVocalGaps.length > 1 ? 's' : ''
@@ -1037,11 +1046,8 @@ export interface LyricAutoFixSummary {
  */
 export function canAutoFixReport(report: LyricsAudioCheckReport): boolean {
   if (report.verdict === 'plain' || report.envelope.isEffectivelySilent) return false;
-  if (Math.abs(report.offsetDeltaMs) >= 150 && report.suggestedSyncScore >= report.currentSyncScore) {
-    return true;
-  }
-  if (report.driftMs !== null && Math.abs(report.driftMs) >= 350) return true;
-  if (report.outOfBoundsCount > 0 || report.shiftedLineCount > 0) return true;
+  if (report.verdict === 'offset' || report.verdict === 'drift') return true;
+  if (report.outOfBoundsCount > 0) return true;
   return false;
 }
 

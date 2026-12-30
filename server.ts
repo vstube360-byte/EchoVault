@@ -8,6 +8,10 @@ import {
   fetchOnlineLyricsPayload,
 } from './api/_lib/lyricsLookup.js';
 import { romanizeLyricsPayload } from './api/_lib/romanizeEngine.js';
+import {
+  getForcedAlignmentStatus,
+  runForcedAlignmentProxy,
+} from './api/_lib/forcedAlign.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,6 +91,24 @@ async function startServer() {
       return res.status(500).json({ error: 'Failed to search lyric versions.' });
     }
   });
+
+  app.get('/api/lyrics/align/status', (_req, res) => {
+    return res.json(getForcedAlignmentStatus());
+  });
+
+  app.post(
+    '/api/lyrics/align',
+    express.json({ limit: '34mb' }),
+    async (req, res) => {
+      try {
+        const result = await runForcedAlignmentProxy((req.body ?? {}) as Record<string, unknown>);
+        return res.status(result.status).json(result.body);
+      } catch (err) {
+        console.error('Forced alignment error:', err);
+        return res.status(500).json({ error: 'Forced alignment failed.' });
+      }
+    }
+  );
 
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');
