@@ -42,11 +42,11 @@ export const BackgroundQueuesSection: React.FC<BackgroundQueuesSectionProps> = (
     const totalCount = libraryTracks.length;
     const progressPct =
       totalCount > 0 ? Math.round(((savedCount + notFoundCount + skippedCount) / totalCount) * 100) : 0;
-    const activeTrack = lyricsQueue.activeTrackId
-      ? libraryTracks.find((t) => t.id === lyricsQueue.activeTrackId) ?? null
-      : null;
-    return { totalCount, savedCount, notFoundCount, skippedCount, remainingCount, progressPct, activeTrack };
-  }, [libraryTracks, hasLyricsMap, skippedLyricsSyncIds, lyricsQueue.statusMap, lyricsQueue.activeTrackId]);
+    const activeIdSet = new Set<string>(lyricsQueue.activeTrackIds);
+    if (lyricsQueue.activeTrackId) activeIdSet.add(lyricsQueue.activeTrackId);
+    const activeTracksList = libraryTracks.filter((t) => activeIdSet.has(t.id));
+    return { totalCount, savedCount, notFoundCount, skippedCount, remainingCount, progressPct, activeTracksList };
+  }, [libraryTracks, hasLyricsMap, skippedLyricsSyncIds, lyricsQueue.statusMap, lyricsQueue.activeTrackId, lyricsQueue.activeTrackIds]);
 
   const waveSummary = useMemo(() => {
     let readyCount = 0;
@@ -121,9 +121,15 @@ export const BackgroundQueuesSection: React.FC<BackgroundQueuesSectionProps> = (
               />
             </div>
 
-            {lyricsSummary.activeTrack && (
+            {lyricsSummary.activeTracksList.length > 0 && (
               <p className="mt-2 truncate text-xs text-ev-muted">
-                Syncing: <span className="text-ev-text">{lyricsSummary.activeTrack.title}</span>
+                Syncing{' '}
+                {lyricsSummary.activeTracksList.length > 1
+                  ? `${lyricsSummary.activeTracksList.length} songs: `
+                  : ''}
+                <span className="text-ev-text">
+                  {lyricsSummary.activeTracksList.map((t) => t.title).join(', ')}
+                </span>
               </p>
             )}
 

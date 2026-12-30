@@ -63,6 +63,7 @@ interface CircularWaveVisualizerProps {
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
+  onOpenVersionsModal?: () => void;
   onOpenFullscreenLyrics: () => void;
 }
 
@@ -93,6 +94,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
+  onOpenVersionsModal,
   onOpenFullscreenLyrics,
 }) => {
   const currentTime = usePlaybackTime();
@@ -277,7 +279,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                 </div>
               </div>
 
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-white/12 bg-black/25 p-4 backdrop-blur-md sm:p-6 lg:col-span-7">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-white/12 bg-black/40 p-4 sm:p-6 lg:col-span-7">
                 <LyricsView
                   track={track}
                   lyric={lyric}
@@ -293,6 +295,7 @@ export const CircularWaveVisualizer: React.FC<CircularWaveVisualizerProps> = Rea
                   onUpdateOffset={onUpdateOffset}
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
+                  onOpenVersionsModal={onOpenVersionsModal}
                   onOpenFullscreenLyrics={() => {
                     onClose();
                     onOpenFullscreenLyrics();

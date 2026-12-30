@@ -6,6 +6,7 @@ import {
   FileText,
   Globe,
   Languages,
+  Layers,
   Loader2,
   Maximize2,
   Minus,
@@ -51,6 +52,7 @@ interface LyricsViewProps {
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
+  onOpenVersionsModal?: () => void;
   onOpenFullscreenLyrics?: () => void;
   compact?: boolean;
   cinemaMode?: boolean;
@@ -72,6 +74,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
+  onOpenVersionsModal,
   onOpenFullscreenLyrics,
   compact = false,
   cinemaMode = false,
@@ -356,6 +359,19 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
             </button>
           </div>
 
+          {!compact && onOpenVersionsModal && (
+            <button
+              type="button"
+              onClick={onOpenVersionsModal}
+              className={`flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${chipBg}`}
+              aria-label="Browse all lyric versions"
+              title="Browse & download all lyric versions"
+            >
+              <Layers className="h-3.5 w-3.5 text-ev-accent" />
+              <span className="hidden sm:inline">Versions</span>
+            </button>
+          )}
+
           {!compact && (
             <>
               <button
@@ -531,6 +547,16 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
               >
                 Import
               </button>
+              {onOpenVersionsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenVersionsModal}
+                  className={`flex min-h-[42px] cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 text-sm font-medium transition-colors whitespace-nowrap ${chipBg}`}
+                >
+                  <Layers className="h-4 w-4 text-ev-accent" />
+                  Versions
+                </button>
+              )}
             </div>
 
             <div className="mt-5 grid w-full grid-cols-2 gap-1.5 pb-4">
@@ -592,6 +618,7 @@ export const LyricsView: React.FC<LyricsViewProps> = React.memo(({
         onDownload={handleDownload}
         onOpenImport={() => fileInputRef.current?.click()}
         onOpenSyncEditor={onOpenSyncEditor}
+        onOpenVersionsModal={onOpenVersionsModal}
         onRemoveLyrics={onRemoveLyrics}
       />
     </div>

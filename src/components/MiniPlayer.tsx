@@ -363,7 +363,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
 
   if (!track) {
     return (
-      <footer className="pb-safe-sm relative z-30 border-t border-ev-border bg-ev-sidebar/96 px-5 pt-3 backdrop-blur-md transition-colors duration-200">
+      <footer className="pb-safe-sm relative z-30 border-t border-ev-border bg-ev-sidebar px-5 pt-3 transition-colors duration-200">
         <div className="flex h-12 items-center justify-between text-xs text-ev-muted">
           <span>Select a track</span>
         </div>
@@ -383,7 +383,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
           touchStartY.current = null;
         }
       }}
-      className="pb-safe relative z-30 border-t border-ev-border bg-ev-sidebar/96 backdrop-blur-md select-none transition-colors duration-200"
+      className="pb-safe relative z-30 border-t border-ev-border bg-ev-sidebar select-none transition-colors duration-200"
     >
       {/* Top Edge Interactive Progress Scrubber (tap/drag directly on portrait & compact screens) */}
       <div className="relative h-1.5 w-full overflow-hidden bg-ev-hover md:h-[2.5px]">

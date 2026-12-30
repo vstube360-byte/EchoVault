@@ -92,10 +92,15 @@ export function useLyricsSync({
   const autoLyricAttemptedRef = useRef<Set<string>>(new Set());
   const autoLyricInFlightRef = useRef<Set<string>>(new Set());
   const manualLyricInFlightRef = useRef<Set<string>>(new Set());
+  const activeQueueIdsRef = useRef<Set<string>>(new Set());
   const lyricFetchSeqRef = useRef<Record<string, number>>({});
+  const rateLimitRetriesRef = useRef<Record<string, number>>({});
+  const cooldownUntilRef = useRef<number>(0);
+  const adaptiveConcurrencyRef = useRef<number>(4);
   const romanizeCheckedRef = useRef<Set<string>>(new Set());
   const batchAutoSyncRunningRef = useRef(false);
   const lyricsQueuePausedRef = useRef(false);
+  const currentTrackIdRef = useRef<string | null>(currentTrack?.id ?? null);
 
   const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
   const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
@@ -103,12 +108,28 @@ export function useLyricsSync({
   const skippedLyricsSyncIdsRef = useRef<Set<string>>(new Set(skippedLyricsSyncIds));
   const showLyricsInMediaPlayerRef = useRef<boolean>(showLyricsInMediaPlayer);
 
+  currentTrackIdRef.current = currentTrack?.id ?? null;
   lyricsQueuePausedRef.current = lyricsQueuePaused;
   defaultLyricsSourceRef.current = defaultLyricsSource;
   lyricsAutoFallbackRef.current = lyricsAutoFallback;
   preferWordLyricsRef.current = preferWordLyrics;
   skippedLyricsSyncIdsRef.current = new Set(skippedLyricsSyncIds);
   showLyricsInMediaPlayerRef.current = showLyricsInMediaPlayer;
+
+  const markQueueTrackActive = useCallback((trackId: string, active: boolean) => {
+    if (active) {
+      activeQueueIdsRef.current.add(trackId);
+    } else {
+      activeQueueIdsRef.current.delete(trackId);
+    }
+    const ids = Array.from(activeQueueIdsRef.current);
+    updateLyricsQueueState((prev) => ({
+      ...prev,
+      activeTrackIds: ids,
+      activeTrackId: ids[0] ?? null,
+      statusMap: active ? { ...prev.statusMap, [trackId]: 'syncing' } : prev.statusMap,
+    }));
+  }, []);
 
   // Reflect persisted skipped IDs in the queue store on mount
   useEffect(() => {
@@ -258,11 +279,7 @@ export function useLyricsSync({
             : `${getLyricsSourceLabel(targetSource)} & fallbacks`
         );
       }
-      updateLyricsQueueState((prev) => ({
-        ...prev,
-        activeTrackId: track.id,
-        statusMap: { ...prev.statusMap, [track.id]: 'syncing' },
-      }));
+      markQueueTrackActive(track.id, true);
 
       try {
         if (options?.silent) {
@@ -456,13 +473,105 @@ export function useLyricsSync({
           !autoLyricInFlightRef.current.has(track.id) &&
           !manualLyricInFlightRef.current.has(track.id)
         ) {
-          updateLyricsQueueState((prev) =>
-            prev.activeTrackId === track.id ? { ...prev, activeTrackId: null } : prev
-          );
+          markQueueTrackActive(track.id, false);
         }
       }
     },
-    [isMountedRef, refreshLibraryFromDb, setLyricsMap, setTracks, showToast]
+    [isMountedRef, markQueueTrackActive, refreshLibraryFromDb, setLyricsMap, setTracks, showToast]
+  );
+
+  // Silent worker-backed sync returning rate-limit signals for the adaptive parallel pool
+  const runSilentLyricSync = useCallback(
+    async (
+      track: TrackRecord
+    ): Promise<{ saved: boolean; rateLimited: boolean; retryAfterMs: number }> => {
+      if (
+        !navigator.onLine ||
+        skippedLyricsSyncIdsRef.current.has(track.id) ||
+        autoLyricInFlightRef.current.has(track.id) ||
+        manualLyricInFlightRef.current.has(track.id)
+      ) {
+        return { saved: false, rateLimited: false, retryAfterMs: 0 };
+      }
+
+      const targetSource = defaultLyricsSourceRef.current;
+      const strictSingle = !lyricsAutoFallbackRef.current;
+      const fetchSeq = (lyricFetchSeqRef.current[track.id] ?? 0) + 1;
+      lyricFetchSeqRef.current[track.id] = fetchSeq;
+
+      autoLyricAttemptedRef.current.add(track.id);
+      autoLyricInFlightRef.current.add(track.id);
+      markQueueTrackActive(track.id, true);
+
+      try {
+        const wRes = await runWorkerFetchLyrics(track, {
+          preferredSource: targetSource,
+          sourceOnly: strictSingle,
+          preferWordLyrics: preferWordLyricsRef.current,
+        });
+        if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
+          return { saved: false, rateLimited: false, retryAfterMs: 0 };
+        }
+        if (wRes.updatedTrack) {
+          const finalized = wRes.updatedTrack;
+          setTracks((prev) => prev.map((t) => (t.id === finalized.id ? finalized : t)));
+        }
+        if (wRes.found && wRes.lyric) {
+          delete rateLimitRetriesRef.current[track.id];
+          setLyricsMap((prev) => ({ ...prev, [track.id]: wRes.lyric! }));
+          if (wRes.sourceId && wRes.sourceId !== defaultLyricsSourceRef.current) {
+            setDefaultLyricsSource(wRes.sourceId);
+            defaultLyricsSourceRef.current = wRes.sourceId;
+            saveDefaultLyricsSource(wRes.sourceId);
+          }
+          updateLyricsQueueState((prev) => ({
+            ...prev,
+            statusMap: { ...prev.statusMap, [track.id]: 'saved' },
+          }));
+          return { saved: true, rateLimited: false, retryAfterMs: 0 };
+        }
+
+        if (wRes.rateLimited) {
+          const retries = (rateLimitRetriesRef.current[track.id] ?? 0) + 1;
+          rateLimitRetriesRef.current[track.id] = retries;
+          if (retries <= 2) {
+            autoLyricAttemptedRef.current.delete(track.id);
+            updateLyricsQueueState((prev) => ({
+              ...prev,
+              statusMap: { ...prev.statusMap, [track.id]: 'pending' },
+            }));
+          } else {
+            updateLyricsQueueState((prev) => ({
+              ...prev,
+              statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+            }));
+          }
+          return {
+            saved: false,
+            rateLimited: true,
+            retryAfterMs: wRes.retryAfterMs ?? 12_000,
+          };
+        }
+
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
+        return { saved: false, rateLimited: false, retryAfterMs: 0 };
+      } catch {
+        updateLyricsQueueState((prev) => ({
+          ...prev,
+          statusMap: { ...prev.statusMap, [track.id]: 'not_found' },
+        }));
+        return { saved: false, rateLimited: false, retryAfterMs: 0 };
+      } finally {
+        autoLyricInFlightRef.current.delete(track.id);
+        if (!manualLyricInFlightRef.current.has(track.id)) {
+          markQueueTrackActive(track.id, false);
+        }
+      }
+    },
+    [markQueueTrackActive, setLyricsMap, setTracks]
   );
 
   const hasLyricsMap = useMemo(() => {
@@ -491,22 +600,25 @@ export function useLyricsSync({
         !skippedLyricsSyncIdsRef.current.has(t.id)
       ) {
         autoLyricAttemptedRef.current.delete(t.id);
+        delete rateLimitRetriesRef.current[t.id];
         missingIds.push(t.id);
       }
     }
     if (missingIds.length === 0) return;
+    cooldownUntilRef.current = 0;
+    adaptiveConcurrencyRef.current = 4;
     updateLyricsQueueState((prev) => {
       const nextStatus = { ...prev.statusMap };
       for (const id of missingIds) {
         nextStatus[id] = 'pending';
       }
-      return { ...prev, statusMap: nextStatus, isPaused: false };
+      return { ...prev, statusMap: nextStatus, isPaused: false, rateLimitedUntil: null };
     });
     setLyricsQueuePaused(false);
     setLyricsSyncTrigger((n) => n + 1);
   }, [lyricsMapRef, tracksRef]);
 
-  // Automatically search and save lyrics offline in background worker (never blocks UI scroll/animations)
+  // Automatically fetch lyrics for all missing tracks simultaneously via an adaptive rate-limit-aware pool
   useEffect(() => {
     if (isLoadingLibrary || !isOnline || activeTracks.length === 0) return;
     if (lyricsQueuePaused) return;
@@ -521,41 +633,147 @@ export function useLyricsSync({
     );
     if (!hasPending) return;
 
+    const MAX_CONCURRENCY = 4;
     batchAutoSyncRunningRef.current = true;
-    updateLyricsQueueState({ isSyncing: true });
+    adaptiveConcurrencyRef.current = MAX_CONCURRENCY;
+    updateLyricsQueueState({ isSyncing: true, rateLimitedUntil: null });
+
+    const waitUntilVisibleAndActive = async () => {
+      if (document.hidden) {
+        await new Promise<void>((resolve) => {
+          const onVis = () => {
+            if (!document.hidden) {
+              document.removeEventListener('visibilitychange', onVis);
+              resolve();
+            }
+          };
+          document.addEventListener('visibilitychange', onVis);
+        });
+      }
+    };
+
+    const waitOutCooldown = async () => {
+      while (
+        isMountedRef.current &&
+        navigator.onLine &&
+        !lyricsQueuePausedRef.current &&
+        Date.now() < cooldownUntilRef.current
+      ) {
+        const remaining = cooldownUntilRef.current - Date.now();
+        await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 1000)));
+      }
+      if (Date.now() >= cooldownUntilRef.current) {
+        updateLyricsQueueState((prev) =>
+          prev.rateLimitedUntil ? { ...prev, rateLimitedUntil: null } : prev
+        );
+      }
+    };
+
+    const pickNextTrack = (): TrackRecord | null => {
+      const playingId = currentTrackIdRef.current;
+      let fallback: TrackRecord | null = null;
+      for (const t of tracksRef.current) {
+        if (
+          t.isSample ||
+          t.deletedAt ||
+          lyricsMapRef.current[t.id] ||
+          skippedLyricsSyncIdsRef.current.has(t.id) ||
+          autoLyricAttemptedRef.current.has(t.id) ||
+          autoLyricInFlightRef.current.has(t.id) ||
+          manualLyricInFlightRef.current.has(t.id)
+        ) {
+          continue;
+        }
+        if (playingId && t.id === playingId) return t;
+        if (!fallback) fallback = t;
+      }
+      return fallback;
+    };
 
     (async () => {
       let savedCount = 0;
-      try {
+      let activeWorkers = 0;
+      let storageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const scheduleStorageRefresh = () => {
+        if (storageRefreshTimer) return;
+        storageRefreshTimer = setTimeout(() => {
+          storageRefreshTimer = null;
+          if (!isMountedRef.current) return;
+          getStorageBreakdown()
+            .then((bd) => {
+              if (isMountedRef.current) setStorageBreakdown(bd);
+            })
+            .catch(() => {});
+        }, 1200);
+      };
+
+      const runWorker = async (workerIndex: number) => {
+        if (workerIndex > 0) {
+          // Small stagger so initial parallel burst spreads smoothly across rate limiters
+          await new Promise((resolve) => setTimeout(resolve, workerIndex * 90));
+        }
+
         while (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
-          if (document.hidden) {
-            await new Promise<void>((resolve) => {
-              const onVis = () => {
-                if (!document.hidden) {
-                  document.removeEventListener('visibilitychange', onVis);
-                  resolve();
-                }
-              };
-              document.addEventListener('visibilitychange', onVis);
-            });
+          await waitUntilVisibleAndActive();
+          if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
+
+          if (Date.now() < cooldownUntilRef.current) {
+            await waitOutCooldown();
+            if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
           }
+
+          if (workerIndex >= adaptiveConcurrencyRef.current) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+
           await waitForUiIdle();
           if (!isMountedRef.current || !navigator.onLine || lyricsQueuePausedRef.current) break;
 
-          const nextTrack = tracksRef.current.find(
-            (t) =>
-              !t.isSample &&
-              !t.deletedAt &&
-              !lyricsMapRef.current[t.id] &&
-              !skippedLyricsSyncIdsRef.current.has(t.id) &&
-              !autoLyricAttemptedRef.current.has(t.id)
-          );
-          if (!nextTrack) break;
-          const ok = await handleFetchOnlineLyrics(nextTrack, { silent: true });
-          if (ok) savedCount++;
-          if (isMountedRef.current && navigator.onLine && !lyricsQueuePausedRef.current) {
-            await new Promise((resolve) => setTimeout(resolve, 150));
+          const nextTrack = pickNextTrack();
+          if (!nextTrack) {
+            if (activeWorkers === 0) break;
+            // Wait briefly in case a rate-limited track is about to become eligible for retry
+            if (Date.now() < cooldownUntilRef.current) {
+              await waitOutCooldown();
+              continue;
+            }
+            break;
           }
+
+          activeWorkers++;
+          try {
+            const outcome = await runSilentLyricSync(nextTrack);
+            if (outcome.saved) {
+              savedCount++;
+              adaptiveConcurrencyRef.current = Math.min(
+                MAX_CONCURRENCY,
+                adaptiveConcurrencyRef.current + 1
+              );
+              scheduleStorageRefresh();
+            } else if (outcome.rateLimited) {
+              const waitMs = Math.min(Math.max(outcome.retryAfterMs, 4000), 60_000);
+              const until = Date.now() + waitMs;
+              if (until > cooldownUntilRef.current) {
+                cooldownUntilRef.current = until;
+              }
+              adaptiveConcurrencyRef.current = 1;
+              updateLyricsQueueState({ rateLimitedUntil: cooldownUntilRef.current });
+            }
+          } finally {
+            activeWorkers = Math.max(0, activeWorkers - 1);
+          }
+        }
+      };
+
+      try {
+        await Promise.all(
+          Array.from({ length: MAX_CONCURRENCY }, (_, idx) => runWorker(idx))
+        );
+        if (storageRefreshTimer) {
+          clearTimeout(storageRefreshTimer);
+          storageRefreshTimer = null;
         }
         if (isMountedRef.current) {
           getStorageBreakdown()
@@ -571,7 +789,13 @@ export function useLyricsSync({
         }
       } finally {
         batchAutoSyncRunningRef.current = false;
-        updateLyricsQueueState({ isSyncing: false, activeTrackId: null });
+        activeQueueIdsRef.current.clear();
+        updateLyricsQueueState({
+          isSyncing: false,
+          activeTrackId: null,
+          activeTrackIds: [],
+          rateLimitedUntil: null,
+        });
       }
     })();
   }, [
@@ -580,7 +804,7 @@ export function useLyricsSync({
     activeTracks,
     lyricsQueuePaused,
     lyricsSyncTrigger,
-    handleFetchOnlineLyrics,
+    runSilentLyricSync,
     isMountedRef,
     lyricsMapRef,
     setStorageBreakdown,
@@ -695,6 +919,9 @@ export function useLyricsSync({
     lyricsQueuePausedRef.current = true;
     autoLyricAttemptedRef.current.clear();
     romanizeCheckedRef.current.clear();
+    activeQueueIdsRef.current.clear();
+    rateLimitRetriesRef.current = {};
+    cooldownUntilRef.current = 0;
     lyricFetchSeqRef.current = {};
     setFailedSourcesByTrack({});
     setLyricsMap({});
@@ -702,6 +929,8 @@ export function useLyricsSync({
       isPaused: true,
       isSyncing: false,
       activeTrackId: null,
+      activeTrackIds: [],
+      rateLimitedUntil: null,
       statusMap: {},
     });
     await clearAllLyrics();
@@ -721,6 +950,30 @@ export function useLyricsSync({
       showToast('Synchronized lyrics saved offline.');
     },
     [refreshLibraryFromDb, showToast]
+  );
+
+  const handleApplyLyricRecord = useCallback(
+    async (lyric: LyricRecord, metaLabel?: string) => {
+      await saveLyric(lyric);
+      setLyricsMap((prev) => ({ ...prev, [lyric.trackId]: lyric }));
+      setFailedSourcesByTrack((prev) => {
+        if (!prev[lyric.trackId]) return prev;
+        const next = { ...prev };
+        delete next[lyric.trackId];
+        return next;
+      });
+      updateLyricsQueueState((prev) => ({
+        ...prev,
+        statusMap: { ...prev.statusMap, [lyric.trackId]: 'saved' },
+      }));
+      await refreshLibraryFromDb();
+      showToast(
+        metaLabel
+          ? `Saved lyrics offline (${metaLabel}).`
+          : 'Selected lyric version saved offline.'
+      );
+    },
+    [refreshLibraryFromDb, setLyricsMap, showToast]
   );
 
   // Upgrade previously-cached non-Latin lyrics (e.g., Japanese Kanji) with server/offline romanization
@@ -780,5 +1033,6 @@ export function useLyricsSync({
     handleRemoveLyrics,
     handleDeleteAllLyrics,
     handleSaveManualLyrics,
+    handleApplyLyricRecord,
   };
 }

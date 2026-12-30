@@ -63,6 +63,7 @@ interface NowPlayingOverlayProps {
   onUpdateOffset: (trackId: string, offsetMs: number) => void;
   onRemoveLyrics: (trackId: string) => void;
   onOpenSyncEditor: () => void;
+  onOpenVersionsModal?: () => void;
   onOpenFullscreenLyrics?: () => void;
 }
 
@@ -137,6 +138,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
   onUpdateOffset,
   onRemoveLyrics,
   onOpenSyncEditor,
+  onOpenVersionsModal,
   onOpenFullscreenLyrics,
 }) => {
   const [rightTab, setRightTab] = useState<'lyrics' | 'queue'>('lyrics');
@@ -513,7 +515,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
             <div
               className={`${
                 mobilePane !== 'player' ? 'flex' : 'hidden lg:flex'
-              } h-full min-h-0 flex-col overflow-hidden rounded-3xl border border-white/[0.12] bg-black/28 p-5 backdrop-blur-md sm:p-6 lg:col-span-7`}
+              } h-full min-h-0 flex-col overflow-hidden rounded-3xl border border-white/[0.12] bg-black/42 p-5 sm:p-6 lg:col-span-7`}
             >
               {(mobilePane === 'lyrics' || (mobilePane === 'player' && rightTab === 'lyrics')) ? (
                 <LyricsView
@@ -531,6 +533,7 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = React.memo(({
                   onUpdateOffset={onUpdateOffset}
                   onRemoveLyrics={onRemoveLyrics}
                   onOpenSyncEditor={onOpenSyncEditor}
+                  onOpenVersionsModal={onOpenVersionsModal}
                   onOpenFullscreenLyrics={
                     onOpenFullscreenLyrics
                       ? () => {

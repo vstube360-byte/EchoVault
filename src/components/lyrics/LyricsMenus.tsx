@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Download, Globe, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
+import { Check, Download, Globe, Layers, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
 import { LyricRecord, LyricsSourceId, TrackRecord } from '../../types/music';
 import { LyricDownloadFormat } from '../../utils/lyricsParser';
 import { LYRICS_SOURCES } from '../../utils/onlineLyrics';
@@ -23,6 +23,7 @@ interface LyricsMenusProps {
   onDownload: (format: LyricDownloadFormat) => void;
   onOpenImport: () => void;
   onOpenSyncEditor: () => void;
+  onOpenVersionsModal?: () => void;
   onRemoveLyrics: (trackId: string) => void;
 }
 
@@ -48,6 +49,7 @@ export const LyricsMenus: React.FC<LyricsMenusProps> = ({
   onDownload,
   onOpenImport,
   onOpenSyncEditor,
+  onOpenVersionsModal,
   onRemoveLyrics,
 }) => {
   if (typeof document === 'undefined') return null;
@@ -111,6 +113,20 @@ export const LyricsMenus: React.FC<LyricsMenusProps> = ({
                 <span>Auto</span>
                 <Globe className="h-3.5 w-3.5" />
               </button>
+              {onOpenVersionsModal && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseSource();
+                    onOpenVersionsModal();
+                  }}
+                  className="flex min-h-[38px] w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover"
+                >
+                  <span>All Versions</span>
+                  <Layers className="h-3.5 w-3.5 text-ev-accent" />
+                </button>
+              )}
             </div>
           </>,
           document.body
@@ -186,6 +202,20 @@ export const LyricsMenus: React.FC<LyricsMenusProps> = ({
                 <SlidersHorizontal className="h-3.5 w-3.5 text-ev-accent" />
                 <span>Edit</span>
               </button>
+              {onOpenVersionsModal && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCloseMore();
+                    onOpenVersionsModal();
+                  }}
+                  className="flex min-h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                >
+                  <Layers className="h-3.5 w-3.5 text-ev-accent" />
+                  <span>All Versions</span>
+                </button>
+              )}
               {lyric && (
                 <>
                   <div className="my-1 border-t border-ev-border" />

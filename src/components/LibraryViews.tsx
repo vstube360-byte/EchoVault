@@ -47,6 +47,7 @@ interface LibraryViewsProps {
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
   onFetchOnlineLyricsForTrack: (track: TrackRecord) => void;
+  onBrowseLyricVersions: (track: TrackRecord) => void;
   onOpenSyncEditorForTrack: (track: TrackRecord) => void;
   onSelectAlbum: (albumName: string | null) => void;
   onSelectArtist: (artistName: string | null) => void;
@@ -96,6 +97,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onDeleteTrack,
   onAttachLyrics,
   onFetchOnlineLyricsForTrack,
+  onBrowseLyricVersions,
   onOpenSyncEditorForTrack,
   onSelectAlbum,
   onSelectArtist,
@@ -237,6 +239,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
       onDeleteTrack={onDeleteTrack}
       onAttachLyrics={onAttachLyrics}
       onFetchOnlineLyricsForTrack={onFetchOnlineLyricsForTrack}
+      onBrowseLyricVersions={onBrowseLyricVersions}
       onOpenSyncEditorForTrack={onOpenSyncEditorForTrack}
       onTriggerImportAudio={onTriggerImportAudio}
     />

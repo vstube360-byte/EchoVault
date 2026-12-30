@@ -17,7 +17,7 @@ export function AppHeader({
   onOpenSettings,
 }: AppHeaderProps) {
   return (
-    <header className="pt-safe relative z-30 flex shrink-0 items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/90 px-5 pb-3.5 backdrop-blur-md sm:px-8">
+    <header className="pt-safe relative z-30 flex shrink-0 items-center justify-between gap-4 border-b border-ev-border bg-ev-bg/98 px-5 pb-3.5 sm:px-8">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <button
           type="button"

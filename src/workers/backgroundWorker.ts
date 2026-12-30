@@ -42,6 +42,8 @@ export type WorkerResponse =
       sourceId: LyricsSourceId;
       triedSources: LyricsSourceId[];
       instrumental: boolean;
+      rateLimited?: boolean;
+      retryAfterMs?: number;
       error?: string;
     };
 
@@ -87,7 +89,7 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     try {
       let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
       let lastErr: unknown = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           result = await fetchOnlineLyricsForTrack(track, {
             preferredSource: fallbackSourceId,
@@ -98,8 +100,8 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           break;
         } catch (err) {
           lastErr = err;
-          if (attempt < 3) {
-            await new Promise((r) => setTimeout(r, attempt * 1000));
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 1200));
           }
         }
       }
@@ -165,6 +167,8 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         sourceId: result.sourceId,
         triedSources: result.triedSources,
         instrumental: result.instrumental,
+        rateLimited: result.rateLimited,
+        retryAfterMs: result.retryAfterMs,
       };
       ctx.postMessage(response);
     } catch (err) {

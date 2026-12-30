@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LyricLine, LyricRecord, LyricWord } from '../../types/music';
-import { usePlaybackTime } from '../../utils/backgroundStore';
+import { getPlaybackTimeSnapshot, subscribePlaybackTime } from '../../utils/backgroundStore';
 import {
   bindRenderedLinesToLyricsObject,
   ClearLyricsContentArrays,
@@ -356,13 +356,15 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   cinemaMode,
   fullscreenMode,
 }) => {
-  const storeTime = usePlaybackTime();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const entryRefs = useRef<Array<HTMLElement | null>>([]);
   const userScrollingUntilRef = useRef<number>(0);
+  const activeManualScrollUntilRef = useRef<number>(0);
+  const programmaticScrollUntilRef = useRef<number>(0);
+  const isUserReadingRef = useRef<boolean>(false);
   const manualScrollTimerRef = useRef<number | null>(null);
   const scrollAnimRafRef = useRef<number | null>(null);
-  const scrollSpringRef = useRef<Spring>(new Spring(0, 1.55, 0.9));
+  const scrollSpringRef = useRef<Spring>(new Spring(0, 1.85, 0.94));
   const lastSpringPerfRef = useRef<number>(0);
   const lastScrollPosRef = useRef<number>(0);
   const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
@@ -403,47 +405,16 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     [lyric.offsetMs]
   );
 
-  const clearCascadeOffsets = useCallback(() => {
-    const els = entryRefs.current;
-    for (let i = 0; i < els.length; i++) {
-      const el = els[i];
-      if (el && el.style.getPropertyValue('--sl-cascade-y')) {
-        el.style.removeProperty('--sl-cascade-y');
-      }
-    }
-  }, []);
-
   const cancelSmoothScroll = useCallback(() => {
     if (scrollAnimRafRef.current !== null) {
       window.cancelAnimationFrame(scrollAnimRafRef.current);
       scrollAnimRafRef.current = null;
     }
-    clearCascadeOffsets();
-  }, [clearCascadeOffsets]);
+  }, []);
 
-  const applyCascadeOffsets = useCallback((velocityPxPerSec: number, focusIdx: number) => {
-    if (prefersReducedMotion() || focusIdx < 0) return;
-    const els = entryRefs.current;
-    const clampedV = Math.max(-1400, Math.min(1400, velocityPxPerSec));
-    const norm = clampedV / 1400; // -1..1
-    const start = Math.max(0, focusIdx - 7);
-    const end = Math.min(els.length - 1, focusIdx + 9);
-    for (let i = start; i <= end; i++) {
-      const el = els[i];
-      if (!el) continue;
-      const dist = i - focusIdx;
-      const falloff = Math.exp(-Math.abs(dist) * 0.24);
-      // Slight graceful wave inertia radiating outward from the active line
-      const shift = norm * dist * 2.2 * falloff;
-      const clampedShift = Math.max(-10, Math.min(10, shift));
-      if (Math.abs(clampedShift) < 0.08) {
-        if (el.style.getPropertyValue('--sl-cascade-y')) {
-          el.style.removeProperty('--sl-cascade-y');
-        }
-      } else {
-        el.style.setProperty('--sl-cascade-y', `${clampedShift.toFixed(2)}px`);
-      }
-    }
+  const writeProgrammaticScroll = useCallback((container: HTMLDivElement, top: number) => {
+    programmaticScrollUntilRef.current = performance.now() + 90;
+    container.scrollTop = top;
   }, []);
 
   const animateScrollToTarget = useCallback(
@@ -461,8 +432,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
       if (prefersReducedMotion()) {
         spring.SetGoal(targetTop, true);
-        container.scrollTop = targetTop;
-        clearCascadeOffsets();
+        writeProgrammaticScroll(container, targetTop);
         return;
       }
 
@@ -471,7 +441,6 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
       const step = (now: number) => {
         if (Date.now() < userScrollingUntilRef.current) {
           scrollAnimRafRef.current = null;
-          clearCascadeOffsets();
           return;
         }
         const rawDt = (now - lastSpringPerfRef.current) / 1000;
@@ -479,16 +448,15 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
         const nextPos = spring.Step(dt);
-        const vel = (nextPos - lastScrollPosRef.current) / dt;
-        lastScrollPosRef.current = nextPos;
-        container.scrollTop = nextPos;
-        applyCascadeOffsets(vel, lastFocusedEntryRef.current);
+        if (Math.abs(nextPos - lastScrollPosRef.current) >= 0.5) {
+          lastScrollPosRef.current = nextPos;
+          writeProgrammaticScroll(container, nextPos);
+        }
 
         if (spring.CanSleep()) {
           const finalGoal = spring.GetGoal();
-          container.scrollTop = finalGoal;
+          writeProgrammaticScroll(container, finalGoal);
           lastScrollPosRef.current = finalGoal;
-          clearCascadeOffsets();
           scrollAnimRafRef.current = null;
           return;
         }
@@ -497,7 +465,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
       scrollAnimRafRef.current = window.requestAnimationFrame(step);
     },
-    [applyCascadeOffsets, clearCascadeOffsets]
+    [writeProgrammaticScroll]
   );
 
   const scrollEntryToFocus = useCallback(
@@ -508,12 +476,14 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
       const targetEl = entryRefs.current[entryIdx];
       if (!container || !targetEl || container.clientHeight === 0) return;
 
-      const containerRect = container.getBoundingClientRect();
-      const targetRect = targetEl.getBoundingClientRect();
-      const targetCenter =
-        targetRect.top - containerRect.top + container.scrollTop + targetRect.height / 2;
+      let offsetTop = 0;
+      let node: HTMLElement | null = targetEl;
+      while (node && node !== container) {
+        offsetTop += node.offsetTop;
+        node = node.offsetParent as HTMLElement | null;
+      }
+      const targetCenter = offsetTop + targetEl.offsetHeight / 2;
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      // Spicy Lyrics centers the active line slightly above midpoint (~38-40% viewport height)
       const focalRatio = fullscreenMode ? 0.41 : 0.37;
       const targetScrollTop = Math.max(
         0,
@@ -524,13 +494,20 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         cancelSmoothScroll();
         scrollSpringRef.current.SetGoal(targetScrollTop, true);
         lastScrollPosRef.current = targetScrollTop;
-        container.scrollTop = targetScrollTop;
+        writeProgrammaticScroll(container, targetScrollTop);
       } else {
         animateScrollToTarget(targetScrollTop);
       }
     },
-    [animateScrollToTarget, cancelSmoothScroll, fullscreenMode]
+    [animateScrollToTarget, cancelSmoothScroll, fullscreenMode, writeProgrammaticScroll]
   );
+
+  const setReadingMode = useCallback((reading: boolean) => {
+    if (isUserReadingRef.current === reading) return;
+    isUserReadingRef.current = reading;
+    scrollContainerRef.current?.classList.toggle('sl-lyrics-content--reading', reading);
+    setIsUserReading(reading);
+  }, []);
 
   // Bind rendered DOM elements into Spicy Lyrics' LyricsObject whenever track/lines/romanization changes
   useEffect(() => {
@@ -539,7 +516,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     bindRenderedLinesToLyricsObject(lyric, lineMetaList, entryRefs.current);
     setBlurringLastLine(null);
 
-    const baseTime = audioRef?.current ? audioRef.current.currentTime : storeTime;
+    const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     const posMs = getEffectiveTimeMs(baseTime);
     Lyrics.TimeSetter(posMs);
     const focusIdx = Lyrics.Animate(posMs);
@@ -561,32 +538,38 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     cancelSmoothScroll();
     lastFocusedEntryRef.current = -1;
     userScrollingUntilRef.current = 0;
+    activeManualScrollUntilRef.current = 0;
     scrollSpringRef.current.SetGoal(0, true);
     lastScrollPosRef.current = 0;
     mediaClockRef.current = { mediaTime: 0, perfNow: performance.now() };
-    setIsUserReading(false);
+    setReadingMode(false);
     if (manualScrollTimerRef.current !== null) {
       window.clearTimeout(manualScrollTimerRef.current);
       manualScrollTimerRef.current = null;
     }
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
+      writeProgrammaticScroll(scrollContainerRef.current, 0);
     }
-  }, [trackId, cancelSmoothScroll]);
+  }, [trackId, cancelSmoothScroll, setReadingMode, writeProgrammaticScroll]);
 
-  // Sync on store time updates (seeking while paused, initial load, offset change)
+  // Sync imperatively on store time updates (seeking while paused, initial load, offset change) — ZERO React re-renders
   useEffect(() => {
     if (isPlain) return;
-    const baseTime = audioRef?.current ? audioRef.current.currentTime : storeTime;
-    mediaClockRef.current = { mediaTime: baseTime, perfNow: performance.now() };
-    const posMs = getEffectiveTimeMs(baseTime);
-    Lyrics.TimeSetter(posMs);
-    const focusIdx = Lyrics.Animate(posMs);
-    if (focusIdx >= 0 && focusIdx !== lastFocusedEntryRef.current) {
-      lastFocusedEntryRef.current = focusIdx;
-      scrollEntryToFocus(focusIdx);
-    }
-  }, [storeTime, isPlaying, isPlain, audioRef, getEffectiveTimeMs, scrollEntryToFocus]);
+    const syncOnce = () => {
+      if (performance.now() < activeManualScrollUntilRef.current) return;
+      const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+      mediaClockRef.current = { mediaTime: baseTime, perfNow: performance.now() };
+      const posMs = getEffectiveTimeMs(baseTime);
+      Lyrics.TimeSetter(posMs);
+      const focusIdx = Lyrics.Animate(posMs);
+      if (focusIdx >= 0 && focusIdx !== lastFocusedEntryRef.current) {
+        lastFocusedEntryRef.current = focusIdx;
+        scrollEntryToFocus(focusIdx);
+      }
+    };
+    syncOnce();
+    return subscribePlaybackTime(syncOnce);
+  }, [isPlaying, isPlain, audioRef, getEffectiveTimeMs, scrollEntryToFocus]);
 
   // Primary 60/120fps Spicy Lyrics rAF animation loop with smooth media-clock interpolation
   useEffect(() => {
@@ -601,7 +584,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     let rafId = 0;
     const tick = (now: number) => {
       const el = audioRef.current;
-      if (el) {
+      if (el && now >= activeManualScrollUntilRef.current) {
         const rawTime = el.currentTime;
         const clock = mediaClockRef.current;
         let smoothTime = rawTime;
@@ -643,34 +626,42 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   const seekWordTo = useCallback(
     (startTimeSec: number) => {
       userScrollingUntilRef.current = 0;
-      setIsUserReading(false);
+      activeManualScrollUntilRef.current = 0;
+      setReadingMode(false);
       if (manualScrollTimerRef.current !== null) {
         window.clearTimeout(manualScrollTimerRef.current);
         manualScrollTimerRef.current = null;
       }
       onSeek(Math.max(0, startTimeSec + lyric.offsetMs / 1000));
     },
-    [onSeek, lyric.offsetMs]
+    [onSeek, lyric.offsetMs, setReadingMode]
   );
 
   const handleManualScrollIntent = useCallback(() => {
     cancelSmoothScroll();
+    activeManualScrollUntilRef.current = performance.now() + 140;
     userScrollingUntilRef.current = Date.now() + 4500;
-    setIsUserReading(true);
+    setReadingMode(true);
     if (manualScrollTimerRef.current !== null) {
       window.clearTimeout(manualScrollTimerRef.current);
     }
     manualScrollTimerRef.current = window.setTimeout(() => {
       if (Date.now() >= userScrollingUntilRef.current - 50) {
-        setIsUserReading(false);
+        setReadingMode(false);
       }
       manualScrollTimerRef.current = null;
     }, 4550);
-  }, [cancelSmoothScroll]);
+  }, [cancelSmoothScroll, setReadingMode]);
+
+  const handleNativeScroll = useCallback(() => {
+    if (performance.now() < programmaticScrollUntilRef.current) return;
+    handleManualScrollIntent();
+  }, [handleManualScrollIntent]);
 
   const snapBackToActiveLine = useCallback(() => {
     userScrollingUntilRef.current = 0;
-    setIsUserReading(false);
+    activeManualScrollUntilRef.current = 0;
+    setReadingMode(false);
     if (manualScrollTimerRef.current !== null) {
       window.clearTimeout(manualScrollTimerRef.current);
       manualScrollTimerRef.current = null;
@@ -678,7 +669,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     if (lastFocusedEntryRef.current >= 0) {
       scrollEntryToFocus(lastFocusedEntryRef.current);
     }
-  }, [scrollEntryToFocus]);
+  }, [scrollEntryToFocus, setReadingMode]);
 
   const mainTextSizeClass = (isBgOnly: boolean) =>
     isBgOnly
@@ -738,6 +729,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
       <div
         ref={scrollContainerRef}
+        onScroll={handleNativeScroll}
         onWheel={handleManualScrollIntent}
         onTouchStart={handleManualScrollIntent}
         onTouchMove={handleManualScrollIntent}
@@ -747,7 +739,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
         }}
         className={`ev-scroll sl-lyrics-content min-h-0 flex-1 overflow-y-auto overflow-x-hidden touch-pan-y ${
           isPlain ? 'sl-lyrics-content--static' : ''
-        } ${isUserReading ? 'sl-lyrics-content--reading' : ''} ${
+        } ${
           fullscreenMode
             ? 'px-3 sm:px-6'
             : compact

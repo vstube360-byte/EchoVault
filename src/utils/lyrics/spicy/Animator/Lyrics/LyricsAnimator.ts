@@ -53,10 +53,23 @@ export const RefreshedLift = {
 
 const emphasisEase = cubicBezier(0.22, 1, 0.36, 1);
 
-const _reducedMotion = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let _cachedReducedMotion: boolean | null = null;
+const _reducedMotion = (): boolean => {
+  if (_cachedReducedMotion !== null) return _cachedReducedMotion;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    _cachedReducedMotion = false;
+    return false;
+  }
+  const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+  _cachedReducedMotion = mq.matches;
+  const onChange = (e: MediaQueryListEvent) => {
+    _cachedReducedMotion = e.matches;
+  };
+  if (typeof mq.addEventListener === 'function') {
+    mq.addEventListener('change', onChange);
+  }
+  return _cachedReducedMotion;
+};
 
 type RefreshedWaveStrength = { Duration: number };
 
@@ -763,23 +776,39 @@ export function clearSpicyAnimatorCaches(): void {
   _groupFlamesAt = NaN;
 }
 
+const _DIST_CLASSES = ['sl-dist-1', 'sl-dist-2', 'sl-dist-3', 'sl-dist-far'] as const;
+
 function applyBlur(
   arr: Array<{ HTMLElement: HTMLElement; StartTime: number; EndTime: number }>,
   activeIndex: number,
-  blurMultiplierValue: number,
+  _blurMultiplierValue: number,
   processedPosition: number
 ): void {
   if (!arr[activeIndex]) return;
-  const max = blurMultiplierValue * 5 + blurMultiplierValue * 0.465;
 
   for (let i = 0; i < arr.length; i++) {
     const el = arr[i].HTMLElement;
     if (!el.isConnected) continue;
     const state = getElementState(processedPosition, arr[i].StartTime, arr[i].EndTime);
-    const distance = Math.abs(i - activeIndex);
-    const blurAmount = distance === 0 ? 0 : Math.min(blurMultiplierValue * distance, max);
-    const value = state === 'Active' || distance === 0 ? '0px' : `${blurAmount.toFixed(2)}px`;
-    setStyleIfChanged(el, '--BlurAmount', value, 0.25, blurAmount);
+    const distance = state === 'Active' ? 0 : Math.abs(i - activeIndex);
+    const targetCls =
+      distance === 0
+        ? ''
+        : distance === 1
+          ? 'sl-dist-1'
+          : distance === 2
+            ? 'sl-dist-2'
+            : distance === 3
+              ? 'sl-dist-3'
+              : 'sl-dist-far';
+
+    for (let c = 0; c < _DIST_CLASSES.length; c++) {
+      const cls = _DIST_CLASSES[c];
+      const shouldHave = cls === targetCls;
+      if (el.classList.contains(cls) !== shouldHave) {
+        el.classList.toggle(cls, shouldHave);
+      }
+    }
   }
 }
 
@@ -973,27 +1002,27 @@ export function Animate(positionMs: number): number {
         animateRomWords(line.HTMLElement, line.RomWords, _romLineSweeps, ProcessedPosition, 1);
         animateRomWords(line.HTMLElement, line.BGRomWords, _bgRomLineSweeps, ProcessedPosition, 0.85);
       } else if (lineState === 'NotSung') {
-        const changed = setClass(line.HTMLElement, 'NotSung', true);
+        if (line.AnimatedState === 'NotSung') continue;
+        setClass(line.HTMLElement, 'NotSung', true);
         setClass(line.HTMLElement, 'Active', false);
         setClass(line.HTMLElement, 'Sung', false);
         setClass(line.HTMLElement, 'Settling', false);
         setClass(line.HTMLElement, 'pre-hidden', false);
-        if (changed || line.AnimatedState !== 'NotSung') {
-          line.AnimatedState = 'NotSung';
-          line.Settling = false;
-          line.SungAt = undefined;
-          dropLineSweep(line.HTMLElement);
-          const words = line.Syllables?.Lead;
-          if (words && !line.DotLine) {
-            for (let i = 0; i < words.length; i++) {
-              resetWordToRest(words[i], -50);
-            }
+        line.AnimatedState = 'NotSung';
+        line.Settling = false;
+        line.SungAt = undefined;
+        dropLineSweep(line.HTMLElement);
+        const words = line.Syllables?.Lead;
+        if (words && !line.DotLine) {
+          for (let i = 0; i < words.length; i++) {
+            resetWordToRest(words[i], -50);
           }
-          resetRomWords(line.RomWords, -50);
-          resetRomWords(line.BGRomWords, -50);
         }
+        resetRomWords(line.RomWords, -50);
+        resetRomWords(line.BGRomWords, -50);
       } else {
         // Sung
+        if (line.AnimatedState === 'Sung' && !line.Settling) continue;
         const justFinished = line.AnimatedState === 'Active';
         if (justFinished) {
           line.SungAt = ProcessedPosition;
@@ -1121,6 +1150,7 @@ export function Animate(positionMs: number): number {
           }
         }
       } else if (lineState === 'NotSung') {
+        if (line.AnimatedState === 'NotSung') continue;
         setClass(line.HTMLElement, 'NotSung', true);
         setClass(line.HTMLElement, 'Active', false);
         setClass(line.HTMLElement, 'Sung', false);
@@ -1131,6 +1161,7 @@ export function Animate(positionMs: number): number {
         if (line.BGRomEl) setStyleIfChanged(line.BGRomEl, '--SLM_LineProgress', '-20%', 0, -20);
         line.AnimatedState = 'NotSung';
       } else {
+        if (line.AnimatedState === 'Sung') continue;
         setClass(line.HTMLElement, 'Sung', true);
         setClass(line.HTMLElement, 'Active', false);
         setClass(line.HTMLElement, 'NotSung', false);

@@ -6,6 +6,7 @@ import {
   FileText,
   Globe,
   Heart,
+  Layers,
   ListPlus,
   MoreHorizontal,
   Pause,
@@ -37,6 +38,7 @@ interface TrackListProps {
   onDeleteTrack: (trackId: string) => void;
   onAttachLyrics: (track: TrackRecord) => void;
   onFetchOnlineLyricsForTrack: (track: TrackRecord) => void;
+  onBrowseLyricVersions: (track: TrackRecord) => void;
   onOpenSyncEditorForTrack: (track: TrackRecord) => void;
   onTriggerImportAudio: () => void;
 }
@@ -57,6 +59,7 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
   onDeleteTrack,
   onAttachLyrics,
   onFetchOnlineLyricsForTrack,
+  onBrowseLyricVersions,
   onOpenSyncEditorForTrack,
   onTriggerImportAudio,
 }) => {
@@ -121,7 +124,7 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
           <div
             key={track.id}
             onClick={() => onPlayTrack(track, list)}
-            className={`group relative flex min-h-[68px] cursor-pointer items-center gap-3.5 px-4 py-2.5 transition-colors first:rounded-t-2xl last:rounded-b-2xl ${
+            className={`ev-track-row group relative flex min-h-[68px] cursor-pointer items-center gap-3.5 px-4 py-2.5 transition-colors first:rounded-t-2xl last:rounded-b-2xl ${
               isCurrent ? 'bg-ev-accent/12' : 'hover:bg-ev-hover'
             }`}
           >
@@ -399,6 +402,18 @@ export const TrackList: React.FC<TrackListProps> = React.memo(({
                   >
                     <Globe className="h-4 w-4 text-ev-accent" />
                     Fetch Online Lyrics
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onBrowseLyricVersions(openMenu.track);
+                      setOpenMenu(null);
+                    }}
+                    className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-ev-text hover:bg-ev-hover"
+                  >
+                    <Layers className="h-4 w-4 text-ev-accent" />
+                    Lyric Versions
                   </button>
                   <button
                     type="button"

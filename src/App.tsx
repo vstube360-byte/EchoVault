@@ -67,6 +67,7 @@ import { FloatingLyricsMiniPlayer } from './components/FloatingLyricsMiniPlayer'
 import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import { RenameTrackModal } from './components/RenameTrackModal';
+import { LyricsVersionsModal } from './components/LyricsVersionsModal';
 
 export default function App() {
   const isOnline = useOnlineStatus();
@@ -121,6 +122,7 @@ export default function App() {
   const systemPipRef = useRef<SystemPipLyricsHandle | null>(null);
   const [syncEditorTrack, setSyncEditorTrack] = useState<TrackRecord | null>(null);
   const [renameTrack, setRenameTrack] = useState<TrackRecord | null>(null);
+  const [versionsTrack, setVersionsTrack] = useState<TrackRecord | null>(null);
 
   // Playback engine state
   const [queue, setQueue] = useState<TrackRecord[]>([]);
@@ -317,6 +319,7 @@ export default function App() {
     handleRemoveLyrics,
     handleDeleteAllLyrics,
     handleSaveManualLyrics,
+    handleApplyLyricRecord,
   } = useLyricsSync({
     activeTracks,
     lyricsMap,
@@ -1455,6 +1458,7 @@ export default function App() {
                         onFetchOnlineLyricsForTrack={(track) => {
                           void handleFetchOnlineLyrics(track);
                         }}
+                        onBrowseLyricVersions={(track) => setVersionsTrack(track)}
                         onOpenSyncEditorForTrack={(track) => {
                           if (currentTrack?.id !== track.id) {
                             handlePlayTrack(track, activeTracks);
@@ -1647,6 +1651,9 @@ export default function App() {
         onOpenSyncEditor={() => {
           if (currentTrack) setSyncEditorTrack(currentTrack);
         }}
+        onOpenVersionsModal={() => {
+          if (currentTrack) setVersionsTrack(currentTrack);
+        }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
         }}
@@ -1684,6 +1691,9 @@ export default function App() {
         onRemoveLyrics={handleRemoveLyrics}
         onOpenSyncEditor={() => {
           if (currentTrack) setSyncEditorTrack(currentTrack);
+        }}
+        onOpenVersionsModal={() => {
+          if (currentTrack) setVersionsTrack(currentTrack);
         }}
       />
 
@@ -1742,6 +1752,9 @@ export default function App() {
         onRemoveLyrics={handleRemoveLyrics}
         onOpenSyncEditor={() => {
           if (currentTrack) setSyncEditorTrack(currentTrack);
+        }}
+        onOpenVersionsModal={() => {
+          if (currentTrack) setVersionsTrack(currentTrack);
         }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
@@ -1834,6 +1847,21 @@ export default function App() {
             track={renameTrack}
             onSave={handleRenameTrack}
             onClose={() => setRenameTrack(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {versionsTrack && (
+          <LyricsVersionsModal
+            key={versionsTrack.id}
+            track={versionsTrack}
+            currentLyric={lyricsMap[versionsTrack.id]}
+            onApplyLyric={handleApplyLyricRecord}
+            onNotify={(message, type) =>
+              showToast(message, type === 'error' ? 'error' : 'info')
+            }
+            onClose={() => setVersionsTrack(null)}
           />
         )}
       </AnimatePresence>

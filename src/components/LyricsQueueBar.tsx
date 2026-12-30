@@ -35,7 +35,14 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
   onTogglePause,
   onRetryMissing,
 }) => {
-  const { statusMap, activeTrackId: currentTrackId, isSyncing, isPaused } = useLyricsQueueStore();
+  const {
+    statusMap,
+    activeTrackId: currentTrackId,
+    activeTrackIds,
+    rateLimitedUntil,
+    isSyncing,
+    isPaused,
+  } = useLyricsQueueStore();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({
@@ -113,13 +120,18 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
     };
   }, [libraryTracks, hasLyricsMap, statusMap, skippedSet]);
 
-  const currentTrack = useMemo(
-    () =>
-      currentTrackId
-        ? libraryTracks.find((t) => t.id === currentTrackId) ?? null
-        : null,
-    [currentTrackId, libraryTracks]
+  const activeIdSet = useMemo(() => {
+    const ids = new Set<string>(activeTrackIds);
+    if (currentTrackId) ids.add(currentTrackId);
+    return ids;
+  }, [activeTrackIds, currentTrackId]);
+
+  const activeTracksList = useMemo(
+    () => libraryTracks.filter((t) => activeIdSet.has(t.id)),
+    [activeIdSet, libraryTracks]
   );
+
+  const isCoolingDown = Boolean(rateLimitedUntil && rateLimitedUntil > Date.now());
 
   const queuePreview = useMemo(() => {
     const rank: Record<LyricsSyncStatus, number> = {
@@ -132,19 +144,18 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
 
     return [...libraryTracks]
       .map((track) => {
-        const status: LyricsSyncStatus =
-          currentTrackId === track.id
-            ? 'syncing'
-            : hasLyricsMap[track.id]
-            ? 'saved'
-            : skippedSet.has(track.id)
-            ? 'skipped'
-            : statusMap[track.id] || 'pending';
+        const status: LyricsSyncStatus = activeIdSet.has(track.id)
+          ? 'syncing'
+          : hasLyricsMap[track.id]
+          ? 'saved'
+          : skippedSet.has(track.id)
+          ? 'skipped'
+          : statusMap[track.id] || 'pending';
         return { track, status };
       })
       .sort((a, b) => rank[a.status] - rank[b.status])
       .slice(0, 60);
-  }, [libraryTracks, currentTrackId, hasLyricsMap, statusMap, skippedSet]);
+  }, [libraryTracks, activeIdSet, hasLyricsMap, statusMap, skippedSet]);
 
   if (summary.totalCount === 0) return null;
 
@@ -216,8 +227,12 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
                     ? 'Offline — sync resumes when reconnected'
                     : isPaused
                     ? 'Paused by user'
+                    : isCoolingDown
+                    ? 'Waiting briefly to stay within API limits...'
                     : isSyncing
-                    ? 'Syncing lyrics offline for all tracks...'
+                    ? activeTracksList.length > 1
+                      ? `Syncing ${activeTracksList.length} songs simultaneously...`
+                      : 'Syncing lyrics offline for all tracks...'
                     : summary.remainingCount === 0
                     ? 'All tracks checked and cached offline'
                     : 'Waiting to sync remaining tracks'}
@@ -279,15 +294,19 @@ export const LyricsQueueBar: React.FC<LyricsQueueBarProps> = React.memo(({
             </div>
 
             {/* Currently syncing highlight */}
-            {currentTrack && (
+            {activeTracksList.length > 0 && (
               <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2">
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-400" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-white">
-                    {currentTrack.title}
+                    {activeTracksList.length === 1
+                      ? activeTracksList[0].title
+                      : `${activeTracksList.length} songs in parallel`}
                   </div>
                   <div className="truncate text-[11px] text-emerald-200/75">
-                    {currentTrack.artist}
+                    {activeTracksList.length === 1
+                      ? activeTracksList[0].artist
+                      : activeTracksList.map((t) => t.title).join(', ')}
                   </div>
                 </div>
                 <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-emerald-300">

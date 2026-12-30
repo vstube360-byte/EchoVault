@@ -34,7 +34,11 @@ export const BlurredArtworkBackdrop: React.FC<BlurredArtworkBackdropProps> = Rea
     <div
       className={`pointer-events-none absolute inset-0 overflow-hidden select-none ${className}`}
       aria-hidden="true"
-      style={{ backgroundColor: deep }}
+      style={{
+        backgroundColor: deep,
+        contain: 'strict',
+        transform: 'translateZ(0)',
+      }}
     >
       {/* Base multi-stop color wash derived from extracted artwork palette */}
       <div
@@ -44,7 +48,7 @@ export const BlurredArtworkBackdrop: React.FC<BlurredArtworkBackdropProps> = Rea
         }}
       />
 
-      {/* Single lightweight blurred album cover layer (zero mix-blend / drift churn) */}
+      {/* Single lightweight GPU-promoted blurred album cover layer */}
       {artworkUrl && (
         <img
           key={`blur-a-${artworkUrl}`}
@@ -58,6 +62,8 @@ export const BlurredArtworkBackdrop: React.FC<BlurredArtworkBackdropProps> = Rea
           style={{
             filter: `blur(${blurPx}px) saturate(1.45) brightness(0.7)`,
             transform: 'scale(1.08) translate3d(0, 0, 0)',
+            willChange: 'transform',
+            backfaceVisibility: 'hidden',
           }}
         />
       )}

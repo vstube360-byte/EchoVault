@@ -91,6 +91,8 @@ export async function runWorkerFetchLyrics(
   sourceId: LyricsSourceId;
   triedSources: LyricsSourceId[];
   instrumental: boolean;
+  rateLimited?: boolean;
+  retryAfterMs?: number;
 }> {
   const worker = getWorker();
   if (!worker) {
@@ -124,5 +126,7 @@ export async function runWorkerFetchLyrics(
     sourceId: response.sourceId,
     triedSources: response.triedSources,
     instrumental: response.instrumental,
+    rateLimited: response.rateLimited,
+    retryAfterMs: response.retryAfterMs,
   };
 }

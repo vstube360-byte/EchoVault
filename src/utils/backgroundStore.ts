@@ -23,6 +23,13 @@ export function getPlaybackTimeSnapshot(): number {
   return currentPlaybackTime;
 }
 
+export function subscribePlaybackTime(cb: () => void): () => void {
+  timeListeners.add(cb);
+  return () => {
+    timeListeners.delete(cb);
+  };
+}
+
 export function usePlaybackTime(): number {
   return useSyncExternalStore(
     (cb) => {
@@ -63,6 +70,8 @@ export async function waitForUiIdle(): Promise<void> {
 export interface LyricsQueueState {
   statusMap: Record<string, LyricsSyncStatus>;
   activeTrackId: string | null;
+  activeTrackIds: string[];
+  rateLimitedUntil: number | null;
   isSyncing: boolean;
   isPaused: boolean;
 }
@@ -70,6 +79,8 @@ export interface LyricsQueueState {
 let lyricsQueueState: LyricsQueueState = {
   statusMap: {},
   activeTrackId: null,
+  activeTrackIds: [],
+  rateLimitedUntil: null,
   isSyncing: false,
   isPaused: false,
 };

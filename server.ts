@@ -3,7 +3,10 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { fetchOnlineLyricsPayload } from './api/_lib/lyricsLookup.js';
+import {
+  fetchLyricsCandidatesPayload,
+  fetchOnlineLyricsPayload,
+} from './api/_lib/lyricsLookup.js';
 import { romanizeLyricsPayload } from './api/_lib/romanizeEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,6 +42,16 @@ async function startServer() {
     } catch (err) {
       console.error('Online lyrics fetch error:', err);
       return res.status(500).json({ error: 'Failed to fetch lyrics from online source.' });
+    }
+  });
+
+  app.post('/api/lyrics/candidates', async (req, res) => {
+    try {
+      const result = await fetchLyricsCandidatesPayload(req.body ?? {});
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('Lyrics candidates error:', err);
+      return res.status(500).json({ error: 'Failed to search lyric versions.' });
     }
   });
 
