@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, ImagePlus, Pencil, RotateCcw, Trash2, Wand2, X } from 'lucide-react';
+import { Check, ImagePlus, Loader2, Pencil, RotateCcw, Trash2, Wand2, X } from 'lucide-react';
 import { TrackRecord } from '../types/music';
 import { extractDominantColorFromImage, optimizeArtworkBlob } from '../utils/audioMetadata';
-import { formatTrackName } from '../utils/trackNameFormatter';
+import { renameTracksWithGemini } from '../utils/geminiClient';
 import { ArtworkTile } from './ArtworkTile';
 
 export interface TrackMetadataUpdates {
@@ -42,6 +42,7 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
   const [beforeAutoFormat, setBeforeAutoFormat] = useState<{ title: string; artist: string } | null>(
     null
   );
+  const [isAutoRenaming, setIsAutoRenaming] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const artInputRef = useRef<HTMLInputElement>(null);
@@ -96,25 +97,33 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
     setArtworkChanged(true);
   };
 
-  const handleAutoFormat = () => {
-    const formatted = formatTrackName({ title, artist, fileName: track.fileName });
-    if (!formatted.changed) {
-      setAutoFormatNote('Title is already cleanly formatted.');
-      return;
-    }
-    setBeforeAutoFormat({ title, artist });
-    setTitle(formatted.title);
-    if (formatted.artistChanged) {
-      setArtist(formatted.artist);
-    }
+  const handleAutoFormat = async () => {
+    if (isAutoRenaming) return;
+    setIsAutoRenaming(true);
     setError(null);
-    if (formatted.removedParts.length > 0) {
-      const previewRemoved = formatted.removedParts.slice(0, 2).join(', ');
-      setAutoFormatNote(`Removed ${previewRemoved}`);
-    } else if (formatted.artistChanged) {
-      setAutoFormatNote('Formatted title and extracted artist.');
-    } else {
-      setAutoFormatNote('Formatted title casing and spacing.');
+    try {
+      const { results, usedGemini } = await renameTracksWithGemini([
+        { title, artist, fileName: track.fileName },
+      ]);
+      const formatted = results[0];
+      if (!formatted || !formatted.changed) {
+        setAutoFormatNote(
+          usedGemini ? 'Gemini: title is already cleanly formatted.' : 'Title is already cleanly formatted.'
+        );
+        return;
+      }
+      setBeforeAutoFormat({ title, artist });
+      setTitle(formatted.title);
+      if (formatted.artist && formatted.artist !== artist) {
+        setArtist(formatted.artist);
+      }
+      setAutoFormatNote(
+        usedGemini
+          ? 'Auto-renamed with Gemini.'
+          : 'Formatted offline (clutter removed, versions kept).'
+      );
+    } finally {
+      setIsAutoRenaming(false);
     }
   };
 
@@ -263,12 +272,17 @@ export const RenameTrackModal: React.FC<RenameTrackModalProps> = ({
               </label>
               <button
                 type="button"
-                onClick={handleAutoFormat}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-ev-accent/35 bg-ev-accent/12 px-2 py-1 text-[11px] font-medium text-ev-accent transition-colors hover:bg-ev-accent/20"
-                title="Clean extra tags like (TV size ver.) while keeping slowed, remix, and other versions"
+                disabled={isAutoRenaming}
+                onClick={() => void handleAutoFormat()}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-ev-accent/35 bg-ev-accent/12 px-2 py-1 text-[11px] font-medium text-ev-accent transition-colors hover:bg-ev-accent/20 disabled:opacity-60"
+                title="Rename with Gemini to clean tags like (TV size ver.) while keeping slowed, remix, and other versions"
               >
-                <Wand2 className="h-3 w-3" />
-                Auto Rename
+                {isAutoRenaming ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Wand2 className="h-3 w-3" />
+                )}
+                {isAutoRenaming ? 'Renaming…' : 'Auto Rename'}
               </button>
             </div>
             <input

@@ -16,6 +16,7 @@ import {
   updateTrack,
 } from '../db/vaultDb';
 import { createTrackFromFile } from '../utils/audioMetadata';
+import { renameTracksWithGemini } from '../utils/geminiClient';
 import { resetPlaybackTimeStore } from '../utils/backgroundStore';
 import { setMediaSessionPlaybackState } from '../utils/mediaSession';
 
@@ -76,6 +77,7 @@ export function useLibraryActions({
       if (fileArray.length === 0) return;
 
       let importedCount = 0;
+      const importedTracks: TrackRecord[] = [];
 
       for (const file of fileArray) {
         const isAudio =
@@ -86,6 +88,7 @@ export function useLibraryActions({
         try {
           const track = await createTrackFromFile(file);
           await saveTrackWithBlob(track, file);
+          importedTracks.push(track);
           importedCount++;
         } catch (err) {
           console.error('Import audio error:', err);
@@ -93,15 +96,52 @@ export function useLibraryActions({
       }
 
       if (importedCount > 0) {
-        const updatedTracks = await refreshLibraryFromDb();
-        if (!currentTrack && updatedTracks.length > 0) {
-          setQueue(updatedTracks);
+        // Save & display immediately so uploads always feel instant offline.
+        const initialTracks = await refreshLibraryFromDb();
+        if (!currentTrack && initialTracks.length > 0) {
+          setQueue(initialTracks);
           setCurrentIndex(0);
         }
+
+        // Automatically rename uploaded songs (Gemini in batches of 25, offline formatter fallback).
+        let renamedCount = 0;
+        let usedGemini = false;
+        try {
+          const renameRes = await renameTracksWithGemini(
+            importedTracks.map((t) => ({
+              title: t.title,
+              artist: t.artist,
+              fileName: t.fileName,
+            }))
+          );
+          usedGemini = renameRes.usedGemini;
+          for (let i = 0; i < importedTracks.length; i++) {
+            const orig = importedTracks[i];
+            const next = renameRes.results[i];
+            if (!next || !next.changed) continue;
+            await updateTrack({
+              ...orig,
+              title: next.title,
+              artist: next.artist,
+            });
+            renamedCount++;
+          }
+          if (renamedCount > 0) {
+            await refreshLibraryFromDb();
+          }
+        } catch (err) {
+          console.error('Auto rename on upload error:', err);
+        }
+
+        const renameNote =
+          renamedCount > 0
+            ? ` · auto-renamed ${renamedCount}${usedGemini ? ' with Gemini' : ''}`
+            : '';
+
         showToast(
           navigator.onLine
-            ? `Saved ${importedCount} ${importedCount === 1 ? 'track' : 'tracks'} offline — searching lyrics automatically...`
-            : `Saved ${importedCount} ${importedCount === 1 ? 'track' : 'tracks'} to your offline vault.`
+            ? `Saved ${importedCount} ${importedCount === 1 ? 'track' : 'tracks'}${renameNote} — finding lyrics...`
+            : `Saved ${importedCount} ${importedCount === 1 ? 'track' : 'tracks'}${renameNote} offline.`
         );
       } else {
         showToast('No supported audio files found (MP3, WAV, M4A, OGG, FLAC).', 'error');

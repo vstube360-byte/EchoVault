@@ -951,7 +951,7 @@ export function verifyLyricsAgainstEnvelope(
         : 'Low audio-to-lyric match';
     summary =
       metaCheck.note ||
-      `Only ${suggestedCoveragePct}% of lines fit vocal activity even at the best offset. Check Versions or try Align with Gemini.`;
+      `Only ${suggestedCoveragePct}% of lines fit vocal activity even at the best offset. Try Compare & AI Pick Lyrics for a better version.`;
   } else if (
     absDrift >= 1400 &&
     timedLines.length >= 8 &&
@@ -961,7 +961,7 @@ export function verifyLyricsAgainstEnvelope(
     headline = 'Possible timing drift across the track';
     summary = `The second half appears shifted by ~${formatOffsetShort(
       driftMs!
-    )} vs the first half. Use Align with Gemini to re-time lines directly from the vocals.`;
+    )} vs the first half. Try Compare & AI Pick Lyrics for a better-synced version.`;
   } else if (
     absOffsetDelta >= 550 &&
     (scoreGain >= 16 || (scoreGain >= 10 && coverageGain >= 15))
@@ -976,7 +976,7 @@ export function verifyLyricsAgainstEnvelope(
   } else if (silentLineCount >= Math.max(4, Math.round(timedLines.length * 0.45))) {
     verdict = 'mismatch';
     headline = 'Many lines sit over quiet audio';
-    summary = `${silentLineCount} of ${timedLines.length} lines fall outside strong vocal energy. Try another version or Align with Gemini.`;
+    summary = `${silentLineCount} of ${timedLines.length} lines fall outside strong vocal energy. Try Compare & AI Pick Lyrics for a better match.`;
   } else if (unmatchedVocalGaps.length > 0) {
     summary += ` Found ${unmatchedVocalGaps.length} long vocal section${
       unmatchedVocalGaps.length > 1 ? 's' : ''

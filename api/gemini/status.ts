@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getGeminiAlignmentStatus } from '../../_lib/geminiAlign.js';
-import { sendJson } from '../../_lib/http.js';
+import { getGeminiStatus } from '../_lib/geminiTasks.js';
+import { sendJson } from '../_lib/http.js';
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'OPTIONS') {
@@ -9,12 +9,10 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     res.end();
     return;
   }
-
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET, OPTIONS');
     sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
-
-  sendJson(res, 200, getGeminiAlignmentStatus());
+  sendJson(res, 200, getGeminiStatus());
 }

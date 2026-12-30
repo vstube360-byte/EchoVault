@@ -19,11 +19,6 @@ import {
   canAutoFixReport,
   LyricsAudioCheckReport,
 } from '../../utils/lyricsAudioVerify';
-import {
-  fastAlignOffsetWithGemini,
-  fetchGeminiAlignmentStatus,
-  isTrackGeminiChecked,
-} from '../../utils/geminiAlignClient';
 
 interface BatchScanEntry {
   track: TrackRecord;
@@ -97,24 +92,10 @@ export const AudioSyncBatchPanel: React.FC<AudioSyncBatchPanelProps> = ({
   const [entries, setEntries] = useState<BatchScanEntry[]>([]);
   const [scanning, setScanning] = useState(false);
   const [fixingAll, setFixingAll] = useState(false);
-  const [geminiConfigured, setGeminiConfigured] = useState(false);
-  const [geminiBatchRunning, setGeminiBatchRunning] = useState(false);
-  const [geminiBatchNote, setGeminiBatchNote] = useState<string | null>(null);
-  const [geminiBatchTokens, setGeminiBatchTokens] = useState(0);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [currentTitle, setCurrentTitle] = useState<string | null>(null);
   const cancelRef = useRef(false);
   const startedRef = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchGeminiAlignmentStatus().then((status) => {
-      if (!cancelled) setGeminiConfigured(status.configured);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const runScan = useCallback(async () => {
     cancelRef.current = false;
@@ -255,124 +236,6 @@ export const AudioSyncBatchPanel: React.FC<AudioSyncBatchPanelProps> = ({
     }
   };
 
-  const handleGeminiBatchSync = async () => {
-    const targets = entries.filter((e) => !e.fixed && !e.error);
-    const runTargets = targets.length > 0 ? targets : eligible.map((item) => ({
-      track: item.track,
-      lyric: item.lyric,
-      report: null,
-      error: null,
-      fixable: false,
-      fixed: false,
-      fixNote: null,
-    }));
-    if (runTargets.length === 0) return;
-
-    cancelRef.current = false;
-    setGeminiBatchRunning(true);
-    setGeminiBatchNote(null);
-    setGeminiBatchTokens(0);
-    setProgress({ done: 0, total: runTargets.length });
-
-    let skipped = 0;
-    let adjusted = 0;
-    let alreadyOk = 0;
-    let mismatched = 0;
-    let tokensTotal = 0;
-    const batchUpdates: Array<{ trackId: string; fixedLyric: LyricRecord }> = [];
-    const noteMap = new Map<string, { lyric?: LyricRecord; note: string; fixed?: boolean }>();
-
-    try {
-      for (let i = 0; i < runTargets.length; i++) {
-        if (cancelRef.current) break;
-        const target = runTargets[i];
-        setCurrentTitle(target.track.title);
-        setProgress({ done: i, total: runTargets.length });
-
-        const alreadyChecked = await isTrackGeminiChecked(target.track.id, target.lyric);
-        if (alreadyChecked) {
-          skipped++;
-          setProgress({ done: i + 1, total: runTargets.length });
-          continue;
-        }
-
-        const blob = await getAudioBlob(target.track.id);
-        if (!blob) {
-          setProgress({ done: i + 1, total: runTargets.length });
-          continue;
-        }
-
-        try {
-          const res = await fastAlignOffsetWithGemini(target.track, target.lyric, blob);
-          if (typeof res.tokensUsed === 'number') {
-            tokensTotal += res.tokensUsed;
-            setGeminiBatchTokens(tokensTotal);
-          }
-
-          if (!res.matchesSong) {
-            mismatched++;
-            noteMap.set(target.track.id, { note: 'Gemini: lyrics mismatch' });
-          } else if (typeof res.offsetDeltaMs === 'number' && Math.abs(res.offsetDeltaMs) >= 250) {
-            adjusted++;
-            batchUpdates.push({ trackId: target.track.id, fixedLyric: res.alignedLyric });
-            noteMap.set(target.track.id, {
-              lyric: res.alignedLyric,
-              fixed: true,
-              note: `Gemini shifted ${formatOffsetLabel(res.offsetDeltaMs)}`,
-            });
-          } else {
-            alreadyOk++;
-            noteMap.set(target.track.id, { note: 'Gemini: already synced' });
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Gemini error';
-          if (msg.toLowerCase().includes('rate limit') || msg.includes('429')) {
-            setGeminiBatchNote(
-              `Paused at ${i + 1}/${runTargets.length} (rate limit). Click again later to resume—checked songs are skipped automatically.`
-            );
-            break;
-          }
-          noteMap.set(target.track.id, { note: msg });
-        }
-
-        setProgress({ done: i + 1, total: runTargets.length });
-        // Light pacing avoids bursting rate limits across 200 songs
-        if (i + 1 < runTargets.length && !cancelRef.current) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 250));
-        }
-      }
-
-      if (batchUpdates.length > 0) {
-        await onApplyFixedLyricsBatch(batchUpdates);
-      }
-
-      setEntries((prev) =>
-        prev.map((item) => {
-          const hit = noteMap.get(item.track.id);
-          if (!hit) return item;
-          return {
-            ...item,
-            ...(hit.lyric ? { lyric: hit.lyric } : {}),
-            ...(hit.fixed ? { fixed: true, fixable: false } : {}),
-            fixNote: hit.note,
-          };
-        })
-      );
-
-      setGeminiBatchNote((prevNote) => {
-        if (prevNote) return prevNote;
-        const parts = [`${adjusted} shifted`, `${alreadyOk} already good`];
-        if (skipped > 0) parts.push(`${skipped} skipped (cached)`);
-        if (mismatched > 0) parts.push(`${mismatched} mismatch`);
-        if (tokensTotal > 0) parts.push(`${tokensTotal.toLocaleString()} tokens`);
-        return `Gemini Fast Sync done: ${parts.join(', ')}.`;
-      });
-    } finally {
-      setCurrentTitle(null);
-      setGeminiBatchRunning(false);
-    }
-  };
-
   const progressPct =
     progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
 
@@ -407,7 +270,7 @@ export const AudioSyncBatchPanel: React.FC<AudioSyncBatchPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {scanning || geminiBatchRunning ? (
+            {scanning ? (
               <button
                 type="button"
                 onClick={() => {
@@ -429,48 +292,26 @@ export const AudioSyncBatchPanel: React.FC<AudioSyncBatchPanelProps> = ({
               </button>
             )}
 
-            {geminiConfigured && !scanning && !geminiBatchRunning && (
-              <button
-                type="button"
-                onClick={() => void handleGeminiBatchSync()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90"
-                title="Uses a tiny 25s vocal clip per song and skips already-checked songs to minimize Gemini tokens"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Gemini Fast Sync All
-              </button>
-            )}
-
-            {counts.fixable > 0 && !scanning && !geminiBatchRunning && (
+            {counts.fixable > 0 && !scanning && (
               <button
                 type="button"
                 disabled={fixingAll}
                 onClick={() => void handleFixAll()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-ev-border bg-ev-surface px-3 py-2 text-xs font-medium text-ev-text transition-colors hover:bg-ev-hover disabled:opacity-60"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60"
               >
                 {fixingAll ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Wand2 className="h-3.5 w-3.5" />
                 )}
-                Offline Fix ({counts.fixable})
+                Fix All Lyrics ({counts.fixable})
               </button>
             )}
           </div>
         </div>
 
-        {(geminiBatchRunning || geminiBatchNote) && (
-          <div className="mt-2.5 rounded-xl border border-ev-accent/25 bg-ev-accent/8 px-3 py-2 text-xs text-ev-text">
-            {geminiBatchRunning
-              ? `Gemini Fast Sync ${progress.done}/${progress.total}${
-                  currentTitle ? ` · "${currentTitle}"` : ''
-                }${geminiBatchTokens > 0 ? ` · ${geminiBatchTokens.toLocaleString()} tokens used` : ''}`
-              : geminiBatchNote}
-          </div>
-        )}
-
         {/* Progress Bar */}
-        {(scanning || geminiBatchRunning) && (
+        {scanning && (
           <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
             <div
               className="h-full rounded-full bg-ev-accent transition-all duration-150"

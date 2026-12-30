@@ -31,12 +31,6 @@ import {
   LineFixChange,
   LyricsAudioCheckReport,
 } from '../utils/lyricsAudioVerify';
-import {
-  alignLyricsWithGemini,
-  fastAlignOffsetWithGemini,
-  fetchGeminiAlignmentStatus,
-  GeminiAlignmentStatus,
-} from '../utils/geminiAlignClient';
 import { AudioSyncBatchPanel } from './lyrics/AudioSyncBatchPanel';
 
 interface LyricsAudioCheckModalProps {
@@ -272,11 +266,6 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
   const [lastFixNote, setLastFixNote] = useState<string | null>(null);
   const [lastLineChanges, setLastLineChanges] = useState<LineFixChange[]>([]);
   const [hasBackup, setHasBackup] = useState(false);
-  const [geminiStatus, setGeminiStatus] = useState<GeminiAlignmentStatus | null>(null);
-  const [isGeminiAligning, setIsGeminiAligning] = useState(false);
-  const [geminiProgress, setGeminiProgress] = useState<string | null>(null);
-  const [geminiError, setGeminiError] = useState<string | null>(null);
-  const [geminiMismatchWarning, setGeminiMismatchWarning] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -288,16 +277,6 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
       cancelled = true;
     };
   }, [track.id, lyric?.updatedAt]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchGeminiAlignmentStatus().then((status) => {
-      if (!cancelled) setGeminiStatus(status);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -398,65 +377,6 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
     setLastLineChanges(summary.lineChanges);
     setHasBackup(true);
     onApplyFixedLyric(summary.fixedLyric, note);
-  };
-
-  const handleRunGeminiAlign = async (mode: 'offset' | 'full') => {
-    if (!lyric || !onApplyFixedLyric) return;
-    setIsGeminiAligning(true);
-    setGeminiProgress(
-      mode === 'offset' ? 'Cutting 25s vocal clip…' : 'Trimming & compressing audio…'
-    );
-    setGeminiError(null);
-    setGeminiMismatchWarning(null);
-    try {
-      const blob = await getAudioBlob(track.id);
-      if (!blob) {
-        setGeminiError('Audio file could not be loaded from offline storage.');
-        return;
-      }
-      const res =
-        mode === 'offset'
-          ? await fastAlignOffsetWithGemini(track, lyric, blob, (label) => {
-              if (mountedRef.current) setGeminiProgress(label);
-            })
-          : await alignLyricsWithGemini(track, lyric, blob, (label) => {
-              if (mountedRef.current) setGeminiProgress(label);
-            });
-      if (!mountedRef.current) return;
-
-      if (!res.matchesSong) {
-        setGeminiMismatchWarning(res.summary);
-        return;
-      }
-
-      if (mode === 'full' && res.alignedLineCount === 0) {
-        setGeminiError(res.summary || 'Gemini did not detect matching sung lines in this track.');
-        return;
-      }
-
-      const tokenNote = res.tokensUsed ? ` (${res.tokensUsed.toLocaleString()} tokens)` : '';
-      const note =
-        mode === 'offset'
-          ? `Gemini Fast Sync: ${res.summary}${tokenNote}`
-          : `Gemini aligned ${res.alignedLineCount} line${
-              res.alignedLineCount === 1 ? '' : 's'
-            } — ${res.summary}${tokenNote}`;
-      setLastFixNote(note);
-      setLastLineChanges(res.lineChanges);
-      if (mode === 'offset' && typeof res.offsetDeltaMs === 'number' && Math.abs(res.offsetDeltaMs) < 250) {
-        return;
-      }
-      setHasBackup(true);
-      onApplyFixedLyric(res.alignedLyric, note);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setGeminiError(err instanceof Error ? err.message : 'Gemini alignment failed.');
-    } finally {
-      if (mountedRef.current) {
-        setIsGeminiAligning(false);
-        setGeminiProgress(null);
-      }
-    }
   };
 
   const handleFixSingleLine = (lineId: string) => {
@@ -728,42 +648,11 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                   </div>
                 )}
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  {onApplyFixedLyric && geminiStatus?.configured && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={isGeminiAligning}
-                        onClick={() => void handleRunGeminiAlign('offset')}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-60"
-                        title="Lowest-token check using a 25s vocal clip to shift global offset"
-                      >
-                        {isGeminiAligning ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" />
-                        )}
-                        {isGeminiAligning ? geminiProgress || 'Aligning…' : 'Gemini Fast Sync'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isGeminiAligning}
-                        onClick={() => void handleRunGeminiAlign('full')}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3 py-2 text-xs font-medium text-ev-accent transition-colors hover:bg-ev-accent/20 disabled:opacity-60"
-                        title="Re-time every line individually (uses more tokens than Fast Sync)"
-                      >
-                        Full Line Align
-                      </button>
-                    </>
-                  )}
                   {canFixAllLines && (
                     <button
                       type="button"
                       onClick={handleFixAllLines}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-colors ${
-                        geminiStatus?.configured
-                          ? 'border border-ev-border bg-ev-elevated font-medium text-ev-text hover:bg-ev-hover'
-                          : 'bg-ev-accent font-semibold text-ev-on-accent hover:opacity-90'
-                      }`}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-2 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       Fix All Lines
@@ -774,13 +663,26 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                       type="button"
                       onClick={handleApplyOffset}
                       className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-colors ${
-                        canFixAllLines || geminiStatus?.configured
+                        canFixAllLines
                           ? 'border border-ev-border bg-ev-elevated font-medium text-ev-text hover:bg-ev-hover'
                           : 'bg-ev-accent font-semibold text-ev-on-accent hover:opacity-90'
                       }`}
                     >
                       <Clock className="h-3.5 w-3.5" />
                       Offset Only ({formatOffsetLabel(report.suggestedOffsetMs)})
+                    </button>
+                  )}
+                  {onOpenVersions && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenVersions();
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-ev-accent/35 bg-ev-accent/10 px-3.5 py-2 text-xs font-medium text-ev-accent transition-colors hover:bg-ev-accent/20"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Compare & AI Pick Lyrics
                     </button>
                   )}
                   {hasBackup && onResetFixedLyric && (
@@ -1051,33 +953,9 @@ export const LyricsAudioCheckModal: React.FC<LyricsAudioCheckModalProps> = ({
                 </div>
               )}
 
-              {/* Gemini Alignment Feedback */}
-              {geminiMismatchWarning && (
-                <div className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                  <span>{geminiMismatchWarning}</span>
-                </div>
-              )}
-
-              {geminiError && (
-                <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                  {geminiError}
-                </div>
-              )}
-
-              {geminiStatus && !geminiStatus.configured && (
-                <div className="flex items-start gap-2.5 rounded-2xl border border-sky-400/25 bg-sky-500/8 px-3.5 py-3 text-xs text-sky-100/90">
-                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                  <p className="leading-relaxed text-sky-100/80">
-                    Gemini lyric alignment is not available on this server right now. You can still
-                    use the offline sync check and manual line fixes.
-                  </p>
-                </div>
-              )}
-
               <p className="text-center text-[11px] text-ev-muted">
-                The offline check uses vocal-band energy (300Hz–3.4kHz), so dense instruments can
-                affect scores. Use Align with Gemini to match lyrics directly to the vocals.
+                This check runs completely offline using vocal-band energy. If a version feels off,
+                use Compare &amp; AI Pick Lyrics to switch to a better word-synced version.
               </p>
             </>
           ) : null}

@@ -9,9 +9,10 @@ import {
 } from './api/_lib/lyricsLookup.js';
 import { romanizeLyricsPayload } from './api/_lib/romanizeEngine.js';
 import {
-  getGeminiAlignmentStatus,
-  runGeminiAlignment,
-} from './api/_lib/geminiAlign.js';
+  getGeminiStatus,
+  runGeminiPickLyrics,
+  runGeminiRenameBatch,
+} from './api/_lib/geminiTasks.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,23 +93,31 @@ async function startServer() {
     }
   });
 
-  app.get('/api/lyrics/align/status', (_req, res) => {
-    return res.json(getGeminiAlignmentStatus());
+  app.use('/api/gemini', lyricsRateLimit);
+
+  app.get('/api/gemini/status', (_req, res) => {
+    return res.json(getGeminiStatus());
   });
 
-  app.post(
-    '/api/lyrics/align',
-    express.json({ limit: '24mb' }),
-    async (req, res) => {
-      try {
-        const result = await runGeminiAlignment((req.body ?? {}) as Record<string, unknown>);
-        return res.status(result.status).json(result.body);
-      } catch (err) {
-        console.error('Gemini alignment error:', err);
-        return res.status(500).json({ error: 'Gemini alignment failed.' });
-      }
+  app.post('/api/gemini/rename', async (req, res) => {
+    try {
+      const result = await runGeminiRenameBatch((req.body ?? {}) as Record<string, unknown>);
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('Gemini rename error:', err);
+      return res.status(500).json({ error: 'Gemini rename failed.' });
     }
-  );
+  });
+
+  app.post('/api/gemini/pick-lyrics', async (req, res) => {
+    try {
+      const result = await runGeminiPickLyrics((req.body ?? {}) as Record<string, unknown>);
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('Gemini pick-lyrics error:', err);
+      return res.status(500).json({ error: 'Gemini lyric selection failed.' });
+    }
+  });
 
   if (isProduction) {
     const distDir = path.resolve(__dirname, 'dist');

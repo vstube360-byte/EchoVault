@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import { runGeminiAlignment } from '../_lib/geminiAlign.js';
+import { runGeminiRenameBatch } from '../_lib/geminiTasks.js';
 import {
   HttpBodyError,
   readJsonBody,
@@ -14,23 +14,20 @@ export default async function handler(req: ReqWithOptionalBody, res: ServerRespo
     res.end();
     return;
   }
-
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST, OPTIONS');
     sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
-
   try {
-    const payload = await readJsonBody(req, 12 * 1024 * 1024);
-    const result = await runGeminiAlignment(payload);
+    const payload = await readJsonBody(req, 256 * 1024);
+    const result = await runGeminiRenameBatch(payload);
     sendJson(res, result.status, result.body);
   } catch (err) {
     if (err instanceof HttpBodyError) {
       sendJson(res, err.status, { error: err.message });
       return;
     }
-    console.error('Vercel Gemini align error:', err);
-    sendJson(res, 500, { error: 'Failed to align lyrics with Gemini.' });
+    sendJson(res, 500, { error: 'Failed to rename songs with Gemini.' });
   }
 }

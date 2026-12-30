@@ -29,10 +29,12 @@ import {
 } from '../src/utils/lyricsAudioVerify.ts';
 import { formatTrackName } from '../src/utils/trackNameFormatter.ts';
 import {
-  getGeminiAlignmentStatus,
-  normalizeAlignedLines,
-  runGeminiAlignment,
-} from '../api/_lib/geminiAlign.ts';
+  getGeminiStatus,
+  normalizeRenameResults,
+  runGeminiPickLyrics,
+  runGeminiRenameBatch,
+  selectBestLyricFallback,
+} from '../api/_lib/geminiTasks.ts';
 import type { LyricRecord } from '../src/types/music.ts';
 
 describe('audioMetadata helpers', () => {
@@ -410,78 +412,66 @@ describe('formatTrackName', () => {
   });
 });
 
-describe('geminiAlign', () => {
+describe('geminiTasks (rename & pick-lyrics)', () => {
   it('reports unconfigured status and returns 503 when GEMINI_API_KEY is unset', async () => {
     const prev = process.env.GEMINI_API_KEY;
     delete process.env.GEMINI_API_KEY;
     try {
-      const status = getGeminiAlignmentStatus();
-      assert.equal(status.configured, false);
-      assert.equal(status.model, 'gemini-helium');
+      assert.equal(getGeminiStatus().configured, false);
 
-      const res = await runGeminiAlignment({
-        lines: [{ id: 'l1', text: 'Hello world' }],
-        audioBase64: Buffer.from('fake').toString('base64'),
+      const renameRes = await runGeminiRenameBatch({
+        tracks: [{ title: 'Idol (TV size ver.)', artist: 'YOASOBI' }],
       });
-      assert.equal(res.status, 503);
-      assert.equal(res.body.configured, false);
+      assert.equal(renameRes.status, 503);
+      assert.equal(renameRes.body.configured, false);
+
+      const pickRes = await runGeminiPickLyrics({
+        track: { title: 'Idol', artist: 'YOASOBI', duration: 210 },
+        candidates: [
+          { title: 'Idol', syncMode: 'line', duration: 210 },
+          { title: 'Idol', syncMode: 'word', duration: 211 },
+        ],
+      });
+      assert.equal(pickRes.status, 503);
+      assert.equal(pickRes.body.bestIndex, 1); // strongly prefers word-synced fallback
     } finally {
       if (prev !== undefined) process.env.GEMINI_API_KEY = prev;
     }
   });
 
-  it('validates missing lines and audio payload when GEMINI_API_KEY is set', async () => {
-    const prev = process.env.GEMINI_API_KEY;
-    process.env.GEMINI_API_KEY = 'test-key-for-validation';
-    try {
-      assert.equal(getGeminiAlignmentStatus().configured, true);
-
-      const noLines = await runGeminiAlignment({
-        lines: [],
-        audioBase64: Buffer.from('fake').toString('base64'),
-      });
-      assert.equal(noLines.status, 400);
-
-      const noAudio = await runGeminiAlignment({
-        mode: 'offset',
-        lines: [{ id: 'l1', text: 'Hello', startTime: 2 }],
-        audioBase64: '',
-      });
-      assert.equal(noAudio.status, 400);
-    } finally {
-      if (prev === undefined) delete process.env.GEMINI_API_KEY;
-      else process.env.GEMINI_API_KEY = prev;
-    }
-  });
-
-  it('normalizes compact tuple and object Gemini timestamps with offsets and track bounds', () => {
-    const normalized = normalizeAlignedLines(
-      [
-        [1, 12.25, 15.8],
-        { index: 0, startTime: 4.1, endTime: 4.12 },
-        [99, 1, 2],
-        [2, 200, 202],
-      ],
-      [
-        { id: 'a', text: 'First' },
-        { id: 'b', text: 'Second' },
-      ],
-      { chunkOffsetSec: 60, chunkDurationSec: 120, trackDurationSec: 180 }
-    );
-    assert.equal(normalized.length, 2);
-    assert.deepEqual(normalized[0], {
-      id: 'a',
-      index: 0,
-      text: 'First',
-      startTime: 64.1,
-      endTime: 64.25,
+  it('uses zero-token shortcut for single lyric candidate and normalizes rename results', async () => {
+    const single = await runGeminiPickLyrics({
+      track: { title: 'Solo Song', artist: 'Artist', duration: 180 },
+      candidates: [{ title: 'Solo Song', syncMode: 'word', duration: 180 }],
     });
-    assert.deepEqual(normalized[1], {
-      id: 'b',
+    assert.equal(single.status, 200);
+    assert.equal(single.body.usedGemini, false);
+    assert.equal(single.body.bestIndex, 0);
+
+    const bestIdx = selectBestLyricFallback(200, [
+      { title: 'Track', syncMode: 'plain', duration: 200, lineCount: 40 },
+      { title: 'Track', syncMode: 'line', duration: 200, lineCount: 40 },
+      { title: 'Track', syncMode: 'word', duration: 202, lineCount: 38 },
+    ]);
+    assert.equal(bestIdx, 2);
+
+    const renamed = normalizeRenameResults(
+      [
+        { i: 0, t: 'Idol', a: 'YOASOBI' },
+        [1, 'Blinding Lights (Slowed + Reverb)', 'The Weeknd'],
+        { i: 99, t: 'Ignore Me', a: 'Nobody' },
+      ],
+      [
+        { title: 'Idol (TV size ver.)', artist: 'YOASOBI' },
+        { title: 'Blinding Lights (Slowed + Reverb) [Official Audio]', artist: 'Unknown' },
+      ]
+    );
+    assert.equal(renamed.length, 2);
+    assert.deepEqual(renamed[0], { index: 0, title: 'Idol', artist: 'YOASOBI' });
+    assert.deepEqual(renamed[1], {
       index: 1,
-      text: 'Second',
-      startTime: 72.25,
-      endTime: 75.8,
+      title: 'Blinding Lights (Slowed + Reverb)',
+      artist: 'The Weeknd',
     });
   });
 });

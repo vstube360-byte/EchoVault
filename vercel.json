@@ -8,8 +8,11 @@
       "maxDuration": 30,
       "includeFiles": "node_modules/kuroshiro-analyzer-kuromoji/dict/**"
     },
-    "api/lyrics/align.ts": {
-      "maxDuration": 60
+    "api/gemini/rename.ts": {
+      "maxDuration": 30
+    },
+    "api/gemini/pick-lyrics.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [

@@ -24,6 +24,7 @@ import {
   LYRICS_SOURCES,
   LyricsCandidate,
 } from '../utils/onlineLyrics';
+import { pickBestLyricCandidateWithGemini } from '../utils/geminiClient';
 
 interface LyricsVersionsModalProps {
   track: TrackRecord;
@@ -134,6 +135,12 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState(false);
   const [downloadedId, setDownloadedId] = useState<string | null>(null);
+  const [isPickingBest, setIsPickingBest] = useState(false);
+  const [bestPick, setBestPick] = useState<{
+    id: string;
+    reason: string;
+    usedGemini: boolean;
+  } | null>(null);
   const reqSeqRef = useRef(0);
   const trackRef = useRef(track);
   trackRef.current = track;
@@ -162,6 +169,7 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
       setIsLoading(true);
       setError(null);
       setExpandedId(null);
+      setBestPick(null);
 
       try {
         const res = await fetchLyricsCandidatesForTrack(currentTrack, {
@@ -268,6 +276,30 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
     }
   };
 
+  const handleAiPickBest = async () => {
+    if (candidates.length === 0 || isPickingBest) return;
+    setIsPickingBest(true);
+    try {
+      const picked = await pickBestLyricCandidateWithGemini(track, candidates);
+      if (!picked) return;
+      setBestPick({
+        id: picked.candidate.id,
+        reason: picked.reason,
+        usedGemini: picked.usedGemini,
+      });
+      setActiveFilter('all');
+      onNotify?.(
+        `${picked.usedGemini ? 'Gemini picked' : 'Best match'}: ${picked.candidate.sourceName} (${picked.candidate.syncMode}) — ${picked.reason}`,
+        'success'
+      );
+      await handleUseCandidate(picked.candidate);
+    } catch {
+      onNotify?.('Could not run AI lyric selection.', 'error');
+    } finally {
+      setIsPickingBest(false);
+    }
+  };
+
   const isCandidateActive = (candidate: LyricsCandidate): boolean => {
     if (!currentLyric) return false;
     if (currentLyric.sourceId !== candidate.sourceId) return false;
@@ -341,11 +373,31 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {candidates.length >= 2 && !isLoading && (
+              <button
+                type="button"
+                onClick={() => void handleAiPickBest()}
+                disabled={isPickingBest || Boolean(applyingId)}
+                className="flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
+                title="Compare all versions with Gemini and apply the best one (word-synced preferred)"
+              >
+                {isPickingBest ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>{isPickingBest ? 'Picking…' : 'AI Pick Best'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadAll}
               disabled={isLoading || isZipping || downloadCount === 0}
-              className="flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
+              className={`flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm ${
+                candidates.length >= 2 && !isLoading
+                  ? 'border border-ev-border bg-ev-surface text-ev-text hover:bg-ev-hover'
+                  : 'bg-ev-accent text-ev-on-accent hover:opacity-90'
+              }`}
               title="Download all shown lyric versions as a ZIP archive"
             >
               {isZipping ? (
@@ -555,6 +607,7 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
               const isExpanded = expandedId === candidate.id;
               const isApplying = applyingId === candidate.id;
               const isActive = isCandidateActive(candidate);
+              const isBestPick = bestPick?.id === candidate.id;
               const isDownloaded = downloadedId === candidate.id;
               const fullText = isExpanded ? extractReadableFullText(candidate) : '';
 
@@ -562,7 +615,7 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
                 <div
                   key={candidate.id}
                   className={`rounded-xl border transition-colors ${
-                    isActive
+                    isActive || isBestPick
                       ? 'border-ev-accent/55 bg-ev-accent/[0.06]'
                       : 'border-ev-border bg-ev-surface/75 hover:border-white/20'
                   } p-3.5 sm:p-4`}
@@ -578,6 +631,15 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
                         >
                           {badge.label}
                         </span>
+                        {isBestPick && (
+                          <span
+                            className="flex items-center gap-1 rounded-md border border-ev-accent/40 bg-ev-accent/20 px-2 py-0.5 text-[11px] font-semibold text-ev-accent"
+                            title={bestPick.reason}
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            {bestPick.usedGemini ? 'Gemini Pick' : 'Best Pick'}
+                          </span>
+                        )}
                         {isActive && (
                           <span className="flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 border border-emerald-400/30">
                             <Check className="h-3 w-3" />

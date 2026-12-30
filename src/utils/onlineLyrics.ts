@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { deleteMetaFlag, getCachedMetaJson, setCachedMetaJson } from '../db/vaultDb';
 import { LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
+import { pickBestLyricCandidateWithGemini } from './geminiClient';
 import { parseLyricsFile } from './lyricsParser';
 import { enrichLyricRomanization } from './romanize';
 
@@ -865,6 +866,37 @@ export async function fetchOnlineLyricsForTrack(
     typeof options?.preferWordLyrics === 'boolean'
       ? options.preferWordLyrics
       : getPreferWordLyrics();
+
+  // Compare all available lyric versions with Gemini (strongly preferring word-synced lyrics).
+  if (!sourceOnly && (typeof navigator === 'undefined' || navigator.onLine)) {
+    try {
+      const candidateRes = await fetchLyricsCandidatesForTrack(track);
+      if (candidateRes.candidates.length > 0) {
+        const picked = await pickBestLyricCandidateWithGemini(track, candidateRes.candidates);
+        if (picked) {
+          const lyric = await candidateToLyricRecord(picked.candidate, track, preferWordLyrics);
+          if (lyric.lines.length > 0) {
+            return {
+              found: true,
+              lyric,
+              source: picked.candidate.sourceName || getLyricsSourceLabel(picked.candidate.sourceId),
+              sourceId: picked.candidate.sourceId,
+              triedSources: candidateRes.triedSources,
+              instrumental: false,
+              recognized: {
+                title: picked.candidate.title,
+                artist: picked.candidate.artist,
+                album: picked.candidate.album,
+                duration: picked.candidate.duration,
+              },
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to single-endpoint lookup
+    }
+  }
 
   let data: LyricsApiResponse | null = null;
   let shouldTryDirectCorsFallback = false;
