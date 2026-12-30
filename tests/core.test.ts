@@ -37,6 +37,14 @@ import {
 } from '../src/utils/lyrics/makerUtils.ts';
 import type { TrackRecord } from '../src/types/music.ts';
 import {
+  getBlockWordLyrics,
+  stripWordSyncFromLyric,
+} from '../src/utils/onlineLyrics.ts';
+import {
+  sanitizeHttpsUrl,
+  upgradeItunesArtworkUrl,
+} from '../api/_lib/mediaArt.ts';
+import {
   clearGeminiRenameStats,
   computeRenameBreakdown,
   getGeminiRenameStats,
@@ -544,3 +552,97 @@ describe('geminiRenameStats', () => {
   });
 });
 
+describe('blockWordLyrics', () => {
+  it('defaults to false (ticked off) when unset', () => {
+    const prevStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+    });
+    try {
+      assert.equal(getBlockWordLyrics(), false);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevStorage,
+      });
+    }
+  });
+
+  it('prefers line-synced over word-synced when blockWordLyrics is true', () => {
+    const candidates = [
+      { title: 'Starlight', artist: 'Muse', duration: 240, syncMode: 'word' as const, lineCount: 40 },
+      { title: 'Starlight', artist: 'Muse', duration: 240, syncMode: 'line' as const, lineCount: 40 },
+      { title: 'Starlight', artist: 'Muse', duration: 240, syncMode: 'plain' as const, lineCount: 40 },
+    ];
+    assert.equal(
+      selectBestLyricFallback({ title: 'Starlight', artist: 'Muse', duration: 240 }, candidates, {
+        blockWordLyrics: false,
+      }),
+      0
+    );
+    assert.equal(
+      selectBestLyricFallback({ title: 'Starlight', artist: 'Muse', duration: 240 }, candidates, {
+        blockWordLyrics: true,
+      }),
+      1
+    );
+  });
+
+  it('strips word-level timings cleanly without mutating the source lyric record', () => {
+    const lyric = {
+      trackId: 't1',
+      format: 'yrc' as const,
+      syncMode: 'word' as const,
+      fileName: 'sample.yrc',
+      offsetMs: 0,
+      updatedAt: 1000,
+      rawSize: 100,
+      lines: [
+        {
+          id: 'l1',
+          startTime: 10,
+          endTime: 13,
+          text: 'Hello world',
+          words: [
+            { text: 'Hello', startTime: 10, endTime: 11.2 },
+            { text: 'world', startTime: 11.2, endTime: 13 },
+          ],
+          backgroundText: 'echo',
+          backgroundWords: [{ text: 'echo', startTime: 12, endTime: 13, isBackground: true }],
+        },
+      ],
+    };
+
+    const stripped = stripWordSyncFromLyric(lyric);
+    assert.equal(stripped.syncMode, 'line');
+    assert.equal(stripped.lines[0].text, 'Hello world');
+    assert.equal(stripped.lines[0].backgroundText, 'echo');
+    assert.equal(stripped.lines[0].words, undefined);
+    assert.equal(stripped.lines[0].backgroundWords, undefined);
+    // Original record stays intact when user toggles Block word lyrics back off
+    assert.equal(lyric.syncMode, 'word');
+    assert.equal(lyric.lines[0].words?.length, 2);
+  });
+});
+
+describe('mediaArt URL helpers', () => {
+  it('sanitizes URLs to https and rejects unsafe schemes', () => {
+    assert.equal(sanitizeHttpsUrl('http://example.com/art.jpg'), 'https://example.com/art.jpg');
+    assert.equal(sanitizeHttpsUrl('https://cdn.site.com/a.gif'), 'https://cdn.site.com/a.gif');
+    assert.equal(sanitizeHttpsUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizeHttpsUrl('data:text/html,hi'), null);
+    assert.equal(sanitizeHttpsUrl(''), null);
+  });
+
+  it('upgrades iTunes artwork thumbnails to high resolution', () => {
+    assert.equal(
+      upgradeItunesArtworkUrl('https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg', 1000),
+      'https://is1-ssl.mzstatic.com/image/thumb/1000x1000bb.jpg'
+    );
+  });
+});

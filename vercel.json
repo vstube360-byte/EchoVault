@@ -13,6 +13,9 @@
     },
     "api/gemini/pick-lyrics.ts": {
       "maxDuration": 30
+    },
+    "api/media/art.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [

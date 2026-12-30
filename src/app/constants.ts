@@ -19,6 +19,8 @@ export interface SavedSession {
   activeSection: NavSection;
   sidebarOpen?: boolean;
   sidebarTab?: SidebarTab;
+  rightSidebarOpen?: boolean;
+  rightSidebarTab?: 'art' | 'queue';
   inspectorOpen?: boolean;
   inspectorMode?: 'queue';
 }

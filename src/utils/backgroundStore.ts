@@ -152,3 +152,50 @@ export function useWaveQueueStore(): WaveQueueState {
     getWaveQueueSnapshot
   );
 }
+
+export type ArtworkQueueStatus = 'pending' | 'downloading' | 'saved' | 'not_found';
+
+export interface ArtworkQueueState {
+  statusMap: Record<string, ArtworkQueueStatus>;
+  savedIds: Record<string, boolean>;
+  activeTrackIds: string[];
+  hasStarted: boolean;
+  isDownloading: boolean;
+  isPaused: boolean;
+}
+
+let artworkQueueState: ArtworkQueueState = {
+  statusMap: {},
+  savedIds: {},
+  activeTrackIds: [],
+  hasStarted: false,
+  isDownloading: false,
+  isPaused: false,
+};
+const artworkQueueListeners = new Set<() => void>();
+
+export function updateArtworkQueueState(
+  updater: Partial<ArtworkQueueState> | ((prev: ArtworkQueueState) => ArtworkQueueState)
+): void {
+  artworkQueueState =
+    typeof updater === 'function'
+      ? updater(artworkQueueState)
+      : { ...artworkQueueState, ...updater };
+  for (const fn of artworkQueueListeners) fn();
+}
+
+export function getArtworkQueueSnapshot(): ArtworkQueueState {
+  return artworkQueueState;
+}
+
+export function useArtworkQueueStore(): ArtworkQueueState {
+  return useSyncExternalStore(
+    (cb) => {
+      artworkQueueListeners.add(cb);
+      return () => artworkQueueListeners.delete(cb);
+    },
+    getArtworkQueueSnapshot,
+    getArtworkQueueSnapshot
+  );
+}
+

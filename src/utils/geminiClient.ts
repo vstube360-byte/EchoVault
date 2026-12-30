@@ -135,7 +135,11 @@ function metaTokenSimilarity(expected?: string, actual?: string): number {
   return shared / Math.max(expSet.size, actSet.size);
 }
 
-function pickLocalFallbackIndex(track: TrackRecord, candidates: LyricsCandidate[]): number {
+function pickLocalFallbackIndex(
+  track: TrackRecord,
+  candidates: LyricsCandidate[],
+  blockWordLyrics = false
+): number {
   const hasRealArtist = Boolean(track.artist && !/^unknown(\s+artist)?$/i.test(track.artist.trim()));
   const hasRealAlbum = Boolean(track.album && !/^unknown(\s+album)?$/i.test(track.album.trim()));
 
@@ -143,7 +147,17 @@ function pickLocalFallbackIndex(track: TrackRecord, candidates: LyricsCandidate[
   let bestScore = -Infinity;
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    let score = c.syncMode === 'word' ? 1000 : c.syncMode === 'line' ? 500 : 100;
+    let score = blockWordLyrics
+      ? c.syncMode === 'line'
+        ? 1000
+        : c.syncMode === 'plain'
+          ? 500
+          : 200
+      : c.syncMode === 'word'
+        ? 1000
+        : c.syncMode === 'line'
+          ? 500
+          : 100;
 
     if (track.title) {
       const titleSim = metaTokenSimilarity(track.title, c.title);
@@ -187,8 +201,10 @@ function estimateCandidateLineCount(c: LyricsCandidate): number {
  */
 export async function pickBestLyricCandidateWithGemini(
   track: TrackRecord,
-  candidates: LyricsCandidate[]
+  candidates: LyricsCandidate[],
+  options?: { blockWordLyrics?: boolean }
 ): Promise<PickedLyricResult | null> {
+  const blockWordLyrics = Boolean(options?.blockWordLyrics);
   if (candidates.length === 0) return null;
   if (candidates.length === 1) {
     return {
@@ -199,13 +215,13 @@ export async function pickBestLyricCandidateWithGemini(
     };
   }
 
-  const fallbackIdx = pickLocalFallbackIndex(track, candidates);
+  const fallbackIdx = pickLocalFallbackIndex(track, candidates, blockWordLyrics);
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       index: fallbackIdx,
       candidate: candidates[fallbackIdx],
       reason:
-        candidates[fallbackIdx].syncMode === 'word'
+        !blockWordLyrics && candidates[fallbackIdx].syncMode === 'word'
           ? 'Offline pick: word-synced match'
           : 'Offline pick: closest match',
       usedGemini: false,
@@ -217,6 +233,7 @@ export async function pickBestLyricCandidateWithGemini(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        blockWordLyrics,
         track: {
           title: track.title,
           artist: track.artist,
@@ -244,7 +261,7 @@ export async function pickBestLyricCandidateWithGemini(
         index: fallbackIdx,
         candidate: candidates[fallbackIdx],
         reason:
-          candidates[fallbackIdx].syncMode === 'word'
+          !blockWordLyrics && candidates[fallbackIdx].syncMode === 'word'
             ? 'Best word-synced match'
             : 'Closest matching version',
         usedGemini: false,
@@ -272,7 +289,7 @@ export async function pickBestLyricCandidateWithGemini(
       candidate: candidates[idx],
       reason:
         data?.reason ||
-        (candidates[idx].syncMode === 'word'
+        (!blockWordLyrics && candidates[idx].syncMode === 'word'
           ? 'Best word-synced match'
           : 'Best matching version'),
       usedGemini: Boolean(data?.usedGemini),
@@ -283,7 +300,7 @@ export async function pickBestLyricCandidateWithGemini(
       index: fallbackIdx,
       candidate: candidates[fallbackIdx],
       reason:
-        candidates[fallbackIdx].syncMode === 'word'
+        !blockWordLyrics && candidates[fallbackIdx].syncMode === 'word'
           ? 'Best word-synced match'
           : 'Closest matching version',
       usedGemini: false,

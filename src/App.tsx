@@ -44,6 +44,7 @@ import { useOfflineSync } from './hooks/useOfflineSync';
 import { useZipTransfer } from './hooks/useZipTransfer';
 import { useBeatWavePreloader } from './hooks/useBeatWavePreloader';
 import { useLyricsSync } from './hooks/useLyricsSync';
+import { useArtworkQueue } from './hooks/useArtworkQueue';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePlaybackExtras } from './hooks/usePlaybackExtras';
 import {
@@ -55,7 +56,9 @@ import {
 import { AppHeader } from './app/AppHeader';
 import { AppOverlays } from './app/AppOverlays';
 import { HiddenFileInputs } from './app/HiddenFileInputs';
-import { Sidebar, SidebarTab } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
+import { RightSidebar, RightSidebarTab } from './components/RightSidebar';
+import { stripWordSyncFromLyric } from './utils/onlineLyrics';
 import { LibraryViews } from './components/LibraryViews';
 import { StorageView } from './components/StorageView';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -110,10 +113,16 @@ export default function App() {
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Unified Left Sidebar state
+  // Left Library Sidebar state
   const [sidebarOpen, setSidebarOpen] = useState(initialSession?.sidebarOpen ?? true);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(
-    initialSession?.sidebarTab === 'queue' ? 'queue' : 'library'
+
+  // Right Canvas / Art / GIF / Queue Sidebar state
+  const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return false;
+    return initialSession?.rightSidebarOpen ?? true;
+  });
+  const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>(
+    initialSession?.rightSidebarTab === 'queue' ? 'queue' : 'art'
   );
 
   // Overlays & modals
@@ -293,7 +302,7 @@ export default function App() {
   const {
     defaultLyricsSource,
     lyricsAutoFallback,
-    preferWordLyrics,
+    blockWordLyrics,
     skippedLyricsSyncIds,
     showLyricsInMediaPlayer,
     showLyricsInMediaPlayerRef,
@@ -307,7 +316,7 @@ export default function App() {
     autoLyricAttemptedRef,
     handleSelectDefaultLyricsSource,
     handleToggleLyricsAutoFallback,
-    handleTogglePreferWordLyrics,
+    handleToggleBlockWordLyrics,
     handleToggleSkipLyricsSync,
     handleToggleShowLyricsInMediaPlayer,
     handleFetchOnlineLyrics,
@@ -438,7 +447,8 @@ export default function App() {
           repeatMode,
           activeSection,
           sidebarOpen,
-          sidebarTab,
+          rightSidebarOpen,
+          rightSidebarTab,
         };
         localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
       } catch {
@@ -454,7 +464,8 @@ export default function App() {
       repeatMode,
       activeSection,
       sidebarOpen,
-      sidebarTab,
+      rightSidebarOpen,
+      rightSidebarTab,
     ]
   );
 
@@ -732,6 +743,42 @@ export default function App() {
     };
   }, []);
 
+  const effectiveCurrentLyric = useMemo(
+    () => (blockWordLyrics && currentLyric ? stripWordSyncFromLyric(currentLyric) : currentLyric),
+    [blockWordLyrics, currentLyric]
+  );
+  currentLyricRef.current = effectiveCurrentLyric;
+
+  const handleApplyCoverArtwork = useCallback(
+    async (trackId: string, artworkUrl: string, artworkBytes?: number) => {
+      const existing = tracksRef.current.find((t) => t.id === trackId);
+      if (!existing) return;
+      const updated: TrackRecord = {
+        ...existing,
+        artworkUrl,
+        ...(artworkBytes ? { artworkBytes } : {}),
+      };
+      await updateTrack(updated);
+      setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+      setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+    },
+    []
+  );
+
+  // Manual opt-in Artwork & GIFs download queue (never auto-starts)
+  const {
+    handleStartArtworkQueue,
+    handleToggleArtworkQueuePause,
+    handleRetryMissingArtwork,
+  } = useArtworkQueue({
+    activeTracks,
+    isOnline,
+    isLoadingLibrary,
+    isMountedRef,
+    onApplyCoverArtwork: handleApplyCoverArtwork,
+    showToast,
+  });
+
   // Media Session artwork / live lyric artwork sync
   useEffect(() => {
     if (!currentTrack) {
@@ -739,10 +786,10 @@ export default function App() {
       return;
     }
 
-    if (showLyricsInMediaPlayer && currentLyric && currentLyric.lines.length > 0) {
+    if (showLyricsInMediaPlayer && effectiveCurrentLyric && effectiveCurrentLyric.lines.length > 0) {
       syncMediaSessionLyricArtwork({
         track: currentTrack,
-        lyric: currentLyric,
+        lyric: effectiveCurrentLyric,
         currentTime: audioRef.current?.currentTime ?? getPlaybackTimeSnapshot(),
         enabled: true,
         palette: dynamicPalette,
@@ -750,7 +797,7 @@ export default function App() {
     } else {
       updateMediaSessionMetadata(currentTrack);
     }
-  }, [showLyricsInMediaPlayer, currentTrack, currentLyric, dynamicPalette]);
+  }, [showLyricsInMediaPlayer, currentTrack, effectiveCurrentLyric, dynamicPalette]);
 
   useEffect(() => {
     setMediaSessionPlaybackState(
@@ -1447,8 +1494,6 @@ export default function App() {
         }`}
       >
         <Sidebar
-          activeTab={sidebarTab}
-          onChangeTab={setSidebarTab}
           isDesktopOpen={sidebarOpen}
           onExpandDesktop={() => setSidebarOpen(true)}
           onCollapseDesktop={() => setSidebarOpen(false)}
@@ -1471,50 +1516,6 @@ export default function App() {
             navigateTo({ section: sec, album: null, artist: null, playlistId: null });
           }}
           onTriggerImportAudio={() => audioInputRef.current?.click()}
-          queue={queue}
-          currentIndex={currentIndex}
-          currentTrack={currentTrack}
-          isPlaying={isPlaying}
-          onTogglePlay={handleTogglePlay}
-          onJumpToQueueIndex={(idx) => {
-            userPausedRef.current = false;
-            shouldAutoPlayRef.current = true;
-            if (idx === currentIndex && audioRef.current) {
-              ensurePlaybackAudioSession();
-              audioRef.current.currentTime = 0;
-              audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-              return;
-            }
-            setCurrentIndex(idx);
-          }}
-          onMoveQueueItem={(from, to) => {
-            const prev = queueRef.current;
-            if (from === to || from < 0 || to < 0 || from >= prev.length || to >= prev.length) {
-              return;
-            }
-            const copy = [...prev];
-            const [item] = copy.splice(from, 1);
-            copy.splice(to, 0, item);
-            const cur = currentIndexRef.current;
-            let nextIdx = cur;
-            if (cur === from) nextIdx = to;
-            else if (from < cur && to >= cur) nextIdx = cur - 1;
-            else if (from > cur && to <= cur) nextIdx = cur + 1;
-            setQueue(copy);
-            if (nextIdx !== cur) setCurrentIndex(nextIdx);
-          }}
-          onRemoveQueueItem={(idx) => {
-            const prev = queueRef.current;
-            if (idx < 0 || idx >= prev.length) return;
-            setQueue(prev.filter((_, i) => i !== idx));
-            if (idx < currentIndexRef.current) setCurrentIndex(currentIndexRef.current - 1);
-          }}
-          onClearUpNext={() => {
-            if (currentTrack) {
-              setQueue([currentTrack]);
-              setCurrentIndex(0);
-            }
-          }}
         />
 
         {/* Spacious Main Library Workspace */}
@@ -1522,8 +1523,10 @@ export default function App() {
           <AppHeader
             searchQuery={searchQuery}
             isOnline={isOnline}
+            rightSidebarOpen={rightSidebarOpen}
             onChangeSearch={setSearchQuery}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
             onOpenSettings={() => setSettingsOpen(true)}
           />
 
@@ -1701,12 +1704,67 @@ export default function App() {
             </div>
           </main>
         </div>
+
+        {/* Dedicated Right Sidebar — Canvas/Art/GIFs & Queue */}
+        <RightSidebar
+          isOpen={rightSidebarOpen}
+          activeTab={rightSidebarTab}
+          onChangeTab={setRightSidebarTab}
+          onClose={() => setRightSidebarOpen(false)}
+          isOnline={isOnline}
+          queue={queue}
+          currentIndex={currentIndex}
+          currentTrack={currentTrack}
+          isPlaying={isPlaying}
+          onTogglePlay={handleTogglePlay}
+          onJumpToQueueIndex={(idx) => {
+            userPausedRef.current = false;
+            shouldAutoPlayRef.current = true;
+            if (idx === currentIndex && audioRef.current) {
+              ensurePlaybackAudioSession();
+              audioRef.current.currentTime = 0;
+              audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+              return;
+            }
+            setCurrentIndex(idx);
+          }}
+          onMoveQueueItem={(from, to) => {
+            const prev = queueRef.current;
+            if (from === to || from < 0 || to < 0 || from >= prev.length || to >= prev.length) {
+              return;
+            }
+            const copy = [...prev];
+            const [item] = copy.splice(from, 1);
+            copy.splice(to, 0, item);
+            const cur = currentIndexRef.current;
+            let nextIdx = cur;
+            if (cur === from) nextIdx = to;
+            else if (from < cur && to >= cur) nextIdx = cur - 1;
+            else if (from > cur && to <= cur) nextIdx = cur + 1;
+            setQueue(copy);
+            if (nextIdx !== cur) setCurrentIndex(nextIdx);
+          }}
+          onRemoveQueueItem={(idx) => {
+            const prev = queueRef.current;
+            if (idx < 0 || idx >= prev.length) return;
+            setQueue(prev.filter((_, i) => i !== idx));
+            if (idx < currentIndexRef.current) setCurrentIndex(currentIndexRef.current - 1);
+          }}
+          onClearUpNext={() => {
+            if (currentTrack) {
+              setQueue([currentTrack]);
+              setCurrentIndex(0);
+            }
+          }}
+          onApplyCoverArtwork={handleApplyCoverArtwork}
+          onNotify={showToast}
+        />
       </div>
 
       {/* Persistent Dock Mini-Player */}
       <MiniPlayer
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
         isPlaying={isPlaying}
@@ -1724,8 +1782,8 @@ export default function App() {
         isMuted={isMuted}
         shuffle={shuffle}
         repeatMode={repeatMode}
-        inspectorOpen={sidebarOpen}
-        inspectorMode={sidebarTab}
+        inspectorOpen={rightSidebarOpen}
+        inspectorMode={rightSidebarTab === 'queue' ? 'queue' : 'library'}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -1754,19 +1812,11 @@ export default function App() {
           if (currentTrack) setFullscreenLyricsOpen(true);
         }}
         onToggleInspector={(mode) => {
-          if (window.innerWidth < 1024) {
-            setRequestedNowPlayingPane((prev) => ({
-              pane: mode,
-              seq: (prev?.seq ?? 0) + 1,
-            }));
-            setNowPlayingOpen(true);
-            return;
-          }
-          if (sidebarOpen && sidebarTab === mode) {
-            setSidebarTab('library');
+          if (rightSidebarOpen && rightSidebarTab === mode) {
+            setRightSidebarOpen(false);
           } else {
-            setSidebarTab(mode);
-            setSidebarOpen(true);
+            setRightSidebarTab(mode);
+            setRightSidebarOpen(true);
           }
         }}
       />
@@ -1775,7 +1825,7 @@ export default function App() {
       <SystemPipLyrics
         ref={systemPipRef}
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         audioRef={audioRef}
         palette={dynamicPalette}
         isPlaying={isPlaying}
@@ -1813,7 +1863,7 @@ export default function App() {
           !visualizerOpen
         }
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         audioRef={audioRef}
         isPlaying={isPlaying}
         duration={duration}
@@ -1837,7 +1887,7 @@ export default function App() {
       <CircularWaveVisualizer
         isOpen={visualizerOpen}
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
         dynamicPalette={dynamicPalette}
@@ -1878,7 +1928,7 @@ export default function App() {
       <FullscreenLyricsOverlay
         isOpen={fullscreenLyricsOpen}
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         audioRef={audioRef}
         preloadedAnimation={currentWaveAnimation}
         dynamicPalette={dynamicPalette}
@@ -1914,7 +1964,7 @@ export default function App() {
       <NowPlayingOverlay
         isOpen={nowPlayingOpen}
         track={currentTrack}
-        lyric={currentLyric}
+        lyric={effectiveCurrentLyric}
         dynamicPalette={dynamicPalette}
         queue={queue}
         currentIndex={currentIndex}
@@ -1985,8 +2035,8 @@ export default function App() {
             onSelectDefaultLyricsSource={handleSelectDefaultLyricsSource}
             lyricsAutoFallback={lyricsAutoFallback}
             onToggleLyricsAutoFallback={handleToggleLyricsAutoFallback}
-            preferWordLyrics={preferWordLyrics}
-            onTogglePreferWordLyrics={handleTogglePreferWordLyrics}
+            blockWordLyrics={blockWordLyrics}
+            onToggleBlockWordLyrics={handleToggleBlockWordLyrics}
             skippedLyricsSyncIds={skippedLyricsSyncIds}
             currentTrackId={currentTrack?.id ?? null}
             onToggleSkipLyricsSync={handleToggleSkipLyricsSync}
@@ -2008,6 +2058,9 @@ export default function App() {
             onDeleteAllLyrics={() => {
               void handleDeleteAllLyrics();
             }}
+            onStartArtworkQueue={handleStartArtworkQueue}
+            onToggleArtworkQueuePause={handleToggleArtworkQueuePause}
+            onRetryMissingArtwork={handleRetryMissingArtwork}
             onToggleWaveQueuePause={handleToggleWaveQueuePause}
             onRetryMissingWaves={handleRetryMissingWaves}
             offlineStatus={offlineStatus}

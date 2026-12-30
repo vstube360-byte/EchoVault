@@ -1,19 +1,31 @@
 import React from 'react';
-import { Menu, Search, Settings, WifiOff, X } from 'lucide-react';
+import {
+  Menu,
+  PanelRightClose,
+  PanelRightOpen,
+  Search,
+  Settings,
+  WifiOff,
+  X,
+} from 'lucide-react';
 
 interface AppHeaderProps {
   searchQuery: string;
   isOnline: boolean;
+  rightSidebarOpen: boolean;
   onChangeSearch: (value: string) => void;
   onOpenMobileMenu: () => void;
+  onToggleRightSidebar: () => void;
   onOpenSettings: () => void;
 }
 
 export function AppHeader({
   searchQuery,
   isOnline,
+  rightSidebarOpen,
   onChangeSearch,
   onOpenMobileMenu,
+  onToggleRightSidebar,
   onOpenSettings,
 }: AppHeaderProps) {
   return (
@@ -51,13 +63,32 @@ export function AppHeader({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2.5">
         {!isOnline && (
           <div className="hidden items-center gap-1.5 text-xs font-medium text-ev-accent sm:flex">
             <WifiOff className="h-3.5 w-3.5" />
             <span>Offline</span>
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={onToggleRightSidebar}
+          aria-label={rightSidebarOpen ? 'Hide Now Playing & Queue sidebar' : 'Show Now Playing & Queue sidebar'}
+          aria-pressed={rightSidebarOpen}
+          title={rightSidebarOpen ? 'Hide Now Playing & Queue' : 'Show Now Playing & Queue'}
+          className={`flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-xl border transition-colors ${
+            rightSidebarOpen
+              ? 'border-ev-accent/40 bg-ev-accent/12 text-ev-accent'
+              : 'border-ev-border bg-ev-surface text-ev-text hover:bg-ev-hover'
+          }`}
+        >
+          {rightSidebarOpen ? (
+            <PanelRightClose className="h-4 w-4" />
+          ) : (
+            <PanelRightOpen className="h-4 w-4" />
+          )}
+        </button>
 
         <button
           type="button"

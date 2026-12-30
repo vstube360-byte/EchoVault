@@ -16,14 +16,14 @@ import {
 import { matchLyricToTrack, parseLyricsFile } from '../utils/lyricsParser';
 import {
   type OnlineLyricsResult,
+  getBlockWordLyrics,
   getDefaultLyricsSource,
   getLyricsAutoFallback,
   getLyricsSourceLabel,
-  getPreferWordLyrics,
   getSkippedLyricsSyncIds,
+  saveBlockWordLyrics,
   saveDefaultLyricsSource,
   saveLyricsAutoFallback,
-  savePreferWordLyrics,
   saveSkippedLyricsSyncIds,
 } from '../utils/onlineLyrics';
 import { fetchLyrics as fetchSpicyLyrics } from '../utils/lyrics/spicy/fetchLyrics';
@@ -76,8 +76,8 @@ export function useLyricsSync({
   const [lyricsAutoFallback, setLyricsAutoFallback] = useState<boolean>(() =>
     getLyricsAutoFallback()
   );
-  const [preferWordLyrics, setPreferWordLyrics] = useState<boolean>(() =>
-    getPreferWordLyrics()
+  const [blockWordLyrics, setBlockWordLyrics] = useState<boolean>(() =>
+    getBlockWordLyrics()
   );
   const [skippedLyricsSyncIds, setSkippedLyricsSyncIds] = useState<string[]>(() =>
     getSkippedLyricsSyncIds()
@@ -112,7 +112,7 @@ export function useLyricsSync({
 
   const defaultLyricsSourceRef = useRef<LyricsSourceId>(defaultLyricsSource);
   const lyricsAutoFallbackRef = useRef<boolean>(lyricsAutoFallback);
-  const preferWordLyricsRef = useRef<boolean>(preferWordLyrics);
+  const blockWordLyricsRef = useRef<boolean>(blockWordLyrics);
   const skippedLyricsSyncIdsRef = useRef<Set<string>>(new Set(skippedLyricsSyncIds));
   const showLyricsInMediaPlayerRef = useRef<boolean>(showLyricsInMediaPlayer);
 
@@ -120,7 +120,7 @@ export function useLyricsSync({
   lyricsQueuePausedRef.current = lyricsQueuePaused;
   defaultLyricsSourceRef.current = defaultLyricsSource;
   lyricsAutoFallbackRef.current = lyricsAutoFallback;
-  preferWordLyricsRef.current = preferWordLyrics;
+  blockWordLyricsRef.current = blockWordLyrics;
   skippedLyricsSyncIdsRef.current = new Set(skippedLyricsSyncIds);
   showLyricsInMediaPlayerRef.current = showLyricsInMediaPlayer;
   isUpgradingWordSyncRef.current = isUpgradingWordSync;
@@ -173,10 +173,10 @@ export function useLyricsSync({
     saveLyricsAutoFallback(enabled);
   }, []);
 
-  const handleTogglePreferWordLyrics = useCallback((enabled: boolean) => {
-    setPreferWordLyrics(enabled);
-    preferWordLyricsRef.current = enabled;
-    savePreferWordLyrics(enabled);
+  const handleToggleBlockWordLyrics = useCallback((enabled: boolean) => {
+    setBlockWordLyrics(enabled);
+    blockWordLyricsRef.current = enabled;
+    saveBlockWordLyrics(enabled);
   }, []);
 
   const handleToggleShowLyricsInMediaPlayer = useCallback((enabled: boolean) => {
@@ -295,7 +295,7 @@ export function useLyricsSync({
           const wRes = await runWorkerFetchLyrics(track, {
             preferredSource: targetSource,
             sourceOnly: strictSingle,
-            preferWordLyrics: preferWordLyricsRef.current,
+            preferWordLyrics: !blockWordLyricsRef.current,
           });
           if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
             return false;
@@ -331,7 +331,7 @@ export function useLyricsSync({
             const spicyRes = await fetchSpicyLyrics(track, {
               preferredSource: targetSource,
               sourceOnly: strictSingle,
-              preferWordLyrics: preferWordLyricsRef.current,
+              preferWordLyrics: !blockWordLyricsRef.current,
               bypassCache: true,
             });
             result = spicyRes.result;
@@ -518,7 +518,7 @@ export function useLyricsSync({
         const wRes = await runWorkerFetchLyrics(track, {
           preferredSource: targetSource,
           sourceOnly: strictSingle,
-          preferWordLyrics: isUpgradeTarget ? true : preferWordLyricsRef.current,
+          preferWordLyrics: !blockWordLyricsRef.current,
           existingSyncMode: isUpgradeTarget && existingLyric ? existingLyric.syncMode : undefined,
         });
         if (lyricFetchSeqRef.current[track.id] !== fetchSeq) {
@@ -639,6 +639,7 @@ export function useLyricsSync({
   }, [lyricsMapRef, tracksRef]);
 
   const wordUpgradeCandidateCount = useMemo(() => {
+    if (blockWordLyrics) return 0;
     const skippedSet = new Set(skippedLyricsSyncIds);
     let count = 0;
     for (const t of activeTracks) {
@@ -649,9 +650,13 @@ export function useLyricsSync({
       }
     }
     return count;
-  }, [activeTracks, lyricsMap, skippedLyricsSyncIds]);
+  }, [activeTracks, blockWordLyrics, lyricsMap, skippedLyricsSyncIds]);
 
   const handleUpgradeToWordSync = useCallback(() => {
+    if (blockWordLyricsRef.current) {
+      showToast('Turn off "Block word lyrics" in Settings to upgrade to word-synced lyrics.', 'error');
+      return;
+    }
     if (!navigator.onLine) {
       showToast('Connect to the internet to upgrade lyrics to word-synced.', 'error');
       return;
@@ -670,11 +675,6 @@ export function useLyricsSync({
     if (targetIds.length === 0) {
       showToast('All synced songs already have word-by-word lyrics.');
       return;
-    }
-    if (!preferWordLyricsRef.current) {
-      setPreferWordLyrics(true);
-      preferWordLyricsRef.current = true;
-      savePreferWordLyrics(true);
     }
     wordUpgradeCountRef.current = 0;
     cooldownUntilRef.current = 0;
@@ -1127,7 +1127,7 @@ export function useLyricsSync({
   return {
     defaultLyricsSource,
     lyricsAutoFallback,
-    preferWordLyrics,
+    blockWordLyrics,
     skippedLyricsSyncIds,
     showLyricsInMediaPlayer,
     showLyricsInMediaPlayerRef,
@@ -1141,7 +1141,7 @@ export function useLyricsSync({
     autoLyricAttemptedRef,
     handleSelectDefaultLyricsSource,
     handleToggleLyricsAutoFallback,
-    handleTogglePreferWordLyrics,
+    handleToggleBlockWordLyrics,
     handleToggleSkipLyricsSync,
     handleToggleShowLyricsInMediaPlayer,
     handleFetchOnlineLyrics,

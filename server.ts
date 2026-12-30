@@ -13,6 +13,7 @@ import {
   runGeminiPickLyrics,
   runGeminiRenameBatch,
 } from './api/_lib/geminiTasks.js';
+import { fetchMediaArtPayload } from './api/_lib/mediaArt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -116,6 +117,18 @@ async function startServer() {
     } catch (err) {
       console.error('Gemini pick-lyrics error:', err);
       return res.status(500).json({ error: 'Gemini lyric selection failed.' });
+    }
+  });
+
+  app.use('/api/media', lyricsRateLimit);
+
+  app.post('/api/media/art', async (req, res) => {
+    try {
+      const result = await fetchMediaArtPayload((req.body ?? {}) as Record<string, unknown>);
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('Media art fetch error:', err);
+      return res.status(500).json({ error: 'Failed to fetch song artwork and GIFs.' });
     }
   });
 

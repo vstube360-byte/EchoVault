@@ -41,10 +41,12 @@ export const LYRICS_SOURCES: readonly LyricsSourceOption[] = [
 
 export const DEFAULT_LYRICS_SOURCE: LyricsSourceId = 'lrclib';
 export const DEFAULT_PREFER_WORD_LYRICS = true;
+export const DEFAULT_BLOCK_WORD_LYRICS = false;
 
 const DEFAULT_SOURCE_STORAGE_KEY = 'echovault_default_lyrics_source_v1';
 const AUTO_FALLBACK_STORAGE_KEY = 'echovault_lyrics_auto_fallback_v1';
 const PREFER_WORD_LYRICS_STORAGE_KEY = 'echovault_prefer_word_lyrics_v1';
+const BLOCK_WORD_LYRICS_STORAGE_KEY = 'echovault_block_word_lyrics_v1';
 
 export function isValidLyricsSourceId(value: unknown): value is LyricsSourceId {
   return (
@@ -98,24 +100,59 @@ export function saveLyricsAutoFallback(enabled: boolean): void {
   }
 }
 
-export function getPreferWordLyrics(): boolean {
+export function getBlockWordLyrics(): boolean {
   try {
-    if (typeof localStorage === 'undefined') return DEFAULT_PREFER_WORD_LYRICS;
-    const saved = localStorage.getItem(PREFER_WORD_LYRICS_STORAGE_KEY);
-    return saved === null ? DEFAULT_PREFER_WORD_LYRICS : saved !== 'false';
+    if (typeof localStorage === 'undefined') return DEFAULT_BLOCK_WORD_LYRICS;
+    const saved = localStorage.getItem(BLOCK_WORD_LYRICS_STORAGE_KEY);
+    return saved === null ? DEFAULT_BLOCK_WORD_LYRICS : saved === 'true';
   } catch {
-    return DEFAULT_PREFER_WORD_LYRICS;
+    return DEFAULT_BLOCK_WORD_LYRICS;
   }
 }
 
-export function savePreferWordLyrics(enabled: boolean): void {
+export function saveBlockWordLyrics(enabled: boolean): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(PREFER_WORD_LYRICS_STORAGE_KEY, String(enabled));
+      localStorage.setItem(BLOCK_WORD_LYRICS_STORAGE_KEY, String(enabled));
+      // Keep legacy key synchronized for any background helpers
+      localStorage.setItem(PREFER_WORD_LYRICS_STORAGE_KEY, String(!enabled));
     }
   } catch {
     // Ignore storage errors
   }
+}
+
+export function getPreferWordLyrics(): boolean {
+  return !getBlockWordLyrics();
+}
+
+export function savePreferWordLyrics(enabled: boolean): void {
+  saveBlockWordLyrics(!enabled);
+}
+
+/**
+ * Downgrades a word-synced LyricRecord to line-synced without mutating the input record.
+ * Used both when saving lyrics with "Block word lyrics" enabled and when rendering
+ * already-stored word-synced lyrics while the toggle is active.
+ */
+export function stripWordSyncFromLyric(lyric: LyricRecord): LyricRecord {
+  const hasWordData =
+    lyric.syncMode === 'word' ||
+    lyric.lines.some(
+      (line) =>
+        (line.words && line.words.length > 0) ||
+        (line.backgroundWords && line.backgroundWords.length > 0)
+    );
+  if (!hasWordData) return lyric;
+
+  return {
+    ...lyric,
+    syncMode: lyric.syncMode === 'word' ? 'line' : lyric.syncMode,
+    lines: lyric.lines.map((line) => {
+      const { words: _w, backgroundWords: _bw, ...rest } = line;
+      return rest;
+    }),
+  };
 }
 
 const SKIPPED_LYRICS_SYNC_STORAGE_KEY = 'echovault_skipped_lyrics_sync_v1';
@@ -866,13 +903,16 @@ export async function fetchOnlineLyricsForTrack(
     typeof options?.preferWordLyrics === 'boolean'
       ? options.preferWordLyrics
       : getPreferWordLyrics();
+  const blockWordLyrics = !preferWordLyrics;
 
-  // Compare all available lyric versions with Gemini (strongly preferring word-synced lyrics).
+  // Compare all available lyric versions with Gemini.
   if (!sourceOnly && (typeof navigator === 'undefined' || navigator.onLine)) {
     try {
       const candidateRes = await fetchLyricsCandidatesForTrack(track);
       if (candidateRes.candidates.length > 0) {
-        const picked = await pickBestLyricCandidateWithGemini(track, candidateRes.candidates);
+        const picked = await pickBestLyricCandidateWithGemini(track, candidateRes.candidates, {
+          blockWordLyrics,
+        });
         if (picked) {
           const lyric = await candidateToLyricRecord(picked.candidate, track, preferWordLyrics);
           if (lyric.lines.length > 0) {
@@ -998,8 +1038,9 @@ export async function fetchOnlineLyricsForTrack(
   }
 
   if (lyric) {
+    const normalized = blockWordLyrics ? stripWordSyncFromLyric(lyric) : lyric;
     lyric = {
-      ...lyric,
+      ...normalized,
       source: resolvedSourceLabel,
       sourceId: resolvedSourceId,
     };
@@ -1362,8 +1403,9 @@ export async function candidateToLyricRecord(
       ? parseLyricsFile(content, `${baseName}.txt`, track.id, targetDur)
       : parseRawLyricText(content, baseName, track.id, targetDur);
 
+  const normalized = preferWordLyrics ? parsed : stripWordSyncFromLyric(parsed);
   const enriched: LyricRecord = {
-    ...parsed,
+    ...normalized,
     source: candidate.sourceName,
     sourceId: candidate.sourceId,
   };

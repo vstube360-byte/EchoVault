@@ -296,8 +296,10 @@ function tokenOverlapScore(expected: string, candidate: string): number {
  */
 export function selectBestLyricFallback(
   trackMetaOrDuration: number | GeminiTrackMetaInput,
-  candidates: GeminiLyricCandidateInput[]
+  candidates: GeminiLyricCandidateInput[],
+  options?: { blockWordLyrics?: boolean }
 ): number {
+  const blockWordLyrics = Boolean(options?.blockWordLyrics);
   const meta: GeminiTrackMetaInput =
     typeof trackMetaOrDuration === 'number'
       ? { duration: trackMetaOrDuration }
@@ -310,7 +312,17 @@ export function selectBestLyricFallback(
   let bestScore = -Infinity;
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    let score = c.syncMode === 'word' ? 1000 : c.syncMode === 'line' ? 500 : 100;
+    let score = blockWordLyrics
+      ? c.syncMode === 'line'
+        ? 1000
+        : c.syncMode === 'plain'
+          ? 500
+          : 200
+      : c.syncMode === 'word'
+        ? 1000
+        : c.syncMode === 'line'
+          ? 500
+          : 100;
 
     if (meta.title) {
       const titleSim = tokenOverlapScore(meta.title, c.title);
@@ -355,6 +367,7 @@ export async function runGeminiPickLyrics(body: Record<string, unknown>): Promis
   const rawTrack = (body.track && typeof body.track === 'object'
     ? body.track
     : {}) as Record<string, unknown>;
+  const blockWordLyrics = Boolean(body.blockWordLyrics);
   const trackTitle = typeof rawTrack.title === 'string' ? rawTrack.title.trim().slice(0, 160) : '';
   const trackArtist = typeof rawTrack.artist === 'string' ? rawTrack.artist.trim().slice(0, 140) : '';
   const trackAlbum = typeof rawTrack.album === 'string' ? rawTrack.album.trim().slice(0, 140) : '';
@@ -430,7 +443,7 @@ export async function runGeminiPickLyrics(body: Record<string, unknown>): Promis
       body: {
         configured: false,
         error: 'GEMINI_API_KEY is not configured.',
-        bestIndex: selectBestLyricFallback(trackMeta, candidates),
+        bestIndex: selectBestLyricFallback(trackMeta, candidates, { blockWordLyrics }),
       },
     };
   }
@@ -457,13 +470,17 @@ export async function runGeminiPickLyrics(body: Record<string, unknown>): Promis
     .filter(Boolean)
     .join('|');
 
+  const syncPreferenceRule = blockWordLyrics
+    ? '3) Word-synced lyrics are BLOCKED by the user. Prefer line-synced (line) > plain; avoid word-synced (word) unless no line/plain match exists.'
+    : '3) Among matching versions, STRONGLY prefer word-synced (word) > line-synced (line) > plain.';
+
   const prompt =
     `Pick the best lyric candidate index using ALL song metadata.\n` +
     `SONG: ${metaParts}\n` +
     `Rules (in priority order):\n` +
     `1) Match the exact song title, artist, album, and version (remix/slowed/reverb/sped up/nightcore/live/acoustic/TV size/explicit/clean).\n` +
     `2) Duration must match closely (prefer small delta; reject wrong edits/TV size if full track or vice versa).\n` +
-    `3) Among matching versions, STRONGLY prefer word-synced (word) > line-synced (line) > plain.\n` +
+    `${syncPreferenceRule}\n` +
     `4) Prefer complete lyrics with realistic line count and clean preview matching the real song.\n` +
     `Candidates (idx|src|sync|dur(delta)|lines|title|artist|album|preview):\n` +
     rows;
@@ -494,11 +511,11 @@ export async function runGeminiPickLyrics(body: Record<string, unknown>): Promis
     const bestIndex =
       Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < candidates.length
         ? rawIdx
-        : selectBestLyricFallback(trackMeta, candidates);
+        : selectBestLyricFallback(trackMeta, candidates, { blockWordLyrics });
     const reason =
       parsed && typeof parsed.r === 'string' && parsed.r.trim()
         ? parsed.r.trim().slice(0, 80)
-        : candidates[bestIndex].syncMode === 'word'
+        : !blockWordLyrics && candidates[bestIndex].syncMode === 'word'
           ? 'Best matching word-synced version'
           : 'Best matching version';
     const totalTokens = readTokenUsage(interaction);

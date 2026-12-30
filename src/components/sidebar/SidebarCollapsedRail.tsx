@@ -1,7 +1,6 @@
 import React from 'react';
-import { ListMusic, PanelLeftOpen, Upload } from 'lucide-react';
+import { PanelLeftOpen, Upload } from 'lucide-react';
 import { NavSection } from '../../types/music';
-import { SidebarTab } from './EchoVaultMark';
 
 export interface SidebarNavItem {
   id: NavSection;
@@ -12,23 +11,17 @@ export interface SidebarNavItem {
 }
 
 interface SidebarCollapsedRailProps {
-  activeTab: SidebarTab;
   activeSection: NavSection;
-  queueLength: number;
   navItems: SidebarNavItem[];
   onExpandDesktop: () => void;
-  onChangeTab: (tab: SidebarTab) => void;
   onSelectSection: (section: NavSection) => void;
   onTriggerImportAudio: () => void;
 }
 
 export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
-  activeTab,
   activeSection,
-  queueLength,
   navItems,
   onExpandDesktop,
-  onChangeTab,
   onSelectSection,
   onTriggerImportAudio,
 }) => (
@@ -36,7 +29,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
     aria-label="Collapsed navigation rail"
     className="hidden h-full min-h-0 w-[68px] shrink-0 flex-col items-center border-r border-ev-border bg-ev-sidebar select-none transition-colors duration-200 lg:flex"
   >
-    <div className="pt-safe flex shrink-0 flex-col items-center gap-2 pb-3">
+    <div className="pt-safe flex shrink-0 flex-col items-center gap-2 border-b border-ev-border pb-3 w-full px-2.5">
       <button
         type="button"
         onClick={onExpandDesktop}
@@ -45,25 +38,6 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
         title="Expand sidebar"
       >
         <PanelLeftOpen className="h-5 w-5 text-ev-accent" />
-      </button>
-    </div>
-
-    <div className="flex shrink-0 flex-col items-center gap-1 border-y border-ev-border py-2.5 w-full px-2.5">
-      <button
-        type="button"
-        onClick={() => {
-          onChangeTab('queue');
-          onExpandDesktop();
-        }}
-        className={`relative flex h-11 w-11 cursor-pointer items-center justify-center rounded-xl transition-colors ${
-          activeTab === 'queue'
-            ? 'bg-ev-hover text-ev-accent'
-            : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
-        }`}
-        aria-label="Open Queue"
-        title={`Open Queue${queueLength > 0 ? ` (${queueLength})` : ''}`}
-      >
-        <ListMusic className="h-4 w-4" />
       </button>
     </div>
 

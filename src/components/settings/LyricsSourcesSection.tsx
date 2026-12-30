@@ -7,14 +7,14 @@ import { ToggleRow } from './ToggleRow';
 interface LyricsSourcesSectionProps {
   defaultLyricsSource: LyricsSourceId;
   lyricsAutoFallback: boolean;
-  preferWordLyrics: boolean;
+  blockWordLyrics: boolean;
   storedLyricsCount: number;
   libraryTracks: TrackRecord[];
   currentTrackId?: string | null;
   skippedLyricsSyncIds: string[];
   onSelectDefaultLyricsSource: (sourceId: LyricsSourceId) => void;
   onToggleLyricsAutoFallback: (enabled: boolean) => void;
-  onTogglePreferWordLyrics: (enabled: boolean) => void;
+  onToggleBlockWordLyrics: (enabled: boolean) => void;
   onToggleSkipLyricsSync: (trackId: string) => void;
   onDeleteAllLyrics: () => void;
 }
@@ -22,14 +22,14 @@ interface LyricsSourcesSectionProps {
 export const LyricsSourcesSection: React.FC<LyricsSourcesSectionProps> = ({
   defaultLyricsSource,
   lyricsAutoFallback,
-  preferWordLyrics,
+  blockWordLyrics,
   storedLyricsCount,
   libraryTracks,
   currentTrackId = null,
   skippedLyricsSyncIds,
   onSelectDefaultLyricsSource,
   onToggleLyricsAutoFallback,
-  onTogglePreferWordLyrics,
+  onToggleBlockWordLyrics,
   onToggleSkipLyricsSync,
   onDeleteAllLyrics,
 }) => {
@@ -130,11 +130,11 @@ export const LyricsSourcesSection: React.FC<LyricsSourcesSectionProps> = ({
         />
 
         <ToggleRow
-          title="Prefer word-by-word synced lyrics"
-          description="Prioritizes per-word karaoke timestamps (NetEase YRC & Enhanced LRC) over standard line-synced lyrics."
-          checked={preferWordLyrics}
-          srLabel="Toggle word-by-word lyrics preference"
-          onToggle={() => onTogglePreferWordLyrics(!preferWordLyrics)}
+          title="Block word lyrics"
+          description="Use line-synced or plain lyrics only and turn off word-by-word karaoke highlighting across the player."
+          checked={blockWordLyrics}
+          srLabel="Toggle block word lyrics"
+          onToggle={() => onToggleBlockWordLyrics(!blockWordLyrics)}
         />
 
         {libraryTracks.length > 0 && (

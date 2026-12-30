@@ -19,8 +19,8 @@ interface SettingsModalProps {
   onSelectDefaultLyricsSource: (sourceId: LyricsSourceId) => void;
   lyricsAutoFallback: boolean;
   onToggleLyricsAutoFallback: (enabled: boolean) => void;
-  preferWordLyrics: boolean;
-  onTogglePreferWordLyrics: (enabled: boolean) => void;
+  blockWordLyrics: boolean;
+  onToggleBlockWordLyrics: (enabled: boolean) => void;
   skippedLyricsSyncIds: string[];
   currentTrackId?: string | null;
   onToggleSkipLyricsSync: (trackId: string) => void;
@@ -38,6 +38,9 @@ interface SettingsModalProps {
   onRetryMissingLyrics: () => void;
   onUpgradeToWordSync?: () => void;
   onDeleteAllLyrics: () => void;
+  onStartArtworkQueue: () => void;
+  onToggleArtworkQueuePause: () => void;
+  onRetryMissingArtwork: () => void;
   onToggleWaveQueuePause: () => void;
   onRetryMissingWaves: () => void;
   offlineStatus: OfflineStatusSnapshot;
@@ -61,8 +64,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectDefaultLyricsSource,
   lyricsAutoFallback,
   onToggleLyricsAutoFallback,
-  preferWordLyrics,
-  onTogglePreferWordLyrics,
+  blockWordLyrics,
+  onToggleBlockWordLyrics,
   skippedLyricsSyncIds,
   currentTrackId = null,
   onToggleSkipLyricsSync,
@@ -80,6 +83,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRetryMissingLyrics,
   onUpgradeToWordSync,
   onDeleteAllLyrics,
+  onStartArtworkQueue,
+  onToggleArtworkQueuePause,
+  onRetryMissingArtwork,
   onToggleWaveQueuePause,
   onRetryMissingWaves,
   offlineStatus,
@@ -157,14 +163,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <LyricsSourcesSection
             defaultLyricsSource={defaultLyricsSource}
             lyricsAutoFallback={lyricsAutoFallback}
-            preferWordLyrics={preferWordLyrics}
+            blockWordLyrics={blockWordLyrics}
             storedLyricsCount={Object.keys(hasLyricsMap).length}
             libraryTracks={libraryTracks}
             currentTrackId={currentTrackId}
             skippedLyricsSyncIds={skippedLyricsSyncIds}
             onSelectDefaultLyricsSource={onSelectDefaultLyricsSource}
             onToggleLyricsAutoFallback={onToggleLyricsAutoFallback}
-            onTogglePreferWordLyrics={onTogglePreferWordLyrics}
+            onToggleBlockWordLyrics={onToggleBlockWordLyrics}
             onToggleSkipLyricsSync={onToggleSkipLyricsSync}
             onDeleteAllLyrics={onDeleteAllLyrics}
           />
@@ -196,7 +202,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             isUpgradingWordSync={isUpgradingWordSync}
             onToggleLyricsQueuePause={onToggleLyricsQueuePause}
             onRetryMissingLyrics={onRetryMissingLyrics}
-            onUpgradeToWordSync={onUpgradeToWordSync}
+            onUpgradeToWordSync={blockWordLyrics ? undefined : onUpgradeToWordSync}
+            onStartArtworkQueue={onStartArtworkQueue}
+            onToggleArtworkQueuePause={onToggleArtworkQueuePause}
+            onRetryMissingArtwork={onRetryMissingArtwork}
             onToggleWaveQueuePause={onToggleWaveQueuePause}
             onRetryMissingWaves={onRetryMissingWaves}
           />

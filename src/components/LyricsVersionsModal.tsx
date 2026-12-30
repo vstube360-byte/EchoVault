@@ -20,7 +20,7 @@ import {
   downloadAllCandidatesZip,
   downloadCandidateFile,
   fetchLyricsCandidatesForTrack,
-  getPreferWordLyrics,
+  getBlockWordLyrics,
   LYRICS_SOURCES,
   LyricsCandidate,
 } from '../utils/onlineLyrics';
@@ -233,12 +233,13 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
   const handleUseCandidate = async (candidate: LyricsCandidate) => {
     setApplyingId(candidate.id);
     try {
-      const preferWord = getPreferWordLyrics();
-      const lyricRecord = await candidateToLyricRecord(candidate, track, preferWord);
+      const blockWord = getBlockWordLyrics();
+      const lyricRecord = await candidateToLyricRecord(candidate, track, !blockWord);
+      const effectiveMode = blockWord && candidate.syncMode === 'word' ? 'line' : candidate.syncMode;
       const syncLabel =
-        candidate.syncMode === 'word'
+        effectiveMode === 'word'
           ? 'word-synced'
-          : candidate.syncMode === 'line'
+          : effectiveMode === 'line'
             ? 'line-synced'
             : 'plain';
       await onApplyLyric(lyricRecord, `${candidate.sourceName} · ${syncLabel}`);
@@ -280,7 +281,10 @@ export const LyricsVersionsModal: React.FC<LyricsVersionsModalProps> = ({
     if (candidates.length === 0 || isPickingBest) return;
     setIsPickingBest(true);
     try {
-      const picked = await pickBestLyricCandidateWithGemini(track, candidates);
+      const blockWord = getBlockWordLyrics();
+      const picked = await pickBestLyricCandidateWithGemini(track, candidates, {
+        blockWordLyrics: blockWord,
+      });
       if (!picked) return;
       setBestPick({
         id: picked.candidate.id,
