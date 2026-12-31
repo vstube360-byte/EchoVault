@@ -9,12 +9,13 @@ import {
 } from '../components/AnimatedLyricText';
 import { ensureStructuredLyricRecord } from './lyricsParser';
 import { DynamicArtworkPalette } from './themes';
+import { LYRIC_VISUAL_SPEC, lyricInkRgba } from './lyrics/lyricVisualSpec';
 
 export const PIP_CANVAS_WIDTH = 960;
 export const PIP_CANVAS_HEIGHT = 540;
 
-const FONT_FAMILY =
-  '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", "Plus Jakarta Sans", "Segoe UI", sans-serif';
+const FONT_FAMILY = LYRIC_VISUAL_SPEC.fontDisplay;
+const ROMAN_FAMILY = LYRIC_VISUAL_SPEC.fontRoman;
 const MONO_FAMILY = '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
 
 interface PreparedTrackAssets {
@@ -106,17 +107,26 @@ function paintBackdropCanvas(
   const accRgb = hexToRgb(accentHex || dominantColor || '#E8A44C');
 
   if (img && img.complete && img.naturalWidth > 0) {
-    // Rich full-bleed blurred album artwork
-    ctx.save();
-    try {
-      ctx.filter = 'blur(42px) saturate(1.45) brightness(0.68)';
-    } catch {
-      // Fallback for older canvas implementations without ctx.filter
+    // Fast pre-blurred low-res offscreen draw (butter-smooth even on iOS Safari without slow ctx.filter blur)
+    const tiny = document.createElement('canvas');
+    tiny.width = 48;
+    tiny.height = 27;
+    const tctx = tiny.getContext('2d');
+    if (tctx) {
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      drawCoverImage(tctx, img, 0, 0, tiny.width, tiny.height);
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.globalAlpha = 0.78;
+      ctx.drawImage(tiny, -32, -32, W + 64, H + 64);
+      ctx.restore();
+    } else {
+      drawCoverImage(ctx, img, 0, 0, W, H);
     }
-    drawCoverImage(ctx, img, -72, -72, W + 144, H + 144);
-    ctx.restore();
   } else {
-    // Vibrant ambient radial gradient when song has no cover art
+    // Ambient radial gradient when song has no cover art
     const g1 = ctx.createRadialGradient(W * 0.2, H * 0.22, 10, W * 0.2, H * 0.22, W * 0.72);
     g1.addColorStop(0, `rgba(${accRgb.r}, ${accRgb.g}, ${accRgb.b}, 0.58)`);
     g1.addColorStop(1, 'rgba(9, 10, 13, 0)');
@@ -247,7 +257,7 @@ function layoutWordClustersToLines(
 function drawAnimatedWordRows(
   ctx: CanvasRenderingContext2D,
   rows: MeasuredLineRow[],
-  centerX: number,
+  anchorX: number,
   startY: number,
   lineHeight: number,
   fontSize: number,
@@ -265,7 +275,7 @@ function drawAnimatedWordRows(
 
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r];
-    const rowStartX = centerX - row.totalWidth / 2;
+    const rowStartX = anchorX;
     const baseY = startY + r * lineHeight + lineHeight / 2;
 
     for (const tok of row.tokens) {
@@ -278,16 +288,14 @@ function drawAnimatedWordRows(
       }
 
       if (tok.isPast) {
-        // Words already sung -> dimmed
         ctx.fillStyle = options.pastColor;
         ctx.fillText(tok.word.text, tx, baseY);
       } else if (tok.isCurrent) {
-        // Active word -> bright white spotlight + soft glow + subtle upward lift
-        const liftY = options.isPrimaryMain ? -4 : -2;
+        const liftY = options.isPrimaryMain ? -3 : -1.5;
         const gradStart = tx;
         const gradEnd = Math.max(tx + 2, tx + tok.width);
-        const litStop = Math.min(1, Math.max(0.28, tok.progress + 0.18));
-        const dimStop = Math.min(1, litStop + 0.24);
+        const litStop = Math.min(1, Math.max(0.28, tok.progress + 0.16));
+        const dimStop = Math.min(1, litStop + 0.22);
 
         const grad = ctx.createLinearGradient(gradStart, baseY, gradEnd, baseY);
         grad.addColorStop(0, options.litColor);
@@ -297,12 +305,11 @@ function drawAnimatedWordRows(
 
         ctx.save();
         ctx.shadowColor = options.glowRgba;
-        ctx.shadowBlur = options.isPrimaryMain ? Math.round(fontSize * 0.42) : 12;
+        ctx.shadowBlur = options.isPrimaryMain ? Math.round(fontSize * 0.28) : 8;
         ctx.fillStyle = grad;
         ctx.fillText(tok.word.text, tx, baseY + liftY);
         ctx.restore();
       } else {
-        // Upcoming words -> dimmed
         ctx.fillStyle = options.dimColor;
         ctx.fillText(tok.word.text, tx, baseY);
       }
@@ -640,7 +647,7 @@ export class PipLyricsCanvasRenderer {
       }
     }
 
-    const mainLineHeight = Math.round(chosenMainFont * 1.22);
+    const mainLineHeight = Math.round(chosenMainFont * LYRIC_VISUAL_SPEC.lineHeightMain);
     const mainRowCount = mainWords
       ? Math.max(1, mainRows.length)
       : Math.max(1, mainPlainLines.length);
@@ -650,11 +657,11 @@ export class PipLyricsCanvasRenderer {
     const showSecondaryDetails = options.focus > 0.35;
 
     const romFont = 22;
-    const romLineHeight = 28;
+    const romLineHeight = 30;
     let romRows: MeasuredLineRow[] = [];
     let romPlainLines: string[] = [];
     if (options.isWordMode && showSecondaryDetails && romWords && romWords.length > 0) {
-      ctx.font = `500 ${romFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
       romRows = layoutWordClustersToLines(
         ctx,
         romWords,
@@ -668,7 +675,7 @@ export class PipLyricsCanvasRenderer {
         line.romanized ||
         (romWords ?? []).map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim();
       if (romStr) {
-        ctx.font = `500 ${romFont}px ${FONT_FAMILY}`;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
         romPlainLines = wrapPlainText(ctx, romStr, maxTextW, 2);
       }
     }
@@ -680,11 +687,11 @@ export class PipLyricsCanvasRenderer {
           : 0;
 
     const bgFont = 25;
-    const bgLineHeight = 32;
+    const bgLineHeight = 33;
     let bgRows: MeasuredLineRow[] = [];
     let bgPlainLines: string[] = [];
     if (showSecondaryDetails && bgWords) {
-      ctx.font = `600 ${bgFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
       bgRows = layoutWordClustersToLines(
         ctx,
         bgWords,
@@ -694,7 +701,7 @@ export class PipLyricsCanvasRenderer {
         2
       ).rows;
     } else if (showSecondaryDetails && line.backgroundText) {
-      ctx.font = `600 ${bgFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
       bgPlainLines = wrapPlainText(ctx, line.backgroundText, maxTextW, 1);
     }
     const bgHeight =
@@ -705,11 +712,11 @@ export class PipLyricsCanvasRenderer {
           : 0;
 
     const bgRomFont = 18;
-    const bgRomLineHeight = 22;
+    const bgRomLineHeight = 24;
     let bgRomRows: MeasuredLineRow[] = [];
     let bgRomPlainLines: string[] = [];
     if (options.isWordMode && showSecondaryDetails && bgRomWords && bgRomWords.length > 0) {
-      ctx.font = `500 ${bgRomFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
       bgRomRows = layoutWordClustersToLines(
         ctx,
         bgRomWords,
@@ -727,7 +734,7 @@ export class PipLyricsCanvasRenderer {
         line.backgroundRomanized ||
         (bgRomWords ?? []).map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim();
       if (bgRomStr) {
-        ctx.font = `500 ${bgRomFont}px ${FONT_FAMILY}`;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
         bgRomPlainLines = wrapPlainText(ctx, bgRomStr, maxTextW, 1);
       }
     }
@@ -739,38 +746,40 @@ export class PipLyricsCanvasRenderer {
           : 0;
 
     const totalBlockH = mainHeight + romHeight + bgHeight + bgRomHeight;
+    const leftX = centerX - maxTextW / 2;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, options.opacity));
-    ctx.translate(centerX, centerY);
+    ctx.translate(leftX, centerY);
     ctx.scale(options.scale, options.scale);
 
     let cursorY = -totalBlockH / 2;
+    const litMain = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.lit);
+    const dimMainActive = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.wordUpcoming);
+    const inactiveMain = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.inactiveLine);
 
-    // 1. Main Vocal
-    ctx.font = `${line.isBackgroundOnly ? 600 : 700} ${chosenMainFont}px ${FONT_FAMILY}`;
+    // 1. Main Vocal (left-aligned, matching SyncedLyricsList 1:1)
+    ctx.font = `${line.isBackgroundOnly ? LYRIC_VISUAL_SPEC.weightBg : LYRIC_VISUAL_SPEC.weightMain} ${chosenMainFont}px ${FONT_FAMILY}`;
     if (mainWords) {
       drawAnimatedWordRows(ctx, mainRows, 0, cursorY, mainLineHeight, chosenMainFont, {
         trackActive: options.isActiveSlot && options.isMainTrackActive,
         isPrimaryMain: !line.isBackgroundOnly,
-        glowRgba: assets.glowRgba,
-        dimColor: options.isActiveSlot
-          ? 'rgba(242, 239, 234, 0.38)'
-          : 'rgba(242, 239, 234, 0.88)',
-        pastColor: 'rgba(242, 239, 234, 0.40)',
-        litColor: '#FFFFFF',
+        glowRgba: 'rgba(255, 255, 255, 0.36)',
+        dimColor: options.isActiveSlot ? dimMainActive : inactiveMain,
+        pastColor: litMain,
+        litColor: litMain,
       });
     } else {
-      ctx.textAlign = 'center';
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       for (let i = 0; i < mainPlainLines.length; i++) {
         const text = mainPlainLines[i];
         const y = cursorY + i * mainLineHeight + mainLineHeight / 2;
         if (options.isActiveSlot && options.isMainTrackActive) {
-          ctx.fillStyle = '#FFFFFF';
+          ctx.fillStyle = litMain;
           ctx.fillText(text, 0, y);
         } else {
-          ctx.fillStyle = options.isActiveSlot ? '#FFFFFF' : 'rgba(242, 239, 234, 0.72)';
+          ctx.fillStyle = options.isActiveSlot ? litMain : inactiveMain;
           ctx.fillText(text, 0, y);
         }
       }
@@ -778,74 +787,82 @@ export class PipLyricsCanvasRenderer {
     cursorY += mainHeight;
 
     // 2. Animated Romanization
+    const romLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romLit);
+    const romUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romUnlit);
+    const romInactive = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romInactive);
+
     if (romRows.length > 0) {
       cursorY += 8;
-      ctx.font = `500 ${romFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
       drawAnimatedWordRows(ctx, romRows, 0, cursorY, romLineHeight, romFont, {
         trackActive: options.isActiveSlot && options.isMainTrackActive,
         isPrimaryMain: false,
-        glowRgba: assets.glowRgba,
-        dimColor: 'rgba(242, 239, 234, 0.38)',
-        pastColor: 'rgba(242, 239, 234, 0.40)',
-        litColor: '#FFFFFF',
+        glowRgba: 'rgba(255, 255, 255, 0.2)',
+        dimColor: options.isActiveSlot ? romUnlit : romInactive,
+        pastColor: romLit,
+        litColor: romLit,
       });
       cursorY += romRows.length * romLineHeight;
     } else if (romPlainLines.length > 0) {
       cursorY += 8;
-      ctx.font = `500 ${romFont}px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillStyle =
-        options.isActiveSlot && options.isMainTrackActive
-          ? 'rgba(255, 255, 255, 0.85)'
-          : 'rgba(242, 239, 234, 0.56)';
+        options.isActiveSlot && options.isMainTrackActive ? romLit : romInactive;
       for (let i = 0; i < romPlainLines.length; i++) {
         ctx.fillText(romPlainLines[i], 0, cursorY + i * romLineHeight + romLineHeight / 2);
       }
       cursorY += romPlainLines.length * romLineHeight;
     }
 
-    // 3. Background Vocal (independently animated)
+    // 3. Background Vocal
+    const bgLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgLit);
+    const bgUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgUnlit);
+
     if (bgRows.length > 0) {
       cursorY += 10;
-      ctx.font = `600 ${bgFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
       drawAnimatedWordRows(ctx, bgRows, 0, cursorY, bgLineHeight, bgFont, {
         trackActive: options.isActiveSlot && options.isBgTrackActive,
         isPrimaryMain: false,
-        glowRgba: assets.glowRgba,
-        dimColor: 'rgba(242, 239, 234, 0.34)',
-        pastColor: 'rgba(242, 239, 234, 0.34)',
-        litColor: 'rgba(255, 255, 255, 0.96)',
+        glowRgba: 'rgba(255, 255, 255, 0.18)',
+        dimColor: bgUnlit,
+        pastColor: bgLit,
+        litColor: bgLit,
       });
       cursorY += bgRows.length * bgLineHeight;
     } else if (bgPlainLines.length > 0) {
       cursorY += 10;
-      ctx.font = `600 ${bgFont}px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(242, 239, 234, 0.56)';
+      ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgLit : lyricInkRgba(0.56);
       ctx.fillText(bgPlainLines[0], 0, cursorY + bgLineHeight / 2);
       cursorY += bgLineHeight;
     }
 
     // 4. Background Romanization
+    const bgRomLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomLit);
+    const bgRomUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomUnlit);
+
     if (bgRomRows.length > 0) {
       cursorY += 4;
-      ctx.font = `500 ${bgRomFont}px ${FONT_FAMILY}`;
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
       drawAnimatedWordRows(ctx, bgRomRows, 0, cursorY, bgRomLineHeight, bgRomFont, {
         trackActive: options.isActiveSlot && options.isBgTrackActive,
         isPrimaryMain: false,
-        glowRgba: assets.glowRgba,
-        dimColor: 'rgba(242, 239, 234, 0.30)',
-        pastColor: 'rgba(242, 239, 234, 0.30)',
-        litColor: 'rgba(255, 255, 255, 0.92)',
+        glowRgba: 'rgba(255, 255, 255, 0.15)',
+        dimColor: bgRomUnlit,
+        pastColor: bgRomLit,
+        litColor: bgRomLit,
       });
     } else if (bgRomPlainLines.length > 0) {
       cursorY += 4;
-      ctx.font = `500 ${bgRomFont}px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
+      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(242, 239, 234, 0.52)';
+      ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgRomLit : lyricInkRgba(0.52);
       ctx.fillText(bgRomPlainLines[0], 0, cursorY + bgRomLineHeight / 2);
     }
 
@@ -950,19 +967,6 @@ export class PipLyricsCanvasRenderer {
 
       const isActiveSlot = !isInterlude && i === activeLineIndex && absDist < 0.45;
 
-      // Subtle active left accent bar gliding with the current line
-      if (isActiveSlot && structured.syncMode !== 'plain') {
-        const barH = 44 * scale;
-        ctx.save();
-        ctx.globalAlpha = opacity * 0.85;
-        ctx.fillStyle = assets.accentHex;
-        ctx.shadowColor = assets.glowRgba;
-        ctx.shadowBlur = 12;
-        drawRoundedRectPath(ctx, 26, y - barH / 2, 4.5, barH, 2.5);
-        ctx.fill();
-        ctx.restore();
-      }
-
       this.drawLyricBlockAt(
         ctx,
         line,
@@ -986,7 +990,7 @@ export class PipLyricsCanvasRenderer {
       );
     }
 
-    // Breathing instrumental interlude dots smoothly sliding in at the interlude slot
+    // Breathing instrumental interlude dots (left-aligned, matching .sl-dot-line 1:1)
     if (isInterlude) {
       const interludeTarget = activeLineIndex === -1 ? -0.6 : activeLineIndex + 0.5;
       const rel = interludeTarget - this.scrollPos;
@@ -995,36 +999,21 @@ export class PipLyricsCanvasRenderer {
 
       if (interludeAlpha > 0.02) {
         const pulse = state.nowMs / 1000;
-        const spacing = 34;
+        const leftX = centerX - maxTextW / 2 + 12;
+        const spacing = 26;
         ctx.save();
         ctx.globalAlpha = interludeAlpha;
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < LYRIC_VISUAL_SPEC.dotCount; i++) {
           const wave = 0.5 + 0.5 * Math.sin(pulse * 4.4 - i * 0.9);
-          const radius = 7.5 + wave * 4.5;
+          const radius = 6.5 + wave * 3.5;
           ctx.save();
-          ctx.globalAlpha = interludeAlpha * (0.34 + wave * 0.66);
-          ctx.shadowColor = assets.glowRgba;
-          ctx.shadowBlur = 16;
-          ctx.fillStyle = '#FFFFFF';
+          ctx.globalAlpha = interludeAlpha * (0.28 + wave * 0.68);
+          ctx.fillStyle = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.lit);
           ctx.beginPath();
-          ctx.arc(centerX + (i - 1) * spacing, interludeY - 6, radius, 0, Math.PI * 2);
+          ctx.arc(leftX + i * spacing, interludeY, radius, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
-        const pW = 170;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        drawRoundedRectPath(ctx, centerX - pW / 2, interludeY + 26, pW, 4, 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-        drawRoundedRectPath(
-          ctx,
-          centerX - pW / 2,
-          interludeY + 26,
-          Math.max(8, pW * interludeProgress),
-          4,
-          2
-        );
-        ctx.fill();
         ctx.restore();
       }
     }

@@ -1,5 +1,6 @@
 import { LyricRecord, TrackRecord } from '../types/music';
 import { DynamicArtworkPalette } from './themes';
+import { LYRIC_VISUAL_SPEC, lyricInkRgba } from './lyrics/lyricVisualSpec';
 
 const MEDIA_SESSION_LYRICS_STORAGE_KEY = 'echovault_media_session_lyrics_v2';
 const DEFAULT_LYRIC_LEAD_SEC = 0.28;
@@ -617,23 +618,23 @@ function fitActiveLyricLayout(
 ): { fontSize: number; lineHeight: number; lines: string[] } {
   const fontCandidates = [84, 74, 66, 58];
   for (const fontSize of fontCandidates) {
-    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
+    ctx.font = `${LYRIC_VISUAL_SPEC.weightMain} ${fontSize}px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
     const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
     if (!wrapped.truncated && wrapped.lines.length <= (fontSize >= 74 ? 3 : 4)) {
       return {
         fontSize,
-        lineHeight: Math.round(fontSize * 1.24),
+        lineHeight: Math.round(fontSize * LYRIC_VISUAL_SPEC.lineHeightMain),
         lines: wrapped.lines,
       };
     }
   }
 
   const fallbackSize = 54;
-  ctx.font = `700 ${fallbackSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
+  ctx.font = `${LYRIC_VISUAL_SPEC.weightMain} ${fallbackSize}px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
   const wrapped = wrapTextToLines(ctx, text, maxWidth, 4);
   return {
     fontSize: fallbackSize,
-    lineHeight: Math.round(fallbackSize * 1.22),
+    lineHeight: Math.round(fallbackSize * LYRIC_VISUAL_SPEC.lineHeightMain),
     lines: wrapped.lines,
   };
 }
@@ -658,8 +659,8 @@ function drawLyricArtworkFrame(
 
   // Subtle top song caption
   ctx.save();
-  ctx.font = '600 32px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} 32px ${LYRIC_VISUAL_SPEC.fontRoman}`;
+  ctx.fillStyle = lyricInkRgba(0.72);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const headerLabel = (track.title || 'EchoVault Lyrics').trim();
@@ -669,7 +670,7 @@ function drawLyricArtworkFrame(
 
   const activeLayout = fitActiveLyricLayout(ctx, display.activeText, maxWidth);
 
-  ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
+  ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} 44px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
   const activeBgLines = display.activeBgText
     ? wrapTextToLines(ctx, display.activeBgText, maxWidth, 2).lines
     : [];
@@ -696,12 +697,12 @@ function drawLyricArtworkFrame(
 
   if (prevLines.length > 0) {
     ctx.save();
-    ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
-    ctx.textAlign = 'center';
+    ctx.font = `${LYRIC_VISUAL_SPEC.weightMain} 44px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
+    ctx.fillStyle = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.dist2);
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     for (const line of prevLines) {
-      ctx.fillText(line, CANVAS_SIZE / 2, y);
+      ctx.fillText(line, marginX, y);
       y += secondaryLineHeight;
     }
     ctx.restore();
@@ -709,15 +710,15 @@ function drawLyricArtworkFrame(
   }
 
   ctx.save();
-  ctx.font = `700 ${activeLayout.fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Outfit", sans-serif`;
-  ctx.fillStyle = display.isBreak ? accentColor : '#FFFFFF';
-  ctx.textAlign = 'center';
+  ctx.font = `${LYRIC_VISUAL_SPEC.weightMain} ${activeLayout.fontSize}px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
+  ctx.fillStyle = display.isBreak ? accentColor : lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.lit);
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 28;
-  ctx.shadowOffsetY = 6;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetY = 4;
   for (const line of activeLayout.lines) {
-    ctx.fillText(line, CANVAS_SIZE / 2, y);
+    ctx.fillText(line, marginX, y);
     y += activeLayout.lineHeight;
   }
   ctx.restore();
@@ -725,12 +726,12 @@ function drawLyricArtworkFrame(
   if (activeBgLines.length > 0) {
     y += activeBgGap;
     ctx.save();
-    ctx.font = '500 40px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.textAlign = 'center';
+    ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} 40px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
+    ctx.fillStyle = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgLit);
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     for (const line of activeBgLines) {
-      ctx.fillText(line, CANVAS_SIZE / 2, y);
+      ctx.fillText(line, marginX, y);
       y += activeBgLineHeight;
     }
     ctx.restore();
@@ -739,23 +740,23 @@ function drawLyricArtworkFrame(
   if (nextLines.length > 0) {
     y += blockGap;
     ctx.save();
-    ctx.font = '500 44px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.44)';
-    ctx.textAlign = 'center';
+    ctx.font = `${LYRIC_VISUAL_SPEC.weightMain} 44px ${LYRIC_VISUAL_SPEC.fontDisplay}`;
+    ctx.fillStyle = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.dist2);
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     for (const line of nextLines) {
-      ctx.fillText(line, CANVAS_SIZE / 2, y);
+      ctx.fillText(line, marginX, y);
       y += secondaryLineHeight;
     }
     ctx.restore();
   }
 
-  const barWidth = CANVAS_SIZE - 176;
-  const barX = 88;
+  const barWidth = CANVAS_SIZE - 144;
+  const barX = marginX;
   const barY = CANVAS_SIZE - 56;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
   ctx.fillRect(barX, barY, barWidth, 6);
-  ctx.fillStyle = accentColor;
+  ctx.fillStyle = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.lit);
   ctx.fillRect(barX, barY, Math.max(24, Math.round(barWidth * display.progressRatio)), 6);
 
   return canvas;

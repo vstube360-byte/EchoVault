@@ -110,29 +110,45 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       stateRef.current.onActiveChange(mode !== 'none', mode);
     }, []);
 
-    const drawCanvasFrame = useCallback(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      if (!rendererRef.current) {
-        rendererRef.current = new PipLyricsCanvasRenderer(() => {
-          drawCanvasFrame();
+    const lastFrameSigRef = useRef<string>('');
+
+    const drawCanvasFrame = useCallback(
+      (force = false) => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        if (!rendererRef.current) {
+          rendererRef.current = new PipLyricsCanvasRenderer(() => {
+            lastFrameSigRef.current = '';
+            drawCanvasFrame(true);
+          });
+        }
+        const s = stateRef.current;
+        const curTime = audioRef.current?.currentTime ?? 0;
+        const showRom = getStoredShowRomanization();
+        // Skip redundant full-canvas repaints while paused on identical state (saves iOS CPU/battery)
+        if (!force && !s.isPlaying) {
+          const sig = `${s.track?.id ?? ''}|${s.lyric?.updatedAt ?? 0}|${Math.round(curTime * 20)}|${showRom ? 1 : 0}`;
+          if (sig === lastFrameSigRef.current) return;
+          lastFrameSigRef.current = sig;
+        } else {
+          lastFrameSigRef.current = '';
+        }
+
+        rendererRef.current.render(ctx, {
+          track: s.track,
+          lyric: s.lyric,
+          palette: s.palette,
+          currentTime: curTime,
+          duration: s.duration || s.track?.duration || 0,
+          isPlaying: s.isPlaying,
+          showRomanization: showRom,
+          nowMs: performance.now(),
         });
-      }
-      const s = stateRef.current;
-      const curTime = audioRef.current?.currentTime ?? 0;
-      rendererRef.current.render(ctx, {
-        track: s.track,
-        lyric: s.lyric,
-        palette: s.palette,
-        currentTime: curTime,
-        duration: s.duration || s.track?.duration || 0,
-        isPlaying: s.isPlaying,
-        showRomanization: getStoredShowRomanization(),
-        nowMs: performance.now(),
-      });
-    }, [audioRef]);
+      },
+      [audioRef]
+    );
 
     // Drive the live video canvas while Video PiP is open.
     useEffect(() => {
@@ -159,14 +175,15 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
         if (stopped) return;
 
         if (document.hidden) {
-          drawCanvasFrame();
+          drawCanvasFrame(true);
           timerId = window.setInterval(() => {
             if (!stopped) drawCanvasFrame();
           }, 500);
         } else {
           const tick = (now: number) => {
             if (stopped) return;
-            if (now - lastDraw >= 30) {
+            const intervalMs = stateRef.current.isPlaying ? 32 : 180;
+            if (now - lastDraw >= intervalMs) {
               lastDraw = now;
               drawCanvasFrame();
             }
@@ -219,7 +236,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
         video.pause();
         scheduleOpReset();
       }
-      drawCanvasFrame();
+      drawCanvasFrame(true);
 
       return () => {
         if (opResetTimerRef.current !== null) {
@@ -232,7 +249,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
     // Immediately repaint frame on track / lyric change during Video PiP
     useEffect(() => {
       if (activeMode === 'video') {
-        drawCanvasFrame();
+        drawCanvasFrame(true);
       }
     }, [activeMode, track?.id, track?.artworkUrl, lyric, palette, drawCanvasFrame]);
 
@@ -312,7 +329,14 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       }
 
       try {
-        drawCanvasFrame();
+        // Ensure web fonts (Outfit / Plus Jakarta Sans) are ready before drawing first iOS PiP frame
+        if (document.fonts?.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise((resolve) => window.setTimeout(resolve, 180)),
+          ]);
+        }
+        drawCanvasFrame(true);
 
         const captureFn = canvas.captureStream;
         if (typeof captureFn !== 'function') {

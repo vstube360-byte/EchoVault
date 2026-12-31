@@ -8,7 +8,7 @@ export interface MediaArtItem {
   url: string;
   thumbUrl: string;
   title: string;
-  source: 'iTunes' | 'Deezer' | 'Wikimedia' | 'GIPHY' | 'Tenor';
+  source: 'Spotify' | 'YouTube';
   kind: MediaArtKind;
   width?: number;
   height?: number;
@@ -33,9 +33,44 @@ export interface TrackCanvasMedia {
   updatedAt: number;
 }
 
-const ART_CACHE_PREFIX = 'media_art_v1::';
+// Bumped to v2 so previously cached non-Spotify/non-YouTube images are discarded immediately.
+const ART_CACHE_PREFIX = 'media_art_v2::';
 const CANVAS_META_PREFIX = 'track_canvas_v1::';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days offline cache
+
+const OFFICIAL_IMAGE_HOSTS = new Set([
+  'i.scdn.co',
+  'mosaic.scdn.co',
+  'image-cdn-ak.spotifycdn.com',
+  'image-cdn-fa.spotifycdn.com',
+  'i.ytimg.com',
+  'i1.ytimg.com',
+  'i2.ytimg.com',
+  'i3.ytimg.com',
+  'i4.ytimg.com',
+  'img.youtube.com',
+  'yt3.googleusercontent.com',
+  'lh3.googleusercontent.com',
+  'yt3.ggpht.com',
+]);
+
+function isAllowedOfficialItem(item: MediaArtItem): boolean {
+  if (item.source !== 'Spotify' && item.source !== 'YouTube') return false;
+  try {
+    const parsed = new URL(item.url);
+    return parsed.protocol === 'https:' && OFFICIAL_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeResult(data: MediaArtResult): MediaArtResult {
+  const artwork = (Array.isArray(data.artwork) ? data.artwork : []).filter(isAllowedOfficialItem);
+  const images = (Array.isArray(data.images) ? data.images : []).filter(isAllowedOfficialItem);
+  const gifs = (Array.isArray(data.gifs) ? data.gifs : []).filter(isAllowedOfficialItem);
+  const sources = Array.from(new Set([...artwork, ...images, ...gifs].map((i) => i.source)));
+  return { ...data, artwork, images, gifs, sources };
+}
 
 export function buildTrackArtCacheKey(track: Pick<TrackRecord, 'title' | 'artist'>): string {
   const cleanArtist = /^unknown(\s+artist)?$/i.test((track.artist || '').trim())
@@ -60,95 +95,9 @@ export async function getCachedMediaArtForTrack(
   const cacheKey = buildTrackArtCacheKey(track);
   const cached = await getCachedMetaJson<CachedArtEnvelope>(cacheKey).catch(() => null);
   if (!cached?.data) return null;
-  return { ...cached.data, fromCache: true, cachedAt: cached.cachedAt };
-}
-
-async function fetchDirectItunesFallback(track: TrackRecord): Promise<MediaArtResult> {
-  const artist = /^unknown(\s+artist)?$/i.test((track.artist || '').trim())
-    ? ''
-    : (track.artist || '').trim();
-  const query = [artist, track.title].filter(Boolean).join(' ').trim();
-  if (!query) {
-    return { artwork: [], images: [], gifs: [], sources: [], query: '' };
-  }
-
-  try {
-    const [songRes, videoRes] = await Promise.all([
-      fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=6`),
-      fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=musicVideo&limit=3`).catch(
-        () => null
-      ),
-    ]);
-
-    const artwork: MediaArtItem[] = [];
-    const gifs: MediaArtItem[] = [];
-
-    if (songRes.ok) {
-      const json = (await songRes.json()) as {
-        results?: Array<{
-          trackId?: number;
-          collectionId?: number;
-          trackName?: string;
-          artistName?: string;
-          collectionName?: string;
-          artworkUrl100?: string;
-        }>;
-      };
-      const seen = new Set<string>();
-      for (const r of json.results || []) {
-        if (!r.artworkUrl100) continue;
-        const hiRes = r.artworkUrl100.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, '/1000x1000bb$1');
-        if (seen.has(hiRes)) continue;
-        seen.add(hiRes);
-        const thumb = r.artworkUrl100.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, '/400x400bb$1');
-        artwork.push({
-          id: `itunes_fb_${r.collectionId || r.trackId || artwork.length}`,
-          url: hiRes,
-          thumbUrl: thumb,
-          title: [r.collectionName || r.trackName, r.artistName].filter(Boolean).join(' — ') || 'Artwork',
-          source: 'iTunes',
-          kind: 'artwork',
-          width: 1000,
-          height: 1000,
-        });
-      }
-    }
-
-    if (videoRes && videoRes.ok) {
-      const vjson = (await videoRes.json()) as {
-        results?: Array<{
-          trackId?: number;
-          trackName?: string;
-          artistName?: string;
-          artworkUrl100?: string;
-          previewUrl?: string;
-        }>;
-      };
-      const seenV = new Set<string>();
-      for (const r of vjson.results || []) {
-        if (!r.previewUrl || !r.artworkUrl100 || seenV.has(r.previewUrl)) continue;
-        seenV.add(r.previewUrl);
-        gifs.push({
-          id: `itunes_mv_fb_${r.trackId || gifs.length}`,
-          url: r.previewUrl,
-          thumbUrl: r.artworkUrl100.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, '/600x600bb$1'),
-          title: [r.trackName, r.artistName].filter(Boolean).join(' — ') || 'Visual',
-          source: 'iTunes',
-          kind: 'video',
-        });
-      }
-    }
-
-    return {
-      artwork,
-      images: [],
-      gifs,
-      sources: artwork.length > 0 || gifs.length > 0 ? ['iTunes'] : [],
-      query,
-    };
-  } catch {
-    return { artwork: [], images: [], gifs: [], sources: [], query };
-  }
+  const clean = sanitizeResult(cached.data);
+  if (clean.artwork.length + clean.images.length + clean.gifs.length === 0) return null;
+  return { ...clean, fromCache: true, cachedAt: cached.cachedAt };
 }
 
 export async function fetchMediaArtForTrack(
@@ -159,23 +108,36 @@ export async function fetchMediaArtForTrack(
   if (!options?.forceRefresh) {
     const cached = await getCachedMetaJson<CachedArtEnvelope>(cacheKey).catch(() => null);
     if (
-      cached &&
-      cached.data &&
-      (Date.now() - cached.cachedAt < CACHE_TTL_MS || (typeof navigator !== 'undefined' && !navigator.onLine))
+      cached?.data &&
+      (Date.now() - cached.cachedAt < CACHE_TTL_MS ||
+        (typeof navigator !== 'undefined' && !navigator.onLine))
     ) {
-      return { ...cached.data, fromCache: true, cachedAt: cached.cachedAt };
+      const clean = sanitizeResult(cached.data);
+      if (clean.artwork.length + clean.images.length + clean.gifs.length > 0) {
+        return { ...clean, fromCache: true, cachedAt: cached.cachedAt };
+      }
     }
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     const stale = await getCachedMetaJson<CachedArtEnvelope>(cacheKey).catch(() => null);
     if (stale?.data) {
-      return { ...stale.data, fromCache: true, cachedAt: stale.cachedAt };
+      const clean = sanitizeResult(stale.data);
+      if (clean.artwork.length + clean.images.length + clean.gifs.length > 0) {
+        return { ...clean, fromCache: true, cachedAt: stale.cachedAt };
+      }
     }
     return { artwork: [], images: [], gifs: [], sources: [], query: track.title || '' };
   }
 
-  let result: MediaArtResult | null = null;
+  let result: MediaArtResult = {
+    artwork: [],
+    images: [],
+    gifs: [],
+    sources: [],
+    query: track.title || '',
+  };
+
   try {
     const res = await fetch('/api/media/art', {
       method: 'POST',
@@ -188,16 +150,12 @@ export async function fetchMediaArtForTrack(
     });
     if (res.ok) {
       const data = (await res.json().catch(() => null)) as MediaArtResult | null;
-      if (data && Array.isArray(data.artwork)) {
-        result = data;
+      if (data) {
+        result = sanitizeResult(data);
       }
     }
   } catch {
-    // Fall back to direct CORS iTunes search
-  }
-
-  if (!result) {
-    result = await fetchDirectItunesFallback(track);
+    // Stay strictly official Spotify / YouTube only; no random third-party fallback
   }
 
   const totalCount = result.artwork.length + result.images.length + result.gifs.length;
@@ -209,14 +167,33 @@ export async function fetchMediaArtForTrack(
 
   const stale = await getCachedMetaJson<CachedArtEnvelope>(cacheKey).catch(() => null);
   if (stale?.data) {
-    return { ...stale.data, fromCache: true, cachedAt: stale.cachedAt };
+    const clean = sanitizeResult(stale.data);
+    if (clean.artwork.length + clean.images.length + clean.gifs.length > 0) {
+      return { ...clean, fromCache: true, cachedAt: stale.cachedAt };
+    }
   }
   return result;
 }
 
 export async function getTrackCanvasMedia(trackId: string): Promise<TrackCanvasMedia | null> {
   if (!trackId) return null;
-  return getCachedMetaJson<TrackCanvasMedia>(buildTrackCanvasKey(trackId)).catch(() => null);
+  const saved = await getCachedMetaJson<TrackCanvasMedia>(buildTrackCanvasKey(trackId)).catch(
+    () => null
+  );
+  if (!saved) return null;
+  // Discard previously auto-saved non-Spotify/non-YouTube internet visuals; keep user-uploaded custom media.
+  if (saved.source === 'internet' && /^https?:/i.test(saved.src)) {
+    try {
+      const parsed = new URL(saved.src);
+      if (!OFFICIAL_IMAGE_HOSTS.has(parsed.hostname.toLowerCase())) {
+        await deleteMetaFlag(buildTrackCanvasKey(trackId)).catch(() => {});
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return saved;
 }
 
 export async function saveTrackCanvasMedia(media: TrackCanvasMedia): Promise<void> {
@@ -228,7 +205,8 @@ export async function clearTrackCanvasMedia(trackId: string): Promise<void> {
   await deleteMetaFlag(buildTrackCanvasKey(trackId));
 }
 
-export const CANVAS_MEDIA_ACCEPT = 'image/gif,image/png,image/jpeg,image/webp,video/mp4,video/webm,.gif,.png,.jpg,.jpeg,.webp,.mp4,.webm';
+export const CANVAS_MEDIA_ACCEPT =
+  'image/gif,image/png,image/jpeg,image/webp,video/mp4,video/webm,.gif,.png,.jpg,.jpeg,.webp,.mp4,.webm';
 const MAX_CANVAS_FILE_BYTES = 12 * 1024 * 1024; // 12 MB offline canvas limit
 
 export async function readCustomCanvasFile(

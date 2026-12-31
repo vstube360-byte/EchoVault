@@ -99,6 +99,40 @@ const FloatingLyricsStage: React.FC<FloatingLyricsStageProps> = React.memo(({
   );
 });
 
+const FloatingScrubber: React.FC<{
+  duration: number;
+  onSeek: (time: number) => void;
+}> = React.memo(({ duration, onSeek }) => {
+  const currentTime = usePlaybackTime();
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  return (
+    <div className="flex items-center gap-2">
+      <span className="font-mono-tabular w-9 text-[10.5px] text-white/60">
+        {formatTime(currentTime)}
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, duration)}
+        step={0.1}
+        value={Math.min(currentTime, duration || 1)}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        aria-label="Seek position"
+        className="ev-slider h-5 flex-1"
+        style={{
+          backgroundImage: `linear-gradient(to right, #FFFFFF 0%, #FFFFFF ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
+          backgroundSize: '100% 4px',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }}
+      />
+      <span className="font-mono-tabular w-9 text-right text-[10.5px] text-white/60">
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+});
+
 export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> = React.memo(({
   isOpen,
   track,
@@ -117,7 +151,6 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
   onClose,
   onExpandFullscreen,
 }) => {
-  const currentTime = usePlaybackTime();
   const cardRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     pointerId: number;
@@ -206,8 +239,6 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
     }
   };
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-
   return (
     <AnimatePresence>
       {isOpen && track && (
@@ -223,25 +254,17 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
             top: `${position.y}px`,
             width: 'min(360px, calc(100vw - 24px))',
           }}
-          className="ev-cinema-surface fixed z-40 overflow-hidden rounded-[22px] border border-white/15 bg-[#0B0C10]/94 text-white shadow-[0_24px_64px_rgba(0,0,0,0.62)] select-none"
+          className="ev-cinema-surface fixed z-40 overflow-hidden rounded-[22px] border border-white/15 bg-[#0B0C10]/96 text-white shadow-[0_24px_64px_rgba(0,0,0,0.62)] select-none"
         >
-          {/* Full-bleed blurred song artwork background */}
+          {/* GPU-friendly ambient tinted backdrop (avoids heavy blur-xl repaints on iOS) */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            {track.artworkUrl ? (
-              <img
-                src={track.artworkUrl}
-                alt=""
-                className="h-full w-full scale-110 object-cover opacity-45 blur-xl saturate-125"
-              />
-            ) : (
-              <div
-                className="h-full w-full opacity-55"
-                style={{
-                  background: `radial-gradient(circle at 25% 20%, ${track.dominantColor || '#4B3A2A'}, #0B0C10 78%)`,
-                }}
-              />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/48 to-black/78" />
+            <div
+              className="h-full w-full opacity-75"
+              style={{
+                background: `radial-gradient(circle at 20% 15%, ${track.dominantColor || '#4B3A2A'}, transparent 65%), radial-gradient(circle at 85% 85%, ${track.dominantColor || '#262936'}, #090A0D 78%)`,
+              }}
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/48 via-black/44 to-black/80" />
           </div>
 
           {/* Drag handle header */}
@@ -340,30 +363,7 @@ export const FloatingLyricsMiniPlayer: React.FC<FloatingLyricsMiniPlayerProps> =
 
           {/* Progress Scrubber + Compact Transport */}
           <div className="relative z-10 border-t border-white/10 bg-black/22 px-3.5 pb-3 pt-2">
-            <div className="flex items-center gap-2">
-              <span className="font-mono-tabular w-9 text-[10.5px] text-white/60">
-                {formatTime(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, duration)}
-                step={0.1}
-                value={Math.min(currentTime, duration || 1)}
-                onChange={(e) => onSeek(parseFloat(e.target.value))}
-                aria-label="Seek position"
-                className="ev-slider h-5 flex-1"
-                style={{
-                  backgroundImage: `linear-gradient(to right, #FFFFFF 0%, #FFFFFF ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
-                  backgroundSize: '100% 4px',
-                  backgroundRepeat: 'no-repeat',
-                  backgroundPosition: 'center',
-                }}
-              />
-              <span className="font-mono-tabular w-9 text-right text-[10.5px] text-white/60">
-                {formatTime(duration)}
-              </span>
-            </div>
+            <FloatingScrubber duration={duration} onSeek={onSeek} />
 
             <div className="mt-1 flex items-center justify-center gap-2">
               <motion.button

@@ -138,18 +138,32 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     return combined;
   }, [artResult]);
 
-  // If no custom canvas is saved, automatically preview the first looping GIF/video for this track.
+  // If no custom canvas is saved, show any looping visual, or fall back to the first official cover if the track has no artwork yet.
   const autoVisual = useMemo<TrackCanvasMedia | null>(() => {
-    if (!currentTrack || !artResult?.gifs?.length) return null;
-    const first = artResult.gifs[0];
-    return {
-      trackId: currentTrack.id,
-      kind: first.kind === 'video' ? 'video' : 'gif',
-      src: first.url,
-      label: first.title,
-      source: 'internet',
-      updatedAt: 0,
-    };
+    if (!currentTrack) return null;
+    if (artResult?.gifs?.length) {
+      const first = artResult.gifs[0];
+      return {
+        trackId: currentTrack.id,
+        kind: first.kind === 'video' ? 'video' : 'gif',
+        src: first.url,
+        label: first.title,
+        source: 'internet',
+        updatedAt: 0,
+      };
+    }
+    if (!currentTrack.artworkUrl && artResult?.artwork?.length) {
+      const firstCover = artResult.artwork[0];
+      return {
+        trackId: currentTrack.id,
+        kind: 'image',
+        src: firstCover.url,
+        label: firstCover.title,
+        source: 'internet',
+        updatedAt: 0,
+      };
+    }
+    return null;
   }, [currentTrack, artResult]);
 
   const activeHero = canvasMedia ?? autoVisual;

@@ -119,23 +119,15 @@ export const DocumentPipBody: React.FC<DocumentPipBodyProps> = ({
 
   return (
     <div className="ev-cinema-surface relative flex h-screen w-screen flex-col justify-between overflow-hidden bg-[#090A0D] text-white select-none">
-      {/* Blurred album artwork backdrop */}
+      {/* GPU-friendly ambient backdrop matching FloatingLyricsMiniPlayer */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        {track.artworkUrl ? (
-          <img
-            src={track.artworkUrl}
-            alt=""
-            className="h-full w-full scale-110 object-cover opacity-45 blur-xl saturate-125"
-          />
-        ) : (
-          <div
-            className="h-full w-full opacity-55"
-            style={{
-              background: `radial-gradient(circle at 25% 20%, ${track.dominantColor || '#4B3A2A'}, #090A0D 78%)`,
-            }}
-          />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/52 via-black/42 to-black/78" />
+        <div
+          className="h-full w-full opacity-75"
+          style={{
+            background: `radial-gradient(circle at 20% 15%, ${track.dominantColor || '#4B3A2A'}, transparent 65%), radial-gradient(circle at 85% 85%, ${track.dominantColor || '#262936'}, #090A0D 78%)`,
+          }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/48 via-black/44 to-black/80" />
       </div>
 
       {/* Top Track Header */}

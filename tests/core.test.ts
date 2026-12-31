@@ -41,9 +41,14 @@ import {
   stripWordSyncFromLyric,
 } from '../src/utils/onlineLyrics.ts';
 import {
+  isOfficialSpotifyImageUrl,
+  isOfficialYouTubeImageUrl,
+  matchesArtistStrictly,
+  matchesTrackStrictly,
   sanitizeHttpsUrl,
-  upgradeItunesArtworkUrl,
+  upgradeYouTubeArtworkUrl,
 } from '../api/_lib/mediaArt.ts';
+import { LYRIC_VISUAL_SPEC, lyricInkRgba } from '../src/utils/lyrics/lyricVisualSpec.ts';
 import {
   clearGeminiRenameStats,
   computeRenameBreakdown,
@@ -630,7 +635,7 @@ describe('blockWordLyrics', () => {
   });
 });
 
-describe('mediaArt URL helpers', () => {
+describe('mediaArt official Spotify & YouTube helpers', () => {
   it('sanitizes URLs to https and rejects unsafe schemes', () => {
     assert.equal(sanitizeHttpsUrl('http://example.com/art.jpg'), 'https://example.com/art.jpg');
     assert.equal(sanitizeHttpsUrl('https://cdn.site.com/a.gif'), 'https://cdn.site.com/a.gif');
@@ -639,10 +644,63 @@ describe('mediaArt URL helpers', () => {
     assert.equal(sanitizeHttpsUrl(''), null);
   });
 
-  it('upgrades iTunes artwork thumbnails to high resolution', () => {
+  it('allows only official Spotify and YouTube image hosts', () => {
+    assert.equal(isOfficialSpotifyImageUrl('https://i.scdn.co/image/ab67616d0000b2731234'), true);
+    assert.equal(isOfficialSpotifyImageUrl('https://commons.wikimedia.org/wiki/File:x.jpg'), false);
+    assert.equal(isOfficialSpotifyImageUrl('https://media.giphy.com/media/abc/giphy.gif'), false);
+
+    assert.equal(isOfficialYouTubeImageUrl('https://i.ytimg.com/vi/4NRXx6U8ABQ/maxresdefault.jpg'), true);
     assert.equal(
-      upgradeItunesArtworkUrl('https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg', 1000),
-      'https://is1-ssl.mzstatic.com/image/thumb/1000x1000bb.jpg'
+      isOfficialYouTubeImageUrl('https://yt3.googleusercontent.com/abc=w1000-h1000-l90-rj'),
+      true
     );
+    assert.equal(isOfficialYouTubeImageUrl('https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg'), false);
+    assert.equal(isOfficialYouTubeImageUrl('https://cdn.dzcdn.net/images/cover/abc.jpg'), false);
+  });
+
+  it('upgrades YouTube Music covers and strips expiring ytimg query strings', () => {
+    assert.equal(
+      upgradeYouTubeArtworkUrl('https://yt3.googleusercontent.com/abc=w120-h120-l90-rj', 1000, false),
+      'https://yt3.googleusercontent.com/abc=w1000-h1000-l90-rj'
+    );
+    assert.equal(
+      upgradeYouTubeArtworkUrl('https://lh3.googleusercontent.com/xyz=w60-h60-p-l90-rj', 1000, true),
+      'https://lh3.googleusercontent.com/xyz=w1000-h1000-p-l90-rj'
+    );
+    assert.equal(
+      upgradeYouTubeArtworkUrl('https://i.ytimg.com/vi/4NRXx6U8ABQ/hqdefault.jpg?sqp=foo&rs=bar', 640, false),
+      'https://i.ytimg.com/vi/4NRXx6U8ABQ/maxresdefault.jpg'
+    );
+  });
+
+  it('strictly matches title and artist while rejecting random covers/reactions/extended edits', () => {
+    assert.equal(
+      matchesTrackStrictly('Blinding Lights (Official Video)', 'The Weeknd', 'Blinding Lights', 'The Weeknd'),
+      true
+    );
+    assert.equal(
+      matchesTrackStrictly('Blinding Lights (Extended Version)', 'Extended Version', 'Blinding Lights', 'The Weeknd'),
+      false
+    );
+    assert.equal(
+      matchesTrackStrictly('Vocal Coach Reacts to Blinding Lights', 'Coach', 'Blinding Lights', 'The Weeknd'),
+      false
+    );
+    assert.equal(
+      matchesTrackStrictly('Random Other Song', 'Random Artist', 'Blinding Lights', 'The Weeknd'),
+      false
+    );
+    assert.equal(matchesArtistStrictly('The Weeknd', 'The Weeknd'), true);
+    assert.equal(matchesArtistStrictly('Someone Else', 'The Weeknd'), false);
+  });
+});
+
+describe('lyricVisualSpec', () => {
+  it('provides consistent display font and clamped ink rgba values', () => {
+    assert.ok(LYRIC_VISUAL_SPEC.fontDisplay.includes('Outfit'));
+    assert.equal(LYRIC_VISUAL_SPEC.weightMain, 700);
+    assert.equal(lyricInkRgba(0.96), 'rgba(255, 255, 255, 0.96)');
+    assert.equal(lyricInkRgba(2), 'rgba(255, 255, 255, 1)');
+    assert.equal(lyricInkRgba(-1), 'rgba(255, 255, 255, 0)');
   });
 });

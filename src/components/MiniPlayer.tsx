@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronUp,
@@ -16,20 +16,19 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { BeatAnimationTrack, LyricRecord, RepeatMode, TrackRecord } from '../types/music';
+import { BeatAnimationTrack, LyricRecord, LyricWord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
-import { usePlaybackTime } from '../utils/backgroundStore';
+import { getPlaybackTimeSnapshot, subscribePlaybackTime, usePlaybackTime } from '../utils/backgroundStore';
 import { ensureStructuredLyricRecord } from '../utils/lyricsParser';
 import { ArtworkTile } from './ArtworkTile';
 import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
 import {
-  AnimatedWordTrack,
   buildLineRomanizationMaps,
   DEFAULT_LYRIC_LEAD_SEC,
   getStoredShowRomanization,
+  groupWordsIntoClusters,
   resolveActiveLyricState,
   subscribeShowRomanization,
-  useLiveLyricTime,
 } from './AnimatedLyricText';
 
 interface MiniPlayerProps {
@@ -66,6 +65,100 @@ interface MiniPlayerProps {
   onToggleInspector: (mode: 'queue') => void;
 }
 
+/**
+ * Isolated scrubber component so high-frequency playback time ticks never re-render
+ * the entire MiniPlayer button tree, artwork, or lyrics strip (eliminates iOS lag).
+ */
+const MiniPlayerScrubber: React.FC<{
+  duration: number;
+  onSeek: (time: number) => void;
+  compact?: boolean;
+}> = React.memo(({ duration, onSeek, compact = false }) => {
+  const currentTime = usePlaybackTime();
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  return (
+    <div className={`flex w-full items-center ${compact ? 'gap-2' : 'gap-2.5'}`}>
+      <span
+        className={`font-mono-tabular text-right text-ev-muted ${
+          compact ? 'w-9 text-[10.5px]' : 'w-10 text-[11px]'
+        }`}
+      >
+        {formatTime(currentTime)}
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, duration)}
+        step={0.1}
+        value={Math.min(currentTime, duration || 1)}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        aria-label="Seek track position"
+        className={`ev-slider flex-1 ${compact ? 'h-5' : 'h-4'}`}
+        style={{
+          backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, var(--ev-slider-track) ${progressPct}%, var(--ev-slider-track) 100%)`,
+          backgroundSize: '100% 4px',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+        }}
+      />
+      <span
+        className={`font-mono-tabular text-ev-muted ${
+          compact ? 'w-9 text-[10.5px]' : 'w-10 text-[11px]'
+        }`}
+      >
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+});
+
+interface DomWordSpanProps {
+  words: LyricWord[];
+  role: 'main' | 'bg' | 'rom' | 'bgRom';
+  onWordClick: (startTime: number) => void;
+}
+
+const DomWordSpan: React.FC<DomWordSpanProps> = React.memo(({ words, role, onWordClick }) => {
+  const clusters = useMemo(() => groupWordsIntoClusters(words), [words]);
+  return (
+    <span className="inline-flex flex-nowrap items-baseline gap-x-[0.27em]">
+      {clusters.map((cluster, cIdx) => {
+        const inner = cluster.map((word, wIdx) => (
+          <span
+            key={`${role}_${cIdx}_${wIdx}`}
+            data-mp-word={role}
+            data-start={word.startTime}
+            data-end={Math.max(word.startTime + 0.05, word.endTime)}
+            data-state="upcoming"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onWordClick(word.startTime);
+            }}
+            className={`ev-spicy-word ev-spicy-word--fast cursor-pointer ${
+              role === 'main'
+                ? 'font-bold'
+                : role === 'bg'
+                  ? 'font-semibold opacity-85'
+                  : 'font-medium opacity-85'
+            }`}
+          >
+            {word.text}
+          </span>
+        ));
+        if (cluster.length > 1) {
+          return (
+            <span key={`${role}_cl_${cIdx}`} className="inline-flex items-baseline whitespace-nowrap">
+              {inner}
+            </span>
+          );
+        }
+        return inner[0];
+      })}
+    </span>
+  );
+});
+
 interface MiniPlayerLyricsStripProps {
   trackId: string;
   lyric: LyricRecord;
@@ -77,8 +170,9 @@ interface MiniPlayerLyricsStripProps {
 }
 
 /**
- * Isolated slim live-lyrics strip inside the bottom MiniPlayer dock.
- * Subscribes to high-frequency playback time independently and pauses when covered.
+ * Zero-rerender live-lyrics strip styled identically to SyncedLyricsList.
+ * React only updates when the active line index changes (~once every few seconds);
+ * word sweeps and progress bar animate smoothly via direct DOM updates in rAF.
  */
 const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo(({
   trackId,
@@ -89,35 +183,125 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   onSeek,
   onOpenFullscreenLyrics,
 }) => {
-  const structuredLyric = React.useMemo(() => ensureStructuredLyricRecord(lyric), [lyric]);
-  const { romanizedWordsMap, bgRomanizedWordsMap } = React.useMemo(
+  const structuredLyric = useMemo(() => ensureStructuredLyricRecord(lyric), [lyric]);
+  const { romanizedWordsMap, bgRomanizedWordsMap } = useMemo(
     () => buildLineRomanizationMaps(structuredLyric),
     [structuredLyric]
   );
-  const [showRomanization, setShowRomanization] = React.useState<boolean>(() =>
+  const [showRomanization, setShowRomanization] = useState<boolean>(() =>
     getStoredShowRomanization()
   );
-  React.useEffect(() => subscribeShowRomanization(setShowRomanization), []);
-  const liveBaseTime = useLiveLyricTime(
-    audioRef,
-    isPlaying,
-    structuredLyric.syncMode,
-    trackId,
-    paused
-  );
-  const effectiveTime = liveBaseTime + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
+  useEffect(() => subscribeShowRomanization(setShowRomanization), []);
 
-  const {
-    activeLineIndex,
-    activeLine,
-    isInterlude,
-    lineProgress,
-    isMainTrackActive,
-    isBgTrackActive,
-  } = React.useMemo(
-    () => resolveActiveLyricState(structuredLyric, effectiveTime),
-    [structuredLyric, effectiveTime]
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const progressBarRef = useRef<HTMLSpanElement | null>(null);
+  const slideDirRef = useRef<number>(1);
+  const activeKeyRef = useRef<string>('');
+
+  const [slot, setSlot] = useState<{ activeLineIndex: number; isInterlude: boolean }>(() => {
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    const eff = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
+    const st = resolveActiveLyricState(structuredLyric, eff);
+    return { activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude };
+  });
+
+  const activeLineRef = useRef<HTMLDivElement | null>(null);
+
+  const paintWordElements = React.useCallback(
+    (effectiveTime: number) => {
+      if (structuredLyric.syncMode !== 'word') return;
+      const container = activeLineRef.current;
+      if (!container) return;
+      const spans = container.querySelectorAll<HTMLSpanElement>('[data-mp-word]');
+      for (let i = 0; i < spans.length; i++) {
+        const el = spans[i];
+        const start = Number(el.dataset.start);
+        const end = Number(el.dataset.end);
+        const dur = Math.max(0.05, end - start);
+        const p = Math.max(0, Math.min(1, (effectiveTime - start) / dur));
+        if (p <= 0) {
+          if (el.dataset.state !== 'upcoming') {
+            el.dataset.state = 'upcoming';
+            el.style.backgroundPosition = '100% 0%';
+          }
+        } else if (p >= 1) {
+          if (el.dataset.state !== 'done') {
+            el.dataset.state = 'done';
+            el.style.backgroundPosition = '0% 0%';
+          }
+        } else {
+          if (el.dataset.state !== 'active') {
+            el.dataset.state = 'active';
+          }
+          el.style.backgroundPosition = `${((1 - p) * 100).toFixed(1)}% 0%`;
+        }
+      }
+    },
+    [structuredLyric.syncMode]
   );
+
+  const paintDomAtTime = React.useCallback(
+    (baseTimeSec: number) => {
+      const effectiveTime = baseTimeSec + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
+      const st = resolveActiveLyricState(structuredLyric, effectiveTime);
+      const nextKey = `${st.activeLineIndex}|${st.isInterlude ? 1 : 0}`;
+      if (nextKey !== activeKeyRef.current) {
+        const prevIdx = Number(activeKeyRef.current.split('|')[0]);
+        if (!Number.isNaN(prevIdx) && st.activeLineIndex >= 0 && prevIdx >= 0) {
+          slideDirRef.current = st.activeLineIndex > prevIdx ? 1 : -1;
+        }
+        activeKeyRef.current = nextKey;
+        setSlot({ activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude });
+      }
+
+      if (progressBarRef.current) {
+        const ratio =
+          st.activeLine && !st.isInterlude && structuredLyric.syncMode !== 'plain'
+            ? Math.max(0.02, Math.min(1, st.lineProgress))
+            : 0;
+        progressBarRef.current.style.transform = `scaleX(${ratio})`;
+      }
+
+      paintWordElements(effectiveTime);
+    },
+    [structuredLyric, paintWordElements]
+  );
+
+  // Immediately paint the newly mounted active line before browser paint so words never flash dim
+  React.useLayoutEffect(() => {
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    const effectiveTime = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
+    paintWordElements(effectiveTime);
+  }, [slot.activeLineIndex, slot.isInterlude, showRomanization, audioRef, structuredLyric.offsetMs, paintWordElements]);
+
+  // Sync on mount / track change / seek while paused
+  useEffect(() => {
+    activeKeyRef.current = '';
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    paintDomAtTime(base);
+    return subscribePlaybackTime(() => {
+      if (paused) return;
+      const el = audioRef.current;
+      paintDomAtTime(el ? el.currentTime : getPlaybackTimeSnapshot());
+    });
+  }, [trackId, structuredLyric, audioRef, paused, showRomanization, paintDomAtTime]);
+
+  // Lightweight direct-DOM rAF loop when playing (zero React re-renders per frame!)
+  useEffect(() => {
+    if (!isPlaying || paused || structuredLyric.syncMode === 'plain') return;
+    let rafId = 0;
+    const tick = () => {
+      const el = audioRef.current;
+      if (el) {
+        paintDomAtTime(el.currentTime);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, paused, structuredLyric.syncMode, audioRef, paintDomAtTime]);
 
   const seekWordTo = React.useCallback(
     (startTime: number) => {
@@ -126,16 +310,8 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
     [onSeek, structuredLyric.offsetMs]
   );
 
-  const prevIdxRef = React.useRef<number>(activeLineIndex);
-  const directionRef = React.useRef<number>(1);
-  if (activeLineIndex !== prevIdxRef.current) {
-    if (activeLineIndex >= 0 && prevIdxRef.current >= 0) {
-      directionRef.current = activeLineIndex > prevIdxRef.current ? 1 : -1;
-    }
-    prevIdxRef.current = activeLineIndex;
-  }
-  const slideDir = directionRef.current;
-
+  const activeLine =
+    slot.activeLineIndex >= 0 ? structuredLyric.lines[slot.activeLineIndex] ?? null : null;
   const mainWords = activeLine?.words && activeLine.words.length > 0 ? activeLine.words : null;
   const bgWords =
     activeLine?.backgroundWords && activeLine.backgroundWords.length > 0
@@ -143,15 +319,14 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
       : null;
   const romWords = activeLine ? romanizedWordsMap[activeLine.id] : undefined;
   const bgRomWords = activeLine ? bgRomanizedWordsMap[activeLine.id] : undefined;
-
   const hasAnyRomanization =
     showRomanization && Boolean(romWords?.length || bgRomWords?.length);
-
   const isWordMode = structuredLyric.syncMode === 'word';
-  const isPlain = structuredLyric.syncMode === 'plain';
+  const slideDir = slideDirRef.current;
 
   return (
     <div
+      ref={rootRef}
       role="button"
       tabIndex={0}
       onClick={onOpenFullscreenLyrics}
@@ -162,92 +337,68 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         }
       }}
       aria-label="Open full-screen animated lyrics"
-      className={`group relative flex w-full cursor-pointer items-center justify-center overflow-hidden border-b border-ev-border/70 bg-ev-bg/45 px-4 text-center transition-colors hover:bg-ev-hover/60 ${
-        hasAnyRomanization ? 'h-[54px]' : 'h-[42px]'
+      className={`group relative flex w-full cursor-pointer items-center justify-center overflow-hidden border-b border-ev-border/70 bg-ev-bg/45 px-4 text-center transition-colors hover:bg-ev-hover/60 sm:px-6 ${
+        hasAnyRomanization ? 'h-[54px]' : 'h-[44px]'
       }`}
     >
       <div className="relative h-full w-full overflow-hidden">
         <AnimatePresence initial={false} custom={slideDir}>
-          {isInterlude ? (
+          {slot.isInterlude ? (
             <motion.div
               key="mini-interlude"
-              custom={slideDir}
-              initial={{ opacity: 0, y: slideDir * 28 }}
+              initial={{ opacity: 0, y: slideDir * 20 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: slideDir * -28 }}
-              transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+              exit={{ opacity: 0, y: slideDir * -20 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
               className="absolute inset-0 flex items-center justify-center gap-2 py-1"
               aria-label="Instrumental interlude"
             >
               {[0, 1, 2].map((dot) => (
                 <span
                   key={dot}
-                  className="ev-interlude-dot h-2 w-2 rounded-full bg-ev-accent"
-                  style={{ animationDelay: `${dot * 0.2}s` }}
+                  className="ev-interlude-dot h-2 w-2 rounded-full"
+                  style={{
+                    backgroundColor: 'rgb(var(--sl-ink-rgb))',
+                    animationDelay: `${dot * 0.2}s`,
+                  }}
                 />
               ))}
             </motion.div>
           ) : activeLine ? (
             <motion.div
-              key={`${trackId}_strip_${activeLine.id}_${activeLineIndex}`}
-              custom={slideDir}
-              initial={{ opacity: 0, y: slideDir * 32 }}
+              key={`${trackId}_strip_${activeLine.id}_${slot.activeLineIndex}`}
+              ref={activeLineRef}
+              initial={{ opacity: 0, y: slideDir * 22 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: slideDir * -32 }}
-              transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute inset-0 flex max-w-full flex-col items-center justify-center leading-tight"
+              exit={{ opacity: 0, y: slideDir * -22 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              className="absolute inset-0 flex max-w-full flex-col items-center justify-center leading-[1.32]"
             >
-              <div className="flex max-w-full items-baseline justify-center gap-x-2.5 overflow-hidden px-1 py-1 text-ellipsis whitespace-nowrap">
-                {/* Main vocal line */}
+              <div className="flex max-w-full items-baseline justify-center gap-x-2.5 overflow-hidden px-1 py-0.5 text-ellipsis whitespace-nowrap">
                 <span
-                  className={`font-display text-[13.5px] leading-[1.35] tracking-[-0.01em] sm:text-[14.5px] ${
-                    activeLine.isBackgroundOnly
-                      ? 'font-medium text-ev-muted'
-                      : 'font-bold text-ev-text'
+                  className={`font-display text-[13.5px] leading-[1.32] tracking-[-0.018em] sm:text-[14.5px] ${
+                    activeLine.isBackgroundOnly ? 'font-semibold' : 'font-bold'
                   }`}
-                  style={
-                    !isWordMode && !isPlain && isMainTrackActive
-                      ? { color: 'var(--ev-word-lit)' }
-                      : undefined
-                  }
+                  style={{
+                    color: `rgba(var(--sl-ink-rgb), ${
+                      activeLine.isBackgroundOnly ? 0.6 : 0.96
+                    })`,
+                  }}
                 >
                   {isWordMode && mainWords ? (
-                    <AnimatedWordTrack
-                      keyPrefix={`ms_${activeLine.id}_m`}
-                      words={mainWords}
-                      effectiveTime={effectiveTime}
-                      trackActive={isMainTrackActive}
-                      isPrimaryMain={!activeLine.isBackgroundOnly}
-                      dimClass="text-ev-muted"
-                      compact
-                      onWordClick={seekWordTo}
-                    />
+                    <DomWordSpan words={mainWords} role="main" onWordClick={seekWordTo} />
                   ) : (
                     <span>{activeLine.text}</span>
                   )}
                 </span>
 
-                {/* Inline background vocal (desktop & wide iPad) */}
                 {(bgWords || activeLine.backgroundText) && (
                   <span
-                    className="font-display hidden text-[11.5px] font-medium text-ev-muted sm:inline"
-                    style={
-                      !isWordMode && !isPlain && isBgTrackActive
-                        ? { color: 'var(--ev-word-past)' }
-                        : undefined
-                    }
+                    className="font-display hidden truncate text-[11.5px] font-semibold tracking-[-0.018em] sm:inline"
+                    style={{ color: 'rgba(var(--sl-ink-rgb), 0.6)' }}
                   >
                     {isWordMode && bgWords ? (
-                      <AnimatedWordTrack
-                        keyPrefix={`ms_${activeLine.id}_bg`}
-                        words={bgWords}
-                        effectiveTime={effectiveTime}
-                        trackActive={isBgTrackActive}
-                        isPrimaryMain={false}
-                        dimClass="text-ev-muted"
-                        compact
-                        onWordClick={seekWordTo}
-                      />
+                      <DomWordSpan words={bgWords} role="bg" onWordClick={seekWordTo} />
                     ) : (
                       <span>{activeLine.backgroundText}</span>
                     )}
@@ -255,54 +406,35 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
                 )}
               </div>
 
-              {/* Compact romanization line underneath */}
               {showRomanization && (romWords?.length || bgRomWords?.length) ? (
                 <div
-                  className="flex max-w-full items-baseline justify-center gap-x-2 overflow-hidden px-1 pb-0.5 whitespace-nowrap text-[10.5px] font-medium text-ev-muted"
-                  style={
-                    !isWordMode && !isPlain && isMainTrackActive
-                      ? { color: 'var(--ev-word-past)' }
-                      : undefined
-                  }
+                  className="flex max-w-full items-baseline justify-center gap-x-2 overflow-hidden px-1 pb-0.5 whitespace-nowrap font-sans text-[11px] font-medium tracking-[0.008em]"
+                  style={{ color: 'rgba(var(--sl-ink-rgb), 0.78)' }}
                 >
-                  {romWords && romWords.length > 0 && (
-                    isWordMode ? (
-                      <AnimatedWordTrack
-                        keyPrefix={`ms_${activeLine.id}_mr`}
-                        words={romWords}
-                        effectiveTime={effectiveTime}
-                        trackActive={isMainTrackActive}
-                        isPrimaryMain={false}
-                        dimClass="text-ev-muted"
-                        compact
-                        onWordClick={seekWordTo}
-                      />
+                  {romWords && romWords.length > 0 &&
+                    (isWordMode ? (
+                      <DomWordSpan words={romWords} role="rom" onWordClick={seekWordTo} />
                     ) : (
                       <span>
-                        {activeLine.romanized || romWords.map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim()}
+                        {activeLine.romanized ||
+                          romWords
+                            .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
+                            .join('')
+                            .trim()}
                       </span>
-                    )
-                  )}
-                  {bgRomWords && bgRomWords.length > 0 && (
-                    <span className="hidden sm:inline">
-                      {isWordMode ? (
-                        <AnimatedWordTrack
-                          keyPrefix={`ms_${activeLine.id}_bgr`}
-                          words={bgRomWords}
-                          effectiveTime={effectiveTime}
-                          trackActive={isBgTrackActive}
-                          isPrimaryMain={false}
-                          dimClass="text-ev-muted"
-                          compact
-                          onWordClick={seekWordTo}
-                        />
-                      ) : (
-                        <span>
-                          {activeLine.backgroundRomanized || bgRomWords.map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim()}
-                        </span>
-                      )}
-                    </span>
-                  )}
+                    ))}
+                  {bgRomWords && bgRomWords.length > 0 &&
+                    (isWordMode ? (
+                      <DomWordSpan words={bgRomWords} role="bgRom" onWordClick={seekWordTo} />
+                    ) : (
+                      <span className="hidden truncate opacity-80 sm:inline">
+                        {activeLine.backgroundRomanized ||
+                          bgRomWords
+                            .map((w) => (w.joinWithNext ? w.text : `${w.text} `))
+                            .join('')
+                            .trim()}
+                      </span>
+                    ))}
                 </div>
               ) : null}
             </motion.div>
@@ -310,9 +442,10 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
             <motion.span
               key="mini-waiting"
               initial={{ opacity: 0 }}
-              animate={{ opacity: 0.7 }}
+              animate={{ opacity: 0.6 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 flex items-center justify-center text-[11.5px] text-ev-muted"
+              className="absolute inset-0 flex items-center justify-center font-display text-[12px] font-semibold tracking-[-0.018em]"
+              style={{ color: 'rgba(var(--sl-ink-rgb), 0.5)' }}
             >
               Lyrics
             </motion.span>
@@ -320,14 +453,13 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         </AnimatePresence>
       </div>
 
-      {/* Subtle live line progress hairline along the bottom edge */}
-      {activeLine && !isInterlude && structuredLyric.syncMode !== 'plain' && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] origin-left bg-ev-accent/70"
-          style={{ transform: `scaleX(${Math.max(0.02, lineProgress)})` }}
-        />
-      )}
+      {/* Subtle live line progress hairline updated imperatively via ref */}
+      <span
+        ref={progressBarRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] origin-left bg-ev-accent/70"
+        style={{ transform: 'scaleX(0)' }}
+      />
     </div>
   );
 });
@@ -365,9 +497,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
   onOpenFullscreenLyrics,
   onToggleInspector,
 }) => {
-  const currentTime = usePlaybackTime();
   const touchStartY = useRef<number | null>(null);
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   if (!track) {
     return (
@@ -393,25 +523,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
       }}
       className="pb-safe relative z-30 border-t border-ev-border bg-ev-sidebar select-none transition-colors duration-200"
     >
-      {/* Top Edge Interactive Progress Scrubber (tap/drag directly on portrait & compact screens) */}
-      <div className="relative h-1.5 w-full overflow-hidden bg-ev-hover md:h-[2.5px]">
-        <div
-          className="pointer-events-none h-full w-full origin-left bg-ev-accent"
-          style={{ transform: `scaleX(${Math.min(1, Math.max(0, progressPct / 100))})` }}
-        />
-        <input
-          type="range"
-          min={0}
-          max={Math.max(1, duration)}
-          step={0.1}
-          value={Math.min(currentTime, duration || 1)}
-          onChange={(e) => onSeek(parseFloat(e.target.value))}
-          aria-label="Scrub track position"
-          className="ev-slider absolute -top-3 left-0 h-8 w-full cursor-pointer opacity-0 md:hidden"
-        />
-      </div>
-
-      {/* Slim Synchronized Animated Lyrics Strip */}
+      {/* Slim Synchronized Animated Lyrics Strip (zero-rerender, unified style) */}
       {lyric && lyric.lines.length > 0 && (
         <MiniPlayerLyricsStrip
           trackId={track.id}
@@ -424,7 +536,184 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
         />
       )}
 
-      <div className="mx-auto flex h-[72px] items-center justify-between gap-3 px-3 sm:px-5">
+      {/* ============ MOBILE / iOS FULL-PARITY LAYOUT ============ */}
+      <div className="flex flex-col gap-1 px-3 pb-1.5 pt-2 md:hidden">
+        {/* Row 1: Artwork + Title + All utility actions */}
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onOpenNowPlaying}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-0.5 text-left active:bg-ev-hover"
+            aria-label="Open full-screen Now Playing"
+          >
+            <ArtworkTile
+              src={track.artworkUrl}
+              alt={track.title}
+              dominantColor={track.dominantColor}
+              iconSize="sm"
+              className="h-11 w-11 shrink-0 rounded-xl shadow-md"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13.5px] font-semibold text-ev-text">
+                {track.title}
+              </div>
+              <div className="truncate text-[11.5px] text-ev-muted">
+                {track.artist}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onOpenPlaybackExtras && (
+              <button
+                type="button"
+                onClick={onOpenPlaybackExtras}
+                className={`relative flex h-9 items-center justify-center gap-1 rounded-xl px-2 transition-colors ${
+                  hasActiveExtras
+                    ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                    : 'text-ev-muted active:bg-ev-hover active:text-ev-text'
+                }`}
+                aria-label="Playback controls (sleep timer, speed, EQ, crossfade)"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {sleepBadge && (
+                  <span className="font-mono-tabular text-[9.5px] font-semibold">
+                    {sleepBadge}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenVisualizer}
+              aria-label="Open 2D circular wave beat visualizer"
+              aria-pressed={visualizerOpen}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                visualizerOpen
+                  ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                  : 'text-ev-muted active:bg-ev-hover active:text-ev-text'
+              }`}
+            >
+              <MiniCircularWaveIcon
+                audioRef={audioRef}
+                preloadedAnimation={preloadedAnimation}
+                isPlaying={isPlaying}
+                isActive={visualizerOpen}
+              />
+            </button>
+
+            {onToggleFloatingMiniPlayer && (
+              <button
+                type="button"
+                onClick={onToggleFloatingMiniPlayer}
+                aria-label="Toggle Picture-in-Picture lyrics"
+                aria-pressed={floatingMiniPlayerOpen}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                  floatingMiniPlayerOpen
+                    ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
+                    : 'text-ev-muted active:bg-ev-hover active:text-ev-accent'
+                }`}
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onOpenFullscreenLyrics?.()}
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-ev-muted transition-colors active:bg-ev-hover active:text-ev-accent"
+              aria-label="Open fullscreen lyrics"
+            >
+              <MicVocal className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleInspector('queue')}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+                inspectorOpen && inspectorMode === 'queue'
+                  ? 'bg-ev-accent/15 text-ev-accent'
+                  : 'text-ev-muted active:bg-ev-hover active:text-ev-accent'
+              }`}
+              aria-label="Open queue panel"
+            >
+              <ListMusic className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Visible timestamps + interactive seek scrubber */}
+        <MiniPlayerScrubber duration={duration} onSeek={onSeek} compact />
+
+        {/* Row 3: Complete transport parity (Shuffle, Prev, Play/Pause, Next, Repeat) */}
+        <div className="flex items-center justify-center gap-3 pb-0.5">
+          <button
+            type="button"
+            onClick={onToggleShuffle}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+              shuffle
+                ? 'bg-ev-accent/15 text-ev-accent'
+                : 'text-ev-muted active:bg-ev-hover active:text-ev-text'
+            }`}
+            aria-label="Toggle shuffle"
+            aria-pressed={shuffle}
+          >
+            <Shuffle className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onPrev}
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-text transition-colors active:bg-ev-hover"
+            aria-label="Previous track"
+          >
+            <SkipBack className="h-[18px] w-[18px] fill-current" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-ev-play-bg text-ev-play-ink shadow-md active:scale-95 transition-transform"
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+          >
+            {isPlaying ? (
+              <Pause className="h-5 w-5 fill-current" />
+            ) : (
+              <Play className="ml-0.5 h-5 w-5 fill-current" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onNext}
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-text transition-colors active:bg-ev-hover"
+            aria-label="Next track"
+          >
+            <SkipForward className="h-[18px] w-[18px] fill-current" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCycleRepeat}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
+              repeatMode !== 'off'
+                ? 'bg-ev-accent/15 text-ev-accent'
+                : 'text-ev-muted active:bg-ev-hover active:text-ev-text'
+            }`}
+            aria-label={`Repeat mode: ${repeatMode}`}
+          >
+            {repeatMode === 'one' ? (
+              <Repeat1 className="h-4 w-4" />
+            ) : (
+              <Repeat className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* ============ DESKTOP / TABLET SINGLE-ROW LAYOUT ============ */}
+      <div className="mx-auto hidden h-[72px] items-center justify-between gap-3 px-5 md:flex">
         {/* Left: Track Info & Expand Trigger */}
         <div className="flex min-w-0 flex-1 items-center gap-3 md:max-w-[300px] lg:max-w-[340px]">
           <button
@@ -433,42 +722,30 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
             className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1 text-left transition-colors hover:bg-ev-hover"
             aria-label="Open full-screen Now Playing"
           >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={track.id}
-                initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.96 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                className="flex min-w-0 flex-1 items-center gap-3"
-              >
-                <ArtworkTile
-                  src={track.artworkUrl}
-                  alt={track.title}
-                  dominantColor={track.dominantColor}
-                  iconSize="sm"
-                  className="h-12 w-12 shrink-0 rounded-xl shadow-md transition-transform duration-300 group-hover:scale-[1.04]"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-ev-text">
-                    {track.title}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-ev-muted">
-                    {track.artist}
-                  </div>
-                </div>
-              </motion.div>
-            </AnimatePresence>
-            <ChevronUp className="hidden h-4 w-4 shrink-0 text-ev-muted transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:text-ev-text sm:block" />
+            <ArtworkTile
+              src={track.artworkUrl}
+              alt={track.title}
+              dominantColor={track.dominantColor}
+              iconSize="sm"
+              className="h-12 w-12 shrink-0 rounded-xl shadow-md transition-transform duration-300 group-hover:scale-[1.04]"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-ev-text">
+                {track.title}
+              </div>
+              <div className="mt-0.5 truncate text-xs text-ev-muted">
+                {track.artist}
+              </div>
+            </div>
+            <ChevronUp className="h-4 w-4 shrink-0 text-ev-muted transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:text-ev-text" />
           </button>
 
           <div className="flex shrink-0 items-center gap-0.5">
             {onOpenPlaybackExtras && (
-              <motion.button
+              <button
                 type="button"
-                whileTap={{ scale: 0.86 }}
                 onClick={onOpenPlaybackExtras}
-                className={`relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 transition-colors sm:h-11 ${
+                className={`relative flex h-11 shrink-0 items-center justify-center gap-1 rounded-xl px-2.5 transition-colors ${
                   hasActiveExtras
                     ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
                     : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
@@ -482,17 +759,16 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
                     {sleepBadge}
                   </span>
                 )}
-              </motion.button>
+              </button>
             )}
 
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.86 }}
               onClick={onOpenVisualizer}
               aria-label="Open 2D circular wave beat visualizer"
               aria-pressed={visualizerOpen}
               title="2D Circular Beat Wave Visualizer"
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors sm:h-11 sm:w-11 ${
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors ${
                 visualizerOpen
                   ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
                   : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
@@ -504,82 +780,64 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
                 isPlaying={isPlaying}
                 isActive={visualizerOpen}
               />
-            </motion.button>
+            </button>
           </div>
         </div>
 
         {/* Center: Transport & Precision Scrubber */}
-        <div className="flex flex-col items-center justify-center gap-1 md:flex-1 md:max-w-xl">
-          <div className="flex items-center gap-1 sm:gap-2">
-            <motion.button
+        <div className="flex max-w-xl flex-1 flex-col items-center justify-center gap-1">
+          <div className="flex items-center gap-2">
+            <button
               type="button"
-              whileTap={{ scale: 0.88 }}
               onClick={onToggleShuffle}
-              className={`hidden h-10 w-10 items-center justify-center rounded-xl transition-colors sm:flex ${
+              className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                 shuffle
-                  ? 'text-ev-accent bg-ev-accent/12'
+                  ? 'bg-ev-accent/12 text-ev-accent'
                   : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
               }`}
               aria-label="Toggle shuffle"
               aria-pressed={shuffle}
             >
               <Shuffle className="h-4 w-4" />
-            </motion.button>
+            </button>
 
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.86 }}
               onClick={onPrev}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-text transition-colors hover:bg-ev-hover"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-text transition-colors hover:bg-ev-hover"
               aria-label="Previous track"
             >
               <SkipBack className="h-4 w-4 fill-current" />
-            </motion.button>
+            </button>
 
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', stiffness: 500, damping: 26 }}
               onClick={onTogglePlay}
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-ev-play-bg text-ev-play-ink shadow-md hover:opacity-95"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-ev-play-bg text-ev-play-ink shadow-md transition-transform hover:scale-105 active:scale-95"
               aria-label={isPlaying ? 'Pause' : 'Play'}
             >
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.span
-                  key={isPlaying ? 'pause' : 'play'}
-                  initial={{ scale: 0.72, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.72, opacity: 0 }}
-                  transition={{ duration: 0.12 }}
-                  className="flex items-center justify-center"
-                >
-                  {isPlaying ? (
-                    <Pause className="h-5 w-5 fill-current" />
-                  ) : (
-                    <Play className="h-5 w-5 fill-current ml-0.5" />
-                  )}
-                </motion.span>
-              </AnimatePresence>
-            </motion.button>
+              {isPlaying ? (
+                <Pause className="h-5 w-5 fill-current" />
+              ) : (
+                <Play className="ml-0.5 h-5 w-5 fill-current" />
+              )}
+            </button>
 
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.86 }}
               onClick={onNext}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-text transition-colors hover:bg-ev-hover"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-ev-text transition-colors hover:bg-ev-hover"
               aria-label="Next track"
             >
               <SkipForward className="h-4 w-4 fill-current" />
-            </motion.button>
+            </button>
 
-            <motion.button
+            <button
               type="button"
-              whileTap={{ scale: 0.88 }}
               onClick={onCycleRepeat}
-              className={`hidden h-10 w-10 items-center justify-center rounded-xl transition-colors sm:flex ${
+              className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                 repeatMode !== 'off'
-                  ? 'text-ev-accent bg-ev-accent/12'
+                  ? 'bg-ev-accent/12 text-ev-accent'
                   : 'text-ev-muted hover:bg-ev-hover hover:text-ev-text'
               }`}
               aria-label={`Repeat mode: ${repeatMode}`}
@@ -589,74 +847,14 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = React.memo(({
               ) : (
                 <Repeat className="h-4 w-4" />
               )}
-            </motion.button>
-
-            {onToggleFloatingMiniPlayer && (
-              <button
-                type="button"
-                onClick={onToggleFloatingMiniPlayer}
-                aria-label="Toggle Picture-in-Picture lyrics (stays on top of every app)"
-                aria-pressed={floatingMiniPlayerOpen}
-                title="Picture-in-Picture (Always on Top)"
-                className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors md:hidden ${
-                  floatingMiniPlayerOpen
-                    ? 'bg-ev-accent/15 text-ev-accent ring-1 ring-ev-accent/35'
-                    : 'text-ev-muted hover:bg-ev-hover hover:text-ev-accent'
-                }`}
-              >
-                <PictureInPicture2 className="h-4 w-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onOpenFullscreenLyrics?.()}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent md:hidden"
-              aria-label="Open fullscreen lyrics"
-              title="Fullscreen Lyrics (L)"
-            >
-              <MicVocal className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onToggleInspector('queue')}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-ev-muted transition-colors hover:bg-ev-hover hover:text-ev-accent md:hidden"
-              aria-label="Open up next queue"
-              title="Queue"
-            >
-              <ListMusic className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="hidden w-full items-center gap-2.5 md:flex">
-            <span className="font-mono-tabular w-10 text-right text-[11px] text-ev-muted">
-              {formatTime(currentTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, duration)}
-              step={0.1}
-              value={Math.min(currentTime, duration || 1)}
-              onChange={(e) => onSeek(parseFloat(e.target.value))}
-              aria-label="Seek track position"
-              className="ev-slider h-4 flex-1"
-              style={{
-                backgroundImage: `linear-gradient(to right, var(--ev-accent) 0%, var(--ev-accent) ${progressPct}%, var(--ev-slider-track) ${progressPct}%, var(--ev-slider-track) 100%)`,
-                backgroundSize: '100% 4px',
-                backgroundRepeat: 'no-repeat',
-                backgroundPosition: 'center',
-              }}
-            />
-            <span className="font-mono-tabular w-10 text-[11px] text-ev-muted">
-              {formatTime(duration)}
-            </span>
-          </div>
+          <MiniPlayerScrubber duration={duration} onSeek={onSeek} />
         </div>
 
         {/* Right: Floating Miniplayer, Lyrics, Queue & Volume */}
-        <div className="hidden items-center justify-end gap-1.5 md:flex md:w-[160px] lg:w-[300px]">
+        <div className="flex w-[160px] items-center justify-end gap-1.5 lg:w-[300px]">
           {onToggleFloatingMiniPlayer && (
             <button
               type="button"

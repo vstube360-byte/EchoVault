@@ -5,7 +5,7 @@ export interface MediaArtItem {
   url: string;
   thumbUrl: string;
   title: string;
-  source: 'iTunes' | 'Deezer' | 'Wikimedia' | 'GIPHY' | 'Tenor';
+  source: 'Spotify' | 'YouTube';
   kind: MediaArtKind;
   width?: number;
   height?: number;
@@ -19,7 +19,26 @@ export interface MediaArtResponse {
   query: string;
 }
 
-const REQUEST_TIMEOUT_MS = 6500;
+const REQUEST_TIMEOUT_MS = 7000;
+
+const SPOTIFY_IMAGE_HOSTS = new Set([
+  'i.scdn.co',
+  'mosaic.scdn.co',
+  'image-cdn-ak.spotifycdn.com',
+  'image-cdn-fa.spotifycdn.com',
+]);
+
+const YOUTUBE_IMAGE_HOSTS = new Set([
+  'i.ytimg.com',
+  'i1.ytimg.com',
+  'i2.ytimg.com',
+  'i3.ytimg.com',
+  'i4.ytimg.com',
+  'img.youtube.com',
+  'yt3.googleusercontent.com',
+  'lh3.googleusercontent.com',
+  'yt3.ggpht.com',
+]);
 
 export function sanitizeHttpsUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -37,8 +56,63 @@ export function sanitizeHttpsUrl(raw: unknown): string | null {
   }
 }
 
-export function upgradeItunesArtworkUrl(url: string, size = 1000): string {
-  return url.replace(/\/\d+x\d+bb(\.[a-z]+)$/i, `/${size}x${size}bb$1`);
+export function isOfficialSpotifyImageUrl(raw: string): boolean {
+  const safe = sanitizeHttpsUrl(raw);
+  if (!safe) return false;
+  try {
+    const parsed = new URL(safe);
+    return SPOTIFY_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function isOfficialYouTubeImageUrl(raw: string): boolean {
+  const safe = sanitizeHttpsUrl(raw);
+  if (!safe) return false;
+  try {
+    const parsed = new URL(safe);
+    return YOUTUBE_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Upgrades official YouTube / YouTube Music thumbnail URLs to high resolution
+ * and strips expiring query params from i.ytimg.com video thumbnails.
+ */
+export function upgradeYouTubeArtworkUrl(
+  url: string,
+  size = 1000,
+  isPortrait = false
+): string {
+  const safe = sanitizeHttpsUrl(url);
+  if (!safe) return url;
+  try {
+    const parsed = new URL(safe);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'yt3.googleusercontent.com' ||
+      host === 'lh3.googleusercontent.com' ||
+      host === 'yt3.ggpht.com'
+    ) {
+      const base = `${parsed.origin}${parsed.pathname}`.replace(/=[^=]*$/, '');
+      const crop = isPortrait ? '-p' : '';
+      return `${base}=w${size}-h${size}${crop}-l90-rj`;
+    }
+    if (host.endsWith('ytimg.com') || host === 'img.youtube.com') {
+      const match = parsed.pathname.match(/^\/vi(?:_webp)?\/([A-Za-z0-9_-]{6,})\//);
+      if (match) {
+        const file = size >= 640 ? 'maxresdefault.jpg' : 'hqdefault.jpg';
+        return `https://i.ytimg.com/vi/${match[1]}/${file}`;
+      }
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    return safe;
+  } catch {
+    return safe;
+  }
 }
 
 function cleanQueryText(raw: unknown, maxLen = 120): string {
@@ -50,24 +124,171 @@ function isUnknownMeta(value: string): boolean {
   return !value || /^unknown(\s+(artist|album))?$/i.test(value);
 }
 
-function normalizeMatchTokens(value: string): string[] {
-  return value
+const NOISE_WORDS = new Set([
+  'official',
+  'music',
+  'video',
+  'audio',
+  'lyric',
+  'lyrics',
+  'visualizer',
+  'hd',
+  '4k',
+  'hq',
+  'mv',
+  'pv',
+  'topic',
+  'vevo',
+  'explicit',
+  'clean',
+  'version',
+  'ver',
+  'feat',
+  'ft',
+  'featuring',
+  'the',
+  'and',
+]);
+
+const UNWANTED_VARIANT_WORDS = [
+  'reaction',
+  'reacts',
+  'tutorial',
+  'lesson',
+  'karaoke',
+  'cover',
+  'piano',
+  'guitar',
+  'drum',
+  'bass',
+  '8d',
+  'parody',
+  'mashup',
+  'interview',
+  'behind the scenes',
+  'live on',
+  'live at',
+  'extended',
+  'hour loop',
+  '1 hour',
+  '10 hours',
+  'translate',
+  'subtitles',
+  'traducida',
+];
+
+function stripDiacritics(value: string): string {
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizeMatchTokens(value: string, dropNoise = true): string[] {
+  return stripDiacritics(value)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .split(/\s+/)
-    .filter((t) => t.length >= 2);
+    .filter((t) => {
+      if (!t) return false;
+      if (dropNoise && NOISE_WORDS.has(t)) return false;
+      // Allow single-character CJK tokens while requiring >= 2 chars for Latin noise
+      return t.length >= 2 || /[^\x00-\x7F]/.test(t);
+    });
 }
 
-async function fetchJsonWithTimeout<T>(url: string, headers?: Record<string, string>): Promise<T | null> {
+function isExactTitleSubstring(haystack: string, needle: string): boolean {
+  const h = stripDiacritics(haystack).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+  const n = stripDiacritics(needle).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+  return Boolean(n && h.includes(n));
+}
+
+export function matchesTrackStrictly(
+  candidateTitle: string,
+  candidateArtistOrChannel: string,
+  targetTitle: string,
+  targetArtist: string
+): boolean {
+  const lowerCandTitle = stripDiacritics(candidateTitle).toLowerCase();
+  const lowerTargetTitle = stripDiacritics(targetTitle).toLowerCase();
+
+  // Reject reactions/tutorials/covers/extended edits unless the target song itself asks for them
+  for (const banned of UNWANTED_VARIANT_WORDS) {
+    if (lowerCandTitle.includes(banned) && !lowerTargetTitle.includes(banned)) {
+      return false;
+    }
+  }
+
+  const targetTitleTokens = normalizeMatchTokens(targetTitle, true);
+  const candTitleTokens = new Set(normalizeMatchTokens(candidateTitle, false));
+
+  if (targetTitleTokens.length > 0) {
+    let matchedTitle = 0;
+    for (const tok of targetTitleTokens) {
+      if (candTitleTokens.has(tok) || lowerCandTitle.includes(tok)) {
+        matchedTitle++;
+      }
+    }
+    const minRequired =
+      targetTitleTokens.length <= 2
+        ? targetTitleTokens.length
+        : Math.ceil(targetTitleTokens.length * 0.75);
+    if (matchedTitle < minRequired && !isExactTitleSubstring(candidateTitle, targetTitle)) {
+      return false;
+    }
+  }
+
+  const cleanArtist = isUnknownMeta(targetArtist) ? '' : targetArtist;
+  if (cleanArtist) {
+    const artistTokens = normalizeMatchTokens(cleanArtist, true);
+    if (artistTokens.length > 0) {
+      const combined = stripDiacritics(`${candidateArtistOrChannel} ${candidateTitle}`).toLowerCase();
+      const candArtistTokens = new Set(normalizeMatchTokens(candidateArtistOrChannel, false));
+      let matchedArtist = 0;
+      for (const tok of artistTokens) {
+        if (candArtistTokens.has(tok) || combined.includes(tok)) {
+          matchedArtist++;
+        }
+      }
+      const minArtistReq =
+        artistTokens.length <= 2 ? artistTokens.length : Math.ceil(artistTokens.length * 0.65);
+      if (
+        matchedArtist < minArtistReq &&
+        !isExactTitleSubstring(`${candidateArtistOrChannel} ${candidateTitle}`, cleanArtist)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+export function matchesArtistStrictly(candidateName: string, targetArtist: string): boolean {
+  const cleanTarget = isUnknownMeta(targetArtist) ? '' : targetArtist.trim();
+  if (!cleanTarget || !candidateName.trim()) return false;
+  const a = stripDiacritics(candidateName).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+  const b = stripDiacritics(cleanTarget).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.includes(b) || b.includes(a)) return true;
+  const aTokens = normalizeMatchTokens(a, true);
+  const bTokens = normalizeMatchTokens(b, true);
+  if (bTokens.length === 0) return false;
+  return bTokens.every((tok) => aTokens.includes(tok));
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init?: RequestInit
+): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
+      ...init,
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'EchoVault/2.0 (offline music player)',
-        ...headers,
+        'User-Agent': 'Mozilla/5.0 (compatible; EchoVault/2.0)',
+        ...init?.headers,
       },
     });
     if (!res.ok) return null;
@@ -79,339 +300,495 @@ async function fetchJsonWithTimeout<T>(url: string, headers?: Record<string, str
   }
 }
 
-interface ItunesSearchResult {
-  results?: Array<{
-    trackId?: number;
-    collectionId?: number;
-    trackName?: string;
-    artistName?: string;
-    collectionName?: string;
-    artworkUrl100?: string;
-    artworkUrl60?: string;
-    previewUrl?: string;
-  }>;
-}
+// =========================================================================
+// 1. Official Spotify Web API (when SPOTIFY_CLIENT_ID + SECRET are configured)
+// =========================================================================
 
-async function fetchItunesArtwork(query: string): Promise<MediaArtItem[]> {
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=8`;
-  const data = await fetchJsonWithTimeout<ItunesSearchResult>(url);
-  if (!data?.results?.length) return [];
+let cachedSpotifyToken: { token: string; expiresAt: number } | null = null;
 
-  const seen = new Set<string>();
-  const items: MediaArtItem[] = [];
-  for (const r of data.results) {
-    const rawArt = sanitizeHttpsUrl(r.artworkUrl100 || r.artworkUrl60);
-    if (!rawArt) continue;
-    const hiRes = upgradeItunesArtworkUrl(rawArt, 1000);
-    if (seen.has(hiRes)) continue;
-    seen.add(hiRes);
-    const thumb = upgradeItunesArtworkUrl(rawArt, 400);
-    items.push({
-      id: `itunes_${r.collectionId || r.trackId || items.length}`,
-      url: hiRes,
-      thumbUrl: thumb,
-      title: [r.collectionName || r.trackName, r.artistName].filter(Boolean).join(' — ') || 'Artwork',
-      source: 'iTunes',
-      kind: 'artwork',
-      width: 1000,
-      height: 1000,
-    });
-    if (items.length >= 6) break;
+async function getSpotifyAccessToken(): Promise<string | null> {
+  const clientId = (process.env.SPOTIFY_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.SPOTIFY_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) return null;
+
+  if (cachedSpotifyToken && Date.now() < cachedSpotifyToken.expiresAt - 60_000) {
+    return cachedSpotifyToken.token;
   }
-  return items;
-}
 
-async function fetchItunesMusicVideos(query: string, artist: string): Promise<MediaArtItem[]> {
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=musicVideo&limit=5`;
-  const data = await fetchJsonWithTimeout<ItunesSearchResult>(url);
-  if (!data?.results?.length) return [];
-
-  const artistTokens = normalizeMatchTokens(artist);
-  const seen = new Set<string>();
-  const items: MediaArtItem[] = [];
-
-  for (const r of data.results) {
-    const previewUrl = sanitizeHttpsUrl(r.previewUrl);
-    const rawArt = sanitizeHttpsUrl(r.artworkUrl100 || r.artworkUrl60);
-    if (!previewUrl || !rawArt || seen.has(previewUrl)) continue;
-
-    // Ensure the music video reasonably matches the artist when known
-    if (artistTokens.length > 0 && r.artistName) {
-      const lowerArtist = r.artistName.toLowerCase();
-      const matched = artistTokens.some((tok) => lowerArtist.includes(tok));
-      if (!matched) continue;
+  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  const data = await fetchJsonWithTimeout<{ access_token?: string; expires_in?: number }>(
+    'https://accounts.spotify.com/api/token',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'grant_type=client_credentials',
     }
-
-    seen.add(previewUrl);
-    items.push({
-      id: `itunes_mv_${r.trackId || items.length}`,
-      url: previewUrl,
-      thumbUrl: upgradeItunesArtworkUrl(rawArt, 600),
-      title: [r.trackName, r.artistName].filter(Boolean).join(' — ') || 'Visual',
-      source: 'iTunes',
-      kind: 'video',
-    });
-    if (items.length >= 3) break;
-  }
-  return items;
+  );
+  if (!data?.access_token) return null;
+  cachedSpotifyToken = {
+    token: data.access_token,
+    expiresAt: Date.now() + (data.expires_in || 3600) * 1000,
+  };
+  return cachedSpotifyToken.token;
 }
 
-interface DeezerSearchResult {
-  data?: Array<{
-    id?: number;
-    title?: string;
-    artist?: {
-      id?: number;
+interface SpotifyImage {
+  url?: string;
+  width?: number;
+  height?: number;
+}
+
+interface SpotifySearchResponse {
+  tracks?: {
+    items?: Array<{
+      id?: string;
       name?: string;
-      picture_medium?: string;
-      picture_big?: string;
-      picture_xl?: string;
-    };
-    album?: {
-      id?: number;
-      title?: string;
-      cover_medium?: string;
-      cover_big?: string;
-      cover_xl?: string;
-    };
-  }>;
-}
-
-async function fetchDeezerArt(query: string): Promise<{ artwork: MediaArtItem[]; artists: MediaArtItem[] }> {
-  const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=8`;
-  const data = await fetchJsonWithTimeout<DeezerSearchResult>(url);
-  if (!data?.data?.length) return { artwork: [], artists: [] };
-
-  const seenArt = new Set<string>();
-  const seenArtist = new Set<string>();
-  const artwork: MediaArtItem[] = [];
-  const artists: MediaArtItem[] = [];
-
-  for (const row of data.data) {
-    const cover = sanitizeHttpsUrl(row.album?.cover_xl || row.album?.cover_big);
-    if (cover && !seenArt.has(cover) && artwork.length < 6) {
-      seenArt.add(cover);
-      artwork.push({
-        id: `deezer_alb_${row.album?.id || row.id || artwork.length}`,
-        url: cover,
-        thumbUrl: sanitizeHttpsUrl(row.album?.cover_medium || row.album?.cover_big) || cover,
-        title: [row.album?.title || row.title, row.artist?.name].filter(Boolean).join(' — ') || 'Artwork',
-        source: 'Deezer',
-        kind: 'artwork',
-        width: 1000,
-        height: 1000,
-      });
-    }
-
-    const artistPic = sanitizeHttpsUrl(row.artist?.picture_xl || row.artist?.picture_big);
-    if (artistPic && !seenArtist.has(artistPic) && artists.length < 4) {
-      seenArtist.add(artistPic);
-      artists.push({
-        id: `deezer_art_${row.artist?.id || artists.length}`,
-        url: artistPic,
-        thumbUrl: sanitizeHttpsUrl(row.artist?.picture_medium || row.artist?.picture_big) || artistPic,
-        title: row.artist?.name || 'Artist',
-        source: 'Deezer',
-        kind: 'artist',
-        width: 1000,
-        height: 1000,
-      });
-    }
-  }
-
-  return { artwork, artists };
-}
-
-interface WikimediaQueryResponse {
-  query?: {
-    pages?: Record<
-      string,
-      {
-        pageid?: number;
-        title?: string;
-        imageinfo?: Array<{
-          url?: string;
-          thumburl?: string;
-          mime?: string;
-          width?: number;
-          height?: number;
-        }>;
-      }
-    >;
+      artists?: Array<{ name?: string }>;
+      album?: { name?: string; images?: SpotifyImage[] };
+    }>;
+  };
+  artists?: {
+    items?: Array<{
+      id?: string;
+      name?: string;
+      images?: SpotifyImage[];
+    }>;
   };
 }
 
-async function fetchWikimediaMedia(artistQuery: string, wantGif: boolean): Promise<MediaArtItem[]> {
-  if (!artistQuery) return [];
-  const requiredTokens = normalizeMatchTokens(artistQuery);
-  const gsrsearch = wantGif ? `filemime:image/gif ${artistQuery}` : artistQuery;
+async function fetchSpotifyOfficialMedia(
+  title: string,
+  artist: string
+): Promise<{ artwork: MediaArtItem[]; images: MediaArtItem[] }> {
+  const token = await getSpotifyAccessToken();
+  if (!token) return { artwork: [], images: [] };
+
+  const q = [title ? `track:${title}` : '', artist ? `artist:${artist}` : '']
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  if (!q) return { artwork: [], images: [] };
+
+  const data = await fetchJsonWithTimeout<SpotifySearchResponse>(
+    `https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track,artist&limit=6`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  if (!data) return { artwork: [], images: [] };
+
+  const artwork: MediaArtItem[] = [];
+  const images: MediaArtItem[] = [];
+  const seen = new Set<string>();
+
+  for (const t of data.tracks?.items || []) {
+    const tArtist = (t.artists || []).map((a) => a.name || '').join(' ');
+    if (!matchesTrackStrictly(t.name || '', tArtist, title, artist)) continue;
+    const imgs = t.album?.images || [];
+    const largest = imgs[0];
+    const thumb = imgs[Math.min(1, imgs.length - 1)] || largest;
+    const fullUrl = sanitizeHttpsUrl(largest?.url);
+    const thumbUrl = sanitizeHttpsUrl(thumb?.url) || fullUrl;
+    if (!fullUrl || !isOfficialSpotifyImageUrl(fullUrl) || seen.has(fullUrl)) continue;
+    seen.add(fullUrl);
+    artwork.push({
+      id: `sp_trk_${t.id || artwork.length}`,
+      url: fullUrl,
+      thumbUrl: thumbUrl && isOfficialSpotifyImageUrl(thumbUrl) ? thumbUrl : fullUrl,
+      title: [t.album?.name || t.name, (t.artists || []).map((a) => a.name).filter(Boolean).join(', ')]
+        .filter(Boolean)
+        .join(' — '),
+      source: 'Spotify',
+      kind: 'artwork',
+      width: largest?.width || 640,
+      height: largest?.height || 640,
+    });
+    if (artwork.length >= 6) break;
+  }
+
+  if (artist) {
+    for (const a of data.artists?.items || []) {
+      if (!matchesArtistStrictly(a.name || '', artist)) continue;
+      const imgs = a.images || [];
+      const largest = imgs[0];
+      const thumb = imgs[Math.min(1, imgs.length - 1)] || largest;
+      const fullUrl = sanitizeHttpsUrl(largest?.url);
+      const thumbUrl = sanitizeHttpsUrl(thumb?.url) || fullUrl;
+      if (!fullUrl || !isOfficialSpotifyImageUrl(fullUrl) || seen.has(fullUrl)) continue;
+      seen.add(fullUrl);
+      images.push({
+        id: `sp_art_${a.id || images.length}`,
+        url: fullUrl,
+        thumbUrl: thumbUrl && isOfficialSpotifyImageUrl(thumbUrl) ? thumbUrl : fullUrl,
+        title: a.name || artist,
+        source: 'Spotify',
+        kind: 'artist',
+        width: largest?.width || 640,
+        height: largest?.height || 640,
+      });
+      if (images.length >= 4) break;
+    }
+  }
+
+  return { artwork, images };
+}
+
+// =========================================================================
+// 2. Official YouTube Data API v3 (when YOUTUBE_API_KEY is configured)
+// =========================================================================
+
+interface YouTubeApiSearchResponse {
+  items?: Array<{
+    id?: { videoId?: string };
+    snippet?: {
+      title?: string;
+      channelTitle?: string;
+      thumbnails?: {
+        maxres?: { url?: string; width?: number; height?: number };
+        standard?: { url?: string; width?: number; height?: number };
+        high?: { url?: string; width?: number; height?: number };
+        medium?: { url?: string; width?: number; height?: number };
+      };
+    };
+  }>;
+}
+
+async function fetchYouTubeDataApiArtwork(
+  title: string,
+  artist: string
+): Promise<MediaArtItem[]> {
+  const apiKey = (process.env.YOUTUBE_API_KEY || '').trim();
+  if (!apiKey) return [];
+  const query = [artist, title].filter(Boolean).join(' ').trim();
+  if (!query) return [];
+
   const params = new URLSearchParams({
-    action: 'query',
-    generator: 'search',
-    gsrnamespace: '6',
-    gsrlimit: wantGif ? '8' : '6',
-    gsrsearch,
-    prop: 'imageinfo',
-    iiprop: 'url|mime|size',
-    iiurlwidth: '600',
-    format: 'json',
-    origin: '*',
+    part: 'snippet',
+    type: 'video',
+    videoCategoryId: '10',
+    maxResults: '8',
+    q: query,
+    key: apiKey,
   });
-  const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-  const data = await fetchJsonWithTimeout<WikimediaQueryResponse>(url);
-  const pages = data?.query?.pages;
-  if (!pages) return [];
+
+  const data = await fetchJsonWithTimeout<YouTubeApiSearchResponse>(
+    `https://www.googleapis.com/youtube/v3/search?${params.toString()}`
+  );
+  if (!data?.items?.length) return [];
 
   const items: MediaArtItem[] = [];
   const seen = new Set<string>();
-  for (const page of Object.values(pages)) {
-    const info = page.imageinfo?.[0];
-    if (!info) continue;
-    const mime = (info.mime || '').toLowerCase();
-    const isGif = mime === 'image/gif';
-    const isImage =
-      mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
-    if (wantGif ? !isGif : !isImage) continue;
-    if ((info.width ?? 0) < 180 || (info.height ?? 0) < 180) continue;
 
-    const cleanTitle = (page.title || '')
-      .replace(/^File:/i, '')
-      .replace(/\.[a-z0-9]+$/i, '')
-      .replace(/_/g, ' ')
-      .trim()
-      .slice(0, 80);
+  for (const row of data.items) {
+    const vid = row.id?.videoId;
+    const snip = row.snippet;
+    if (!vid || !snip) continue;
+    const candTitle = snip.title || '';
+    const channel = snip.channelTitle || '';
+    if (!matchesTrackStrictly(candTitle, channel, title, artist)) continue;
 
-    // Filter out unrelated matches for GIF searches
-    if (wantGif && requiredTokens.length > 0) {
-      const lowerTitle = cleanTitle.toLowerCase();
-      const matched = requiredTokens.every((tok) => lowerTitle.includes(tok));
-      if (!matched) continue;
+    const rawThumb =
+      snip.thumbnails?.maxres?.url ||
+      snip.thumbnails?.standard?.url ||
+      snip.thumbnails?.high?.url ||
+      snip.thumbnails?.medium?.url ||
+      `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+
+    const cleanUrl = upgradeYouTubeArtworkUrl(rawThumb, 1280, false);
+    const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 480, false);
+    if (!isOfficialYouTubeImageUrl(cleanUrl) || seen.has(cleanUrl)) continue;
+    seen.add(cleanUrl);
+
+    items.push({
+      id: `yt_api_${vid}`,
+      url: cleanUrl,
+      thumbUrl: isOfficialYouTubeImageUrl(thumbUrl) ? thumbUrl : cleanUrl,
+      title: candTitle || title,
+      source: 'YouTube',
+      kind: 'artwork',
+    });
+    if (items.length >= 4) break;
+  }
+
+  return items;
+}
+
+// =========================================================================
+// 3. Official YouTube Music public endpoint (key-free square album covers & artist portraits)
+// =========================================================================
+
+interface YtMusicRun {
+  text?: string;
+}
+
+interface YtMusicThumb {
+  url?: string;
+  width?: number;
+  height?: number;
+}
+
+interface YtMusicNode {
+  musicCardShelfRenderer?: {
+    title?: { runs?: YtMusicRun[] };
+    subtitle?: { runs?: YtMusicRun[] };
+    thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: YtMusicThumb[] } } };
+  };
+  musicResponsiveListItemRenderer?: {
+    flexColumns?: Array<{
+      musicResponsiveListItemFlexColumnRenderer?: {
+        text?: { runs?: YtMusicRun[] };
+      };
+    }>;
+    thumbnail?: { musicThumbnailRenderer?: { thumbnail?: { thumbnails?: YtMusicThumb[] } } };
+  };
+  [key: string]: unknown;
+}
+
+function extractRunsText(runs?: YtMusicRun[]): string {
+  if (!Array.isArray(runs)) return '';
+  return runs.map((r) => r.text || '').join('').trim();
+}
+
+function isSquareGoogleArt(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === 'yt3.googleusercontent.com' || host === 'lh3.googleusercontent.com' || host === 'yt3.ggpht.com';
+  } catch {
+    return false;
+  }
+}
+
+async function fetchYouTubeMusicOfficialMedia(
+  title: string,
+  artist: string
+): Promise<{ artwork: MediaArtItem[]; images: MediaArtItem[] }> {
+  const query = [artist, title].filter(Boolean).join(' ').trim();
+  if (!query) return { artwork: [], images: [] };
+
+  const data = await fetchJsonWithTimeout<YtMusicNode>(
+    'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20241201.01.00',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+        query,
+      }),
+    }
+  );
+  if (!data) return { artwork: [], images: [] };
+
+  const squareCovers: MediaArtItem[] = [];
+  const videoThumbs: MediaArtItem[] = [];
+  const artistPics: MediaArtItem[] = [];
+  const seen = new Set<string>();
+
+  const pushVideoThumb = (candTitle: string, channelOrSub: string, rawThumb: string, idx: number) => {
+    if (!matchesTrackStrictly(candTitle, channelOrSub, title, artist)) return;
+    // Prefer official / VEVO / Topic / artist-matching channels for video thumbnails
+    const cleanUrl = upgradeYouTubeArtworkUrl(rawThumb, 640, false);
+    const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 480, false);
+    if (!isOfficialYouTubeImageUrl(cleanUrl) || seen.has(cleanUrl)) return;
+    seen.add(cleanUrl);
+    videoThumbs.push({
+      id: `ytm_vid_${idx}_${videoThumbs.length}`,
+      url: cleanUrl,
+      thumbUrl: isOfficialYouTubeImageUrl(thumbUrl) ? thumbUrl : cleanUrl,
+      title: candTitle,
+      source: 'YouTube',
+      kind: 'artwork',
+    });
+  };
+
+  let visited = 0;
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object' || visited > 2500) return;
+    visited++;
+
+    if (Array.isArray(node)) {
+      for (const el of node) walk(el);
+      return;
     }
 
-    const fullUrl = sanitizeHttpsUrl(info.url);
-    if (!fullUrl || seen.has(fullUrl)) continue;
-    seen.add(fullUrl);
-    const thumbUrl = isGif ? fullUrl : sanitizeHttpsUrl(info.thumburl) || fullUrl;
+    const obj = node as YtMusicNode;
 
-    items.push({
-      id: `wm_${page.pageid || items.length}`,
-      url: fullUrl,
-      thumbUrl,
-      title: cleanTitle || (isGif ? 'GIF' : 'Photo'),
-      source: 'Wikimedia',
-      kind: isGif ? 'gif' : 'photo',
-      width: info.width,
-      height: info.height,
-    });
-    if (items.length >= 6) break;
-  }
-  return items;
-}
+    if (obj.musicCardShelfRenderer) {
+      const m = obj.musicCardShelfRenderer;
+      const candTitle = extractRunsText(m.title?.runs);
+      const subtitle = extractRunsText(m.subtitle?.runs);
+      const thumbs = m.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+      const rawThumb = thumbs[thumbs.length - 1]?.url || '';
+      if (candTitle && rawThumb) {
+        if (/^song\b/i.test(subtitle) && isSquareGoogleArt(rawThumb)) {
+          const metaArtist = subtitle.replace(/^song\s*[•·-]\s*/i, '').trim();
+          if (matchesTrackStrictly(candTitle, metaArtist, title, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, false);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, false);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              squareCovers.push({
+                id: `ytm_card_song_${squareCovers.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: [candTitle, metaArtist].filter(Boolean).join(' — '),
+                source: 'YouTube',
+                kind: 'artwork',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (/^album\b|^single\b|^ep\b/i.test(subtitle) && isSquareGoogleArt(rawThumb)) {
+          const metaArtist = subtitle.replace(/^(album|single|ep)\s*[•·-]\s*/i, '').trim();
+          if (matchesArtistStrictly(metaArtist, artist) && matchesTrackStrictly(candTitle, metaArtist, title, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, false);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, false);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              squareCovers.push({
+                id: `ytm_card_alb_${squareCovers.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: [candTitle, metaArtist].filter(Boolean).join(' — '),
+                source: 'YouTube',
+                kind: 'artwork',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (/^artist\b/i.test(subtitle) && isSquareGoogleArt(rawThumb) && artist) {
+          if (matchesArtistStrictly(candTitle, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, true);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, true);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              artistPics.push({
+                id: `ytm_card_art_${artistPics.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: candTitle,
+                source: 'YouTube',
+                kind: 'artist',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (/official|video/i.test(subtitle + ' ' + candTitle) && !isSquareGoogleArt(rawThumb)) {
+          pushVideoThumb(candTitle, subtitle, rawThumb, visited);
+        }
+      }
+    }
 
-interface GiphyResponse {
-  data?: Array<{
-    id?: string;
-    title?: string;
-    images?: {
-      original?: { url?: string; width?: string; height?: string };
-      fixed_width?: { url?: string; width?: string; height?: string };
-      downsized?: { url?: string; width?: string; height?: string };
-    };
-  }>;
-}
+    if (obj.musicResponsiveListItemRenderer) {
+      const m = obj.musicResponsiveListItemRenderer;
+      const cols = (m.flexColumns || []).map((c) =>
+        extractRunsText(c.musicResponsiveListItemFlexColumnRenderer?.text?.runs)
+      );
+      const candTitle = cols[0] || '';
+      const metaLine = cols[1] || '';
+      const thumbs = m.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+      const rawThumb = thumbs[thumbs.length - 1]?.url || '';
 
-async function fetchOptionalGiphyGifs(query: string): Promise<MediaArtItem[]> {
-  const apiKey = (process.env.GIPHY_API_KEY || '').trim();
-  if (!apiKey || !query) return [];
-  const params = new URLSearchParams({
-    api_key: apiKey,
-    q: query,
-    limit: '8',
-    rating: 'pg-13',
-    lang: 'en',
-  });
-  const data = await fetchJsonWithTimeout<GiphyResponse>(
-    `https://api.giphy.com/v1/gifs/search?${params.toString()}`
-  );
-  if (!data?.data?.length) return [];
+      if (candTitle && rawThumb) {
+        if (/^song\b/i.test(metaLine) && isSquareGoogleArt(rawThumb)) {
+          const metaArtist = metaLine.replace(/^song\s*[•·-]\s*/i, '').trim();
+          if (matchesTrackStrictly(candTitle, metaArtist, title, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, false);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, false);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              squareCovers.push({
+                id: `ytm_song_${squareCovers.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: [candTitle, metaArtist].filter(Boolean).join(' — '),
+                source: 'YouTube',
+                kind: 'artwork',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (/^artist\b/i.test(metaLine) && isSquareGoogleArt(rawThumb) && artist) {
+          if (matchesArtistStrictly(candTitle, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, true);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, true);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              artistPics.push({
+                id: `ytm_art_${artistPics.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: candTitle,
+                source: 'YouTube',
+                kind: 'artist',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (/^album\b|^single\b|^ep\b/i.test(metaLine) && isSquareGoogleArt(rawThumb)) {
+          const metaArtist = metaLine.replace(/^(album|single|ep)\s*[•·-]\s*/i, '').trim();
+          if (matchesTrackStrictly(candTitle, metaArtist, title, artist)) {
+            const fullUrl = upgradeYouTubeArtworkUrl(rawThumb, 1000, false);
+            const thumbUrl = upgradeYouTubeArtworkUrl(rawThumb, 400, false);
+            if (isOfficialYouTubeImageUrl(fullUrl) && !seen.has(fullUrl)) {
+              seen.add(fullUrl);
+              squareCovers.push({
+                id: `ytm_alb_${squareCovers.length}`,
+                url: fullUrl,
+                thumbUrl,
+                title: [candTitle, metaArtist].filter(Boolean).join(' — '),
+                source: 'YouTube',
+                kind: 'artwork',
+                width: 1000,
+                height: 1000,
+              });
+            }
+          }
+        } else if (
+          /official\s*(music\s*)?(video|audio|lyric|visualizer)|vevo|topic/i.test(
+            `${candTitle} ${metaLine}`
+          ) &&
+          !isSquareGoogleArt(rawThumb)
+        ) {
+          pushVideoThumb(candTitle, metaLine, rawThumb, visited);
+        }
+      }
+    }
 
-  const items: MediaArtItem[] = [];
-  const seen = new Set<string>();
-  for (const g of data.data) {
-    const full = sanitizeHttpsUrl(g.images?.downsized?.url || g.images?.original?.url);
-    const thumb = sanitizeHttpsUrl(g.images?.fixed_width?.url) || full;
-    if (!full || !thumb || seen.has(full)) continue;
-    seen.add(full);
-    items.push({
-      id: `giphy_${g.id || items.length}`,
-      url: full,
-      thumbUrl: thumb,
-      title: (g.title || 'GIF').trim().slice(0, 80),
-      source: 'GIPHY',
-      kind: 'gif',
-      width: Number(g.images?.downsized?.width || g.images?.original?.width) || undefined,
-      height: Number(g.images?.downsized?.height || g.images?.original?.height) || undefined,
-    });
-    if (items.length >= 6) break;
-  }
-  return items;
-}
+    for (const v of Object.values(obj)) {
+      walk(v);
+    }
+  };
 
-interface TenorResponse {
-  results?: Array<{
-    id?: string;
-    title?: string;
-    content_description?: string;
-    media_formats?: {
-      gif?: { url?: string; dims?: number[] };
-      tinygif?: { url?: string; dims?: number[] };
-      mediumgif?: { url?: string; dims?: number[] };
-    };
-  }>;
-}
+  walk(data);
 
-async function fetchOptionalTenorGifs(query: string): Promise<MediaArtItem[]> {
-  const apiKey = (process.env.TENOR_API_KEY || '').trim();
-  if (!apiKey || !query) return [];
-  const params = new URLSearchParams({
-    key: apiKey,
-    q: query,
-    limit: '8',
-    media_filter: 'gif,mediumgif,tinygif',
-    contentfilter: 'medium',
-  });
-  const data = await fetchJsonWithTimeout<TenorResponse>(
-    `https://tenor.googleapis.com/v2/search?${params.toString()}`
-  );
-  if (!data?.results?.length) return [];
-
-  const items: MediaArtItem[] = [];
-  const seen = new Set<string>();
-  for (const g of data.results) {
-    const full = sanitizeHttpsUrl(
-      g.media_formats?.mediumgif?.url || g.media_formats?.gif?.url
-    );
-    const thumb = sanitizeHttpsUrl(g.media_formats?.tinygif?.url) || full;
-    if (!full || !thumb || seen.has(full)) continue;
-    seen.add(full);
-    const dims = g.media_formats?.mediumgif?.dims || g.media_formats?.gif?.dims;
-    items.push({
-      id: `tenor_${g.id || items.length}`,
-      url: full,
-      thumbUrl: thumb,
-      title: (g.title || g.content_description || 'GIF').trim().slice(0, 80),
-      source: 'Tenor',
-      kind: 'gif',
-      width: Array.isArray(dims) ? dims[0] : undefined,
-      height: Array.isArray(dims) ? dims[1] : undefined,
-    });
-    if (items.length >= 6) break;
-  }
-  return items;
+  return {
+    artwork: [...squareCovers.slice(0, 6), ...videoThumbs.slice(0, 3)],
+    images: artistPics.slice(0, 4),
+  };
 }
 
 /**
- * Fetches song artwork, artist photos, GIFs, and looping music-video clips from public internet sources.
+ * Fetches official song cover artwork and artist pictures strictly from Spotify and YouTube / YouTube Music.
+ * Never returns unrelated images, Wikimedia files, GIFs, or third-party sites.
  * Never calls Gemini.
  */
 export async function fetchMediaArtPayload(input: Record<string, unknown>): Promise<{
@@ -429,45 +806,39 @@ export async function fetchMediaArtPayload(input: Record<string, unknown>): Prom
     return { status: 400, body: { error: 'Track title or artist is required.' } };
   }
 
-  const gifQuery = [artist, title].filter(Boolean).join(' ').trim() || query;
-  const artistQuery = artist;
-
-  const [itunesArt, itunesVideos, deezerData, wikiPhotos, wikiGifs, giphyGifs, tenorGifs] =
-    await Promise.all([
-      fetchItunesArtwork(query),
-      fetchItunesMusicVideos(query, artist),
-      fetchDeezerArt(query),
-      artistQuery ? fetchWikimediaMedia(artistQuery, false) : Promise.resolve([]),
-      artistQuery ? fetchWikimediaMedia(artistQuery, true) : Promise.resolve([]),
-      fetchOptionalGiphyGifs(gifQuery),
-      fetchOptionalTenorGifs(gifQuery),
-    ]);
+  const [spotifyData, ytMusicData, ytApiArt] = await Promise.all([
+    fetchSpotifyOfficialMedia(title, artist),
+    fetchYouTubeMusicOfficialMedia(title, artist),
+    fetchYouTubeDataApiArtwork(title, artist),
+  ]);
 
   const dedupe = (items: MediaArtItem[]): MediaArtItem[] => {
     const seen = new Set<string>();
     const out: MediaArtItem[] = [];
     for (const item of items) {
       if (seen.has(item.url)) continue;
+      const allowed =
+        item.source === 'Spotify'
+          ? isOfficialSpotifyImageUrl(item.url)
+          : isOfficialYouTubeImageUrl(item.url);
+      if (!allowed) continue;
       seen.add(item.url);
       out.push(item);
     }
     return out;
   };
 
-  const artwork = dedupe([...itunesArt, ...deezerData.artwork]);
-  const images = dedupe([...deezerData.artists, ...wikiPhotos]);
-  const gifs = dedupe([...giphyGifs, ...tenorGifs, ...itunesVideos, ...wikiGifs]);
-
-  const sources = Array.from(
-    new Set([...artwork, ...images, ...gifs].map((item) => item.source))
-  );
+  // Prioritize official square album covers (Spotify -> YouTube Music -> YouTube Data API thumbnails)
+  const artwork = dedupe([...spotifyData.artwork, ...ytMusicData.artwork, ...ytApiArt]);
+  const images = dedupe([...spotifyData.images, ...ytMusicData.images]);
+  const sources = Array.from(new Set([...artwork, ...images].map((item) => item.source)));
 
   return {
     status: 200,
     body: {
       artwork,
       images,
-      gifs,
+      gifs: [],
       sources,
       query,
     },
