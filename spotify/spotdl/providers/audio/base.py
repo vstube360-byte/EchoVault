@@ -33,7 +33,8 @@ class AudioProviderError(Exception):
 
 class YTDLLogger:
     """
-    Custom YT-dlp logger.
+    Custom YT-dlp logger that forwards diagnostics to Python logging so exact
+    yt-dlp errors and warnings appear in server logs (e.g. Render).
     """
 
     def debug(self, msg):
@@ -41,14 +42,16 @@ class YTDLLogger:
         YTDL uses this to print debug messages.
         """
 
-        pass  # pylint: disable=W0107
+        if isinstance(msg, str) and msg.strip():
+            logger.debug("[yt-dlp] %s", msg)
 
     def warning(self, msg):
         """
         YTDL uses this to print warnings.
         """
 
-        pass  # pylint: disable=W0107
+        if isinstance(msg, str) and msg.strip():
+            logger.warning("[yt-dlp] %s", msg)
 
     def error(self, msg):
         """
@@ -58,9 +61,10 @@ class YTDLLogger:
         # yt-dlp routes deprecation notices (e.g. old Python versions) through
         # the error channel; they are not download failures
         if "Deprecated Feature" in msg:
-            logger.debug(msg)
+            logger.debug("[yt-dlp] %s", msg)
             return
 
+        logger.error("[yt-dlp] %s", msg)
         raise AudioProviderError(msg)
 
 
@@ -405,8 +409,8 @@ class AudioProvider:
             if download:
                 warn_if_deno_missing()
 
-            logger.debug(exception)
-            raise AudioProviderError(f"YT-DLP download error - {url}") from exception
+            logger.error("yt-dlp error for %s: %s", url, exception)
+            raise AudioProviderError(f"YT-DLP download error - {url}: {exception}") from exception
 
         raise AudioProviderError(f"No metadata found for the provided url {url}")
 

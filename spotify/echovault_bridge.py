@@ -42,6 +42,9 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger("echovault_bridge")
+# Ensure yt-dlp diagnostics logged through spotDL's YTDLLogger reach Render stderr logs.
+logging.getLogger("spotdl.providers.audio.base").setLevel(logging.DEBUG)
+logging.getLogger("spotdl.download.downloader").setLevel(logging.INFO)
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Query
@@ -81,6 +84,26 @@ _LRC_TIME_RE = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]")
 def _check_auth(x_ev_token: Optional[str]) -> None:
     if BRIDGE_TOKEN and x_ev_token != BRIDGE_TOKEN:
         raise HTTPException(status_code=401, detail="Unauthorized bridge request")
+
+
+def _resolve_cookie_file() -> Optional[str]:
+    candidates = [
+        (os.environ.get("YTDLP_COOKIES_PATH") or "").strip(),
+        "/etc/secrets/cookies.txt",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def _resolve_yt_dlp_args(for_youtube: bool = True) -> str:
+    custom = (os.environ.get("YTDLP_ARGS") or "").strip()
+    if custom:
+        return custom
+    if for_youtube:
+        return '--verbose --extractor-args "youtube:player_client=android,web_embedded"'
+    return "--verbose"
 
 
 def _resolve_ffmpeg_binary() -> Optional[str]:
@@ -293,11 +316,13 @@ def health():
     # Intentionally unauthenticated so Render / load-balancer health checks pass.
     ffmpeg_path = _resolve_ffmpeg_binary()
     deno_path = _resolve_deno_binary()
+    cookie_file = _resolve_cookie_file()
     return {
         "ok": True,
         "version": SPOTDL_VERSION,
         "ffmpeg": bool(ffmpeg_path),
         "deno": bool(deno_path),
+        "cookiesConfigured": bool(cookie_file),
         "spotifyInitialized": _spotify_initialized,
         "officialSpotifyApi": bool(OFFICIAL_SPOTIFY_CLIENT_ID and OFFICIAL_SPOTIFY_CLIENT_SECRET),
     }
@@ -630,31 +655,87 @@ async def download_track(
         )
 
     temp_dir = tempfile.mkdtemp(prefix="ev_spotdl_")
+    cookie_file = _resolve_cookie_file()
+    yt_dlp_args_yt = _resolve_yt_dlp_args(for_youtube=True)
+    yt_dlp_args_sc = _resolve_yt_dlp_args(for_youtube=False)
+    logger.info(
+        "Download request: title=%r artist=%r cookies=%s yt_dlp_args=%r",
+        body.title,
+        body.artist,
+        cookie_file or "none",
+        yt_dlp_args_yt,
+    )
+
     try:
         song = await asyncio.to_thread(_build_song_for_download, body)
 
-        async with _download_semaphore:
-            settings: Dict[str, Any] = {
-                "audio_providers": ["youtube-music", "youtube"],
-                "lyrics_providers": ["synced", "musixmatch", "azlyrics"] if body.includeLyrics else [],
-                "format": fmt,
-                "bitrate": "auto",
-                "output": os.path.join(temp_dir, "{artists} - {title}.{output-ext}"),
-                "ffmpeg": ffmpeg_path,
-                "simple_tui": True,
-                "overwrite": "force",
-                "threads": 1,
-                "print_errors": False,
-                "scan_for_songs": False,
-                "generate_lrc": False,
-                "skip_album_art": False,
+        base_settings: Dict[str, Any] = {
+            "lyrics_providers": ["synced", "musixmatch", "azlyrics"] if body.includeLyrics else [],
+            "format": fmt,
+            "bitrate": "auto",
+            "output": os.path.join(temp_dir, "{artists} - {title}.{output-ext}"),
+            "ffmpeg": ffmpeg_path,
+            "simple_tui": True,
+            "overwrite": "force",
+            "threads": 1,
+            "print_errors": True,
+            "scan_for_songs": False,
+            "generate_lrc": False,
+            "skip_album_art": False,
+            **({"cookie_file": cookie_file} if cookie_file else {}),
+        }
+
+        async def _attempt_download(
+            providers: List[str],
+            candidate_song: Song,
+            yt_dlp_args: str,
+        ) -> tuple[Song, Optional[Path], List[str]]:
+            attempt_settings: Dict[str, Any] = {
+                **base_settings,
+                "audio_providers": providers,
+                "yt_dlp_args": yt_dlp_args,
             }
-            downloader = Downloader(settings=settings, loop=asyncio.get_running_loop())
-            downloaded_song, file_path = await downloader.pool_download(song)
+            dl = Downloader(settings=attempt_settings, loop=asyncio.get_running_loop())
+            dl_song, dl_path = await dl.pool_download(candidate_song)
+            errs = list(getattr(dl, "errors", None) or [])
+            return dl_song, dl_path, errs
+
+        async with _download_semaphore:
+            # Attempt 1: YouTube Music / YouTube with fallback player clients & optional cookies
+            downloaded_song, file_path, yt_errors = await _attempt_download(
+                ["youtube-music", "youtube"],
+                song,
+                yt_dlp_args_yt,
+            )
+
+            sc_errors: List[str] = []
+            # Attempt 2: Explicit SoundCloud fallback when YouTube Music fails
+            if file_path is None or not Path(file_path).exists():
+                yt_reason = yt_errors[-1] if yt_errors else "unknown YouTube Music error"
+                logger.warning(
+                    "YouTube Music download failed for %r (%s); retrying via SoundCloud fallback...",
+                    song.name,
+                    yt_reason,
+                )
+                sc_song = Song.from_dict({**song.json, "download_url": None})
+                try:
+                    downloaded_song, file_path, sc_errors = await _attempt_download(
+                        ["soundcloud"],
+                        sc_song,
+                        yt_dlp_args_sc,
+                    )
+                except Exception as sc_exc:
+                    logger.warning("SoundCloud fallback raised for %r: %s", song.name, sc_exc)
+                    sc_errors = [str(sc_exc)]
 
         if file_path is None or not Path(file_path).exists():
-            errors = getattr(downloader, "errors", None) or []
-            detail = errors[-1] if errors else f"Could not download '{song.name}'."
+            parts = []
+            if yt_errors:
+                parts.append(f"YouTube Music: {yt_errors[-1]}")
+            if sc_errors:
+                parts.append(f"SoundCloud: {sc_errors[-1]}")
+            detail = " | ".join(parts) if parts else f"Could not download '{song.name}'."
+            logger.error("All audio providers failed for %r: %s", song.name, detail)
             raise HTTPException(status_code=502, detail=detail)
 
         resolved_path = Path(file_path)
