@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: echovault-spotdl-bridge
+    runtime: docker
+    rootDir: spotify
+    dockerfilePath: ./Dockerfile.bridge
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: EV_BRIDGE_TOKEN
+        generateValue: true
+      - key: PYTHONIOENCODING
+        value: utf-8

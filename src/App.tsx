@@ -47,6 +47,7 @@ import { useLyricsSync } from './hooks/useLyricsSync';
 import { useArtworkQueue } from './hooks/useArtworkQueue';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePlaybackExtras } from './hooks/usePlaybackExtras';
+import { useSpotifySearch } from './hooks/useSpotifySearch';
 import {
   readSavedSession,
   SavedSession,
@@ -375,6 +376,17 @@ export default function App() {
     tracksRef,
     lyricsMapRef,
     isMountedRef,
+    setQueue,
+    setCurrentIndex,
+    refreshLibraryFromDb,
+    showToast,
+  });
+
+  // Spotify & YouTube Music search/resolve/download via local or remote spotDL bridge
+  const spotifySearch = useSpotifySearch({
+    searchQuery,
+    isOnline,
+    currentTrack,
     setQueue,
     setCurrentIndex,
     refreshLibraryFromDb,
@@ -1464,6 +1476,7 @@ export default function App() {
     const zipFiles = files.filter(
       (f) => /\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed'
     );
+    const spotdlFiles = files.filter((f) => /\.spotdl$/i.test(f.name));
     const audioFiles = files.filter(
       (f) => f.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|opus|webm)$/i.test(f.name)
     );
@@ -1471,6 +1484,9 @@ export default function App() {
 
     for (const zf of zipFiles) {
       await handleImportZipFile(zf);
+    }
+    for (const sf of spotdlFiles) {
+      await spotifySearch.importSpotdlFile(sf);
     }
     if (audioFiles.length > 0) await handleImportAudioFiles(audioFiles);
     if (lyricFiles.length > 0) await handleBatchImportLyricFiles(lyricFiles);
@@ -1799,6 +1815,7 @@ export default function App() {
                           void handleDeleteAllLyrics();
                         }}
                         onTriggerImportAudio={() => audioInputRef.current?.click()}
+                        spotifySearch={spotifySearch}
                       />
                     )}
                   </motion.div>

@@ -1,0 +1,39 @@
+FROM python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=utf-8 \
+    PIP_NO_CACHE_DIR=1
+
+# System dependencies: ffmpeg for audio conversion, curl+unzip for deno install
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    unzip \
+    ffmpeg \
+    libffi-dev \
+    zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Deno (required by yt-dlp for YouTube JS challenge solving)
+RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh && \
+    deno --version
+
+WORKDIR /app
+
+# Install spotDL dependencies from pyproject.toml + latest yt-dlp / yt-dlp-ejs
+COPY pyproject.toml uv.lock README.md ./
+COPY spotdl ./spotdl
+COPY echovault_bridge.py ./echovault_bridge.py
+
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir . && \
+    pip install --no-cache-dir --upgrade "yt-dlp>=2026.12.12" "yt-dlp-ejs>=0.9.0"
+
+# Render injects PORT automatically (default 10000)
+ENV PORT=10000 \
+    EV_BRIDGE_HOST=0.0.0.0
+
+EXPOSE 10000
+
+CMD ["python", "echovault_bridge.py"]

@@ -16,6 +16,21 @@
     },
     "api/media/art.ts": {
       "maxDuration": 30
+    },
+    "api/spotify/status.ts": {
+      "maxDuration": 30
+    },
+    "api/spotify/search.ts": {
+      "maxDuration": 30
+    },
+    "api/spotify/resolve.ts": {
+      "maxDuration": 45
+    },
+    "api/spotify/download.ts": {
+      "maxDuration": 60
+    },
+    "api/spotify/lyrics.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [

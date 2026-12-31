@@ -1,4 +1,5 @@
 import zlib from 'node:zlib';
+import { spotdlFetchLyrics } from './spotdlBridge.js';
 
 const LRCLIB_HEADERS = {
   'User-Agent': 'EchoVault/1.0 (https://github.com/vstube360-byte/EchoVault)',
@@ -1600,6 +1601,37 @@ export async function fetchOnlineLyricsPayload(input: {
     !winning ||
     (!winning.wordSyncedLyrics && !winning.syncedLyrics && !winning.plainLyrics)
   ) {
+    // Fallback to local spotDL lyrics providers (syncedlyrics / MusixMatch / AZLyrics / Genius) when available.
+    if (!strictSingleSource && !lookupState.instrumental) {
+      const spotdlRes = await spotdlFetchLyrics(
+        recognized.title || parsed.title,
+        recognized.artist && recognized.artist !== 'Unknown Artist' ? recognized.artist : parsed.artist,
+        recognized.album,
+        recognized.duration
+      );
+      if (spotdlRes.found && spotdlRes.lyrics) {
+        const isSynced = Boolean(spotdlRes.synced);
+        const providerLabel = spotdlRes.source
+          ? `spotDL (${spotdlRes.source})`
+          : 'spotDL';
+        return {
+          status: 200,
+          body: {
+            found: true,
+            source: providerLabel,
+            sourceId: validPreferred,
+            triedSources,
+            syncMode: isSynced ? 'line' : 'plain',
+            wordSyncedLyrics: null,
+            syncedLyrics: isSynced ? spotdlRes.lyrics : null,
+            plainLyrics: isSynced ? null : spotdlRes.lyrics,
+            instrumental: false,
+            recognized,
+          },
+        };
+      }
+    }
+
     const rateLimitedSources = Array.from(tracker.rateLimitedSources);
     return {
       status: 200,

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowUpDown, Loader2, Play, Shuffle, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Check, Download, Loader2, Play, Shuffle, Sparkles, Trash2 } from 'lucide-react';
 import {
   LyricRecord,
   NavSection,
@@ -9,6 +9,7 @@ import {
   SortKey,
   TrackRecord,
 } from '../types/music';
+import type { SpotifySearchState } from '../hooks/useSpotifySearch';
 import { formatBytes, formatTime } from '../utils/audioMetadata';
 import { ArtworkTile } from './ArtworkTile';
 import { AlbumGroup, ArtistGroup } from './library/libraryTypes';
@@ -65,6 +66,7 @@ interface LibraryViewsProps {
   onEmptyRecycleBin: () => void;
   onDeleteAllLyrics: () => void;
   onTriggerImportAudio: () => void;
+  spotifySearch?: SpotifySearchState;
 }
 
 const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
@@ -123,6 +125,7 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
   onEmptyRecycleBin,
   onDeleteAllLyrics,
   onTriggerImportAudio,
+  spotifySearch,
 }) => {
   const [confirmRemoveAllLyrics, setConfirmRemoveAllLyrics] = useState(false);
 
@@ -505,12 +508,168 @@ export const LibraryViews: React.FC<LibraryViewsProps> = React.memo(({
         )}
       </div>
 
-      {renderTrackList(filteredAndSortedTracks, {
-        emptyHeading: searchQuery
-          ? `No results for "${searchQuery}"`
-          : 'Your offline vault is empty',
-        emptySub: 'Import audio files to build your library.',
-      })}
+      {!(
+        spotifySearch?.isUrlQuery &&
+        filteredAndSortedTracks.length === 0 &&
+        (spotifySearch.isLoading || spotifySearch.results.length > 0 || Boolean(spotifySearch.error))
+      ) &&
+        renderTrackList(filteredAndSortedTracks, {
+          emptyHeading: searchQuery
+            ? `No results for "${searchQuery}"`
+            : 'Your offline vault is empty',
+          emptySub: 'Import audio files to build your library.',
+        })}
+
+      {searchQuery.trim().length > 0 &&
+        isOnline &&
+        spotifySearch &&
+        spotifySearch.available &&
+        (spotifySearch.isLoading || spotifySearch.results.length > 0 || Boolean(spotifySearch.error)) && (
+          <div className="space-y-3 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-display text-lg font-semibold tracking-tight text-ev-text truncate">
+                  {spotifySearch.resolvedTitle
+                    ? spotifySearch.resolvedTitle
+                    : spotifySearch.source === 'ytmusic'
+                      ? 'YouTube Music'
+                      : 'Spotify & YouTube Music'}
+                </h3>
+                <p className="mt-0.5 text-xs text-ev-muted tabular-nums">
+                  {spotifySearch.isLoading
+                    ? spotifySearch.isUrlQuery
+                      ? 'Resolving link...'
+                      : 'Searching...'
+                    : spotifySearch.error
+                      ? spotifySearch.error
+                      : `${spotifySearch.results.length} ${
+                          spotifySearch.results.length === 1 ? 'track' : 'tracks'
+                        } · Download to offline vault`}
+                </p>
+              </div>
+
+              {spotifySearch.results.length > 1 &&
+                spotifySearch.resolvedKind &&
+                spotifySearch.resolvedKind !== 'search' && (
+                  <button
+                    type="button"
+                    disabled={spotifySearch.isDownloadingAll}
+                    onClick={() => {
+                      void spotifySearch.downloadAll(spotifySearch.results);
+                    }}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-ev-accent px-3.5 py-1.5 text-xs font-semibold text-ev-on-accent transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {spotifySearch.isDownloadingAll ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {spotifySearch.isDownloadingAll ? 'Downloading...' : 'Download All'}
+                    </span>
+                  </button>
+                )}
+            </div>
+
+            {spotifySearch.isLoading && spotifySearch.results.length === 0 ? (
+              <div className="flex items-center justify-center rounded-2xl border border-ev-border bg-ev-surface px-6 py-10 text-sm text-ev-muted">
+                <Loader2 className="mr-2.5 h-4 w-4 animate-spin text-ev-accent" />
+                <span>
+                  {spotifySearch.isUrlQuery
+                    ? 'Loading Spotify / YouTube Music link...'
+                    : 'Searching Spotify & YouTube Music...'}
+                </span>
+              </div>
+            ) : spotifySearch.results.length > 0 ? (
+              <div className="divide-y divide-ev-border rounded-2xl border border-ev-border bg-ev-surface transition-colors duration-200">
+                {spotifySearch.results.map((item, idx) => {
+                  const dlState = spotifySearch.downloadStates[item.id] ?? 'idle';
+                  const isDownloading = dlState === 'downloading';
+                  const isDone = dlState === 'done';
+                  return (
+                    <div
+                      key={item.id}
+                      className="ev-track-row flex min-h-[68px] items-center gap-3.5 px-4 py-2.5 transition-colors first:rounded-t-2xl last:rounded-b-2xl hover:bg-ev-hover"
+                    >
+                      <div className="hidden w-7 shrink-0 items-center justify-center sm:flex">
+                        <span className="font-mono-tabular text-xs text-ev-muted">
+                          {(idx + 1).toString().padStart(2, '0')}
+                        </span>
+                      </div>
+
+                      <ArtworkTile
+                        src={item.coverUrl || undefined}
+                        alt={`${item.album} cover art`}
+                        dominantColor="#4E7BFF"
+                        iconSize="sm"
+                        className="h-12 w-12 shrink-0 rounded-xl shadow-sm"
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[15px] font-medium text-ev-text">
+                          {item.title}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-ev-muted">
+                          <span className="truncate max-w-[180px]">{item.artist}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="hidden truncate max-w-[180px] sm:inline">{item.album}</span>
+                          <span className="hidden sm:inline" aria-hidden="true">·</span>
+                          <span className="text-ev-accent">
+                            {item.source === 'ytmusic' ? 'YouTube Music' : 'Spotify'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {item.duration > 0 && (
+                          <span className="font-mono-tabular mr-2 hidden text-xs text-ev-muted md:inline">
+                            {formatTime(item.duration)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => {
+                            void spotifySearch.downloadTrack(item);
+                          }}
+                          className={`flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
+                            isDone
+                              ? 'text-ev-accent'
+                              : dlState === 'error'
+                                ? 'text-red-400 hover:bg-ev-hover'
+                                : 'text-ev-muted hover:bg-ev-hover hover:text-ev-accent'
+                          }`}
+                          aria-label={
+                            isDone
+                              ? `Saved ${item.title}`
+                              : isDownloading
+                                ? `Downloading ${item.title}`
+                                : `Download ${item.title} to offline vault`
+                          }
+                          title={
+                            isDone
+                              ? 'Saved to offline vault'
+                              : dlState === 'error'
+                                ? 'Download failed — click to retry'
+                                : 'Download to offline vault'
+                          }
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="h-4 w-4 animate-spin text-ev-accent" />
+                          ) : isDone ? (
+                            <Check className="h-4 w-4 text-ev-accent" />
+                          ) : (
+                            <Download className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        )}
     </div>
   );
 });
