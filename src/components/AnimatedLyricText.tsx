@@ -243,10 +243,28 @@ export function resolveActiveLyricState(
   }
 
   let activeLineIndex = -1;
+  let bestStart = -Infinity;
+  let maxEnd = 0;
   for (let i = 0; i < lyric.lines.length; i++) {
     const line = lyric.lines[i];
-    if (line.startTime >= 0 && effectiveTime >= line.startTime) {
-      activeLineIndex = i;
+    if (Number.isFinite(line.startTime) && line.startTime >= 0 && effectiveTime >= line.startTime) {
+      if (line.startTime >= bestStart) {
+        bestStart = line.startTime;
+        activeLineIndex = i;
+      }
+      const mainWords = line.words && line.words.length > 0 ? line.words : null;
+      const bgWords =
+        line.backgroundWords && line.backgroundWords.length > 0 ? line.backgroundWords : null;
+      const mainEnd = mainWords ? mainWords[mainWords.length - 1].endTime : line.endTime;
+      const bgEnd =
+        line.backgroundEndTime ?? (bgWords ? bgWords[bgWords.length - 1].endTime : line.endTime);
+      const effectiveLineEnd = Math.max(
+        Number.isFinite(line.endTime) ? line.endTime : 0,
+        Number.isFinite(mainEnd) ? mainEnd : 0,
+        Number.isFinite(bgEnd) ? bgEnd : 0,
+        line.startTime + 0.3
+      );
+      if (effectiveLineEnd > maxEnd) maxEnd = effectiveLineEnd;
     }
   }
 
@@ -260,12 +278,11 @@ export function resolveActiveLyricState(
       interludeProgress = Math.min(1, Math.max(0, effectiveTime / firstStart));
     }
   } else if (activeLineIndex < lyric.lines.length - 1) {
-    const cur = lyric.lines[activeLineIndex];
     const next = lyric.lines[activeLineIndex + 1];
-    const gap = next.startTime - cur.endTime;
-    if (gap >= 2.2 && effectiveTime > cur.endTime + 0.15 && effectiveTime < next.startTime) {
+    const gap = next.startTime - maxEnd;
+    if (gap >= 2.2 && effectiveTime > maxEnd + 0.15 && effectiveTime < next.startTime) {
       isInterlude = true;
-      interludeProgress = Math.min(1, Math.max(0, (effectiveTime - cur.endTime) / gap));
+      interludeProgress = Math.min(1, Math.max(0, (effectiveTime - maxEnd) / gap));
     }
   }
 

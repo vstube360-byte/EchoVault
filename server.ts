@@ -14,6 +14,7 @@ import {
   runGeminiRenameBatch,
 } from './api/_lib/geminiTasks.js';
 import { fetchMediaArtPayload } from './api/_lib/mediaArt.js';
+import { searchYouTubeMusicCatalog } from './api/_lib/ytMusicSearch.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -129,6 +130,18 @@ async function startServer() {
     } catch (err) {
       console.error('Media art fetch error:', err);
       return res.status(500).json({ error: 'Failed to fetch song artwork and GIFs.' });
+    }
+  });
+
+  app.use('/api/music', lyricsRateLimit);
+
+  app.post('/api/music/search', async (req, res) => {
+    try {
+      const result = await searchYouTubeMusicCatalog((req.body ?? {}) as Record<string, unknown>);
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('YouTube Music search error:', err);
+      return res.status(500).json({ error: 'Failed to search YouTube Music.' });
     }
   });
 

@@ -349,7 +349,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
           </div>
         ) : (
           <div className="ev-scroll min-h-0 flex-1 space-y-3 overflow-y-auto touch-pan-y px-4 py-3.5">
-            {/* Hero Visual Card */}
+            {/* Hero Visual Card (always displays artwork/visual without being covered) */}
             <div className="relative overflow-hidden rounded-2xl border border-ev-border bg-ev-elevated shadow-lg">
               <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#12151C]">
                 {activeHero && !heroImgFailed ? (

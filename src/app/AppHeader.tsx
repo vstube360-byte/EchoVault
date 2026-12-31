@@ -46,8 +46,8 @@ export function AppHeader({
             type="search"
             value={searchQuery}
             onChange={(e) => onChangeSearch(e.target.value)}
-            placeholder="Search songs, albums, artists..."
-            aria-label="Search offline library"
+            placeholder="Search library & YouTube Music..."
+            aria-label="Search library and YouTube Music"
             className="min-h-[42px] w-full rounded-xl border border-ev-border bg-ev-surface pl-10 pr-9 text-sm text-ev-text placeholder:text-ev-muted/70 focus:border-ev-accent focus:outline-none"
           />
           {searchQuery && (

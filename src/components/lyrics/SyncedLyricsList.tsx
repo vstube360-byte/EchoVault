@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LyricLine, LyricRecord, LyricWord } from '../../types/music';
 import { getPlaybackTimeSnapshot, subscribePlaybackTime } from '../../utils/backgroundStore';
+import { getYouTubeTimeSnapshot, isYouTubePlaybackActive } from '../../utils/youtubePlayer';
 import {
   bindRenderedLinesToLyricsObject,
   ClearLyricsContentArrays,
@@ -527,7 +528,11 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     bindRenderedLinesToLyricsObject(lyric, lineMetaList, entryRefs.current, store);
     setBlurringLastLine(null, animState);
 
-    const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    const baseTime = isYouTubePlaybackActive()
+      ? getYouTubeTimeSnapshot()
+      : audioRef?.current
+        ? audioRef.current.currentTime
+        : getPlaybackTimeSnapshot();
     const posMs = getEffectiveTimeMs(baseTime);
     Lyrics.TimeSetter(posMs, store);
     const focusIdx = Lyrics.Animate(posMs, store, animState);
@@ -572,7 +577,11 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
     const animState = animatorStateRef.current!;
     const syncOnce = () => {
       if (performance.now() < activeManualScrollUntilRef.current) return;
-      const baseTime = audioRef?.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+      const baseTime = isYouTubePlaybackActive()
+        ? getYouTubeTimeSnapshot()
+        : audioRef?.current
+          ? audioRef.current.currentTime
+          : getPlaybackTimeSnapshot();
       mediaClockRef.current = { mediaTime: baseTime, perfNow: performance.now() };
       const posMs = getEffectiveTimeMs(baseTime);
       Lyrics.TimeSetter(posMs, store);
@@ -590,27 +599,34 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
   // Primary 60/120fps Spicy Lyrics rAF animation loop with smooth media-clock interpolation
   useEffect(() => {
-    if (!isPlaying || !audioRef?.current || isPlain) return;
+    if (!isPlaying || isPlain) return;
+    if (!isYouTubePlaybackActive() && !audioRef?.current) return;
     const store = lyricsStoreRef.current!;
     const animState = animatorStateRef.current!;
 
-    const initEl = audioRef.current;
+    const readInitial = () =>
+      isYouTubePlaybackActive()
+        ? getYouTubeTimeSnapshot()
+        : audioRef?.current
+          ? audioRef.current.currentTime
+          : getPlaybackTimeSnapshot();
     mediaClockRef.current = {
-      mediaTime: initEl.currentTime,
+      mediaTime: readInitial(),
       perfNow: performance.now(),
     };
 
     let rafId = 0;
     const tick = (now: number) => {
-      const el = audioRef.current;
-      if (el && now >= activeManualScrollUntilRef.current) {
-        const rawTime = el.currentTime;
+      const ytActive = isYouTubePlaybackActive();
+      const el = audioRef?.current;
+      if ((ytActive || el) && now >= activeManualScrollUntilRef.current) {
+        const rawTime = ytActive ? getYouTubeTimeSnapshot() : el!.currentTime;
         const clock = mediaClockRef.current;
         let smoothTime = rawTime;
         if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
           clock.mediaTime = rawTime;
           clock.perfNow = now;
-        } else if (!el.paused && !el.ended) {
+        } else if (!ytActive && el && !el.paused && !el.ended) {
           // Interpolate between coarse browser audio.currentTime ticks (up to 75ms)
           const extraSec = Math.min(0.075, Math.max(0, (now - clock.perfNow) / 1000)) * (el.playbackRate || 1);
           smoothTime = rawTime + extraSec;

@@ -73,6 +73,21 @@ import { RenameTrackModal } from './components/RenameTrackModal';
 import { LyricsVersionsModal } from './components/LyricsVersionsModal';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { PlaybackExtrasMenu } from './components/PlaybackExtrasMenu';
+import {
+  YouTubeMusicSearchResults,
+  type YouTubeMusicTrackResult,
+} from './components/YouTubeMusicSearchResults';
+import { YouTubeEmbedOverlay } from './components/YouTubeEmbedOverlay';
+import {
+  getYouTubeTimeSnapshot,
+  isYouTubePlaying,
+  pauseYouTubeVideo,
+  playYouTubeVideo,
+  seekYouTubeVideo,
+  setYouTubePlaybackActive,
+  setYouTubeVolume,
+  stopYouTubeVideo,
+} from './utils/youtubePlayer';
 import { formatTrackName } from './utils/trackNameFormatter';
 
 export default function App() {
@@ -437,10 +452,11 @@ export default function App() {
             : !userPausedRef.current;
 
         const payload: SavedSession = {
-          queueIds: queue.map((t) => t.id),
-          currentTrackId: currentTrack?.id ?? null,
-          currentTime: exactTime,
-          wasPlaying: playingState,
+          queueIds: queue.filter((t) => t.source !== 'youtube').map((t) => t.id),
+          currentTrackId:
+            currentTrack && currentTrack.source !== 'youtube' ? currentTrack.id : null,
+          currentTime: currentTrack?.source === 'youtube' ? 0 : exactTime,
+          wasPlaying: currentTrack?.source === 'youtube' ? false : playingState,
           volume,
           isMuted,
           shuffle,
@@ -495,6 +511,7 @@ export default function App() {
         persistSessionSnapshot();
         return;
       }
+      if (currentTrackRef.current?.source === 'youtube') return;
       const audio = audioRef.current;
       if (audio && audio.src) {
         const actuallyPlaying = !audio.paused && !audio.ended;
@@ -550,7 +567,7 @@ export default function App() {
 
     plannedNextIndexRef.current = nextIdx;
     const nextTrack = queue[nextIdx];
-    if (!nextTrack) {
+    if (!nextTrack || nextTrack.source === 'youtube') {
       releasePreloaded();
       return;
     }
@@ -576,17 +593,27 @@ export default function App() {
     };
   }, [queue, currentIndex, shuffle]);
 
-  // Smooth playback clock store sync
+  // Keep official YouTube player volume & mute state synced with the app slider
+  useEffect(() => {
+    setYouTubeVolume(volume, isMuted);
+  }, [volume, isMuted]);
+
+  // Smooth playback clock store sync (supports both local <audio> and official YouTube player)
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
     let lastEmit = 0;
     const tick = (now: number) => {
-      if (!document.hidden) {
-        const audio = audioRef.current;
-        if (audio && !audio.paused && Number.isFinite(audio.currentTime) && now - lastEmit >= 120) {
+      if (!document.hidden && now - lastEmit >= 120) {
+        if (currentTrackRef.current?.source === 'youtube') {
           lastEmit = now;
-          setPlaybackTimeStore(audio.currentTime);
+          setPlaybackTimeStore(getYouTubeTimeSnapshot());
+        } else {
+          const audio = audioRef.current;
+          if (audio && !audio.paused && Number.isFinite(audio.currentTime)) {
+            lastEmit = now;
+            setPlaybackTimeStore(audio.currentTime);
+          }
         }
       }
       rafId = requestAnimationFrame(tick);
@@ -603,6 +630,22 @@ export default function App() {
     let removeUnlockListeners: (() => void) | null = null;
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+
+    if (currentTrack.source === 'youtube') {
+      isTrackSwitchingRef.current = true;
+      if (!audio.paused) {
+        audio.pause();
+      }
+      loadedTrackIdRef.current = null;
+      isTrackSwitchingRef.current = false;
+      setYouTubePlaybackActive(true);
+      resetPlaybackTimeStore(0);
+      setDuration(currentTrack.duration || 0);
+      setYouTubeVolume(volume, isMuted);
+      return;
+    }
+
+    setYouTubePlaybackActive(false);
 
     if (loadedTrackIdRef.current === currentTrack.id && audio.src) {
       return;
@@ -806,6 +849,15 @@ export default function App() {
   }, [currentTrack?.id, isPlaying]);
 
   const handlePlayAction = useCallback(async () => {
+    if (currentTrack?.source === 'youtube') {
+      userPausedRef.current = false;
+      shouldAutoPlayRef.current = true;
+      playYouTubeVideo();
+      setIsPlaying(true);
+      setMediaSessionPlaybackState('playing');
+      return;
+    }
+
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -842,10 +894,16 @@ export default function App() {
   }, [currentTrack, activeTracks, duration, showToast, persistSessionSnapshot]);
 
   const handlePauseAction = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
     userPausedRef.current = true;
     shouldAutoPlayRef.current = false;
+    if (currentTrackRef.current?.source === 'youtube') {
+      pauseYouTubeVideo();
+      setIsPlaying(false);
+      setMediaSessionPlaybackState('paused');
+      return;
+    }
+    const audio = audioRef.current;
+    if (!audio) return;
     if (!audio.paused) {
       audio.pause();
     }
@@ -889,6 +947,15 @@ export default function App() {
   });
 
   const handleTogglePlay = useCallback(async () => {
+    if (currentTrack?.source === 'youtube') {
+      if (isYouTubePlaying()) {
+        handlePauseAction();
+      } else {
+        await handlePlayAction();
+      }
+      return;
+    }
+
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -913,6 +980,13 @@ export default function App() {
     shouldAutoPlayRef.current = true;
 
     if (queue.length === 1) {
+      if (currentTrackRef.current?.source === 'youtube') {
+        seekYouTubeVideo(0);
+        resetPlaybackTimeStore(0);
+        playYouTubeVideo();
+        setIsPlaying(true);
+        return;
+      }
       const audio = audioRef.current;
       if (audio) {
         ensurePlaybackAudioSession();
@@ -1005,6 +1079,18 @@ export default function App() {
   }, [queue, shuffle, currentIndex, dynamicPaletteRef, showLyricsInMediaPlayerRef]);
 
   const handlePrev = useCallback(() => {
+    if (currentTrackRef.current?.source === 'youtube') {
+      if (getYouTubeTimeSnapshot() > 3 || queue.length === 1) {
+        seekYouTubeVideo(0);
+        resetPlaybackTimeStore(0);
+        playYouTubeVideo();
+        return;
+      }
+      userPausedRef.current = false;
+      shouldAutoPlayRef.current = true;
+      setCurrentIndex(currentIndex > 0 ? currentIndex - 1 : queue.length - 1);
+      return;
+    }
     const audio = audioRef.current;
     if (audio && audio.currentTime > 3) {
       audio.currentTime = 0;
@@ -1031,6 +1117,14 @@ export default function App() {
 
   const handleSeek = useCallback(
     (time: number, fastSeek = false) => {
+      if (currentTrackRef.current?.source === 'youtube') {
+        const clamped = Math.max(0, Math.min(time, duration || time));
+        seekYouTubeVideo(clamped);
+        resetPlaybackTimeStore(clamped);
+        syncMediaSessionPositionState(duration, clamped, 1);
+        lastMediaPositionSyncRef.current = performance.now();
+        return;
+      }
       const audio = audioRef.current;
       if (!audio) return;
       const effectiveDuration =
@@ -1072,19 +1166,28 @@ export default function App() {
       persistSessionSnapshot({ currentTime: 0, wasPlaying: false });
       return;
     }
-    if (repeatMode === 'one' && audio) {
+    if (repeatMode === 'one') {
       userPausedRef.current = false;
-      ensurePlaybackAudioSession();
-      audio.currentTime = 0;
-      resetPlaybackTimeStore(0);
-      syncMediaSessionPositionState(
-        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration,
-        0,
-        audio.playbackRate || 1
-      );
-      lastMediaPositionSyncRef.current = performance.now();
-      audio.play().then(() => setIsPlaying(true)).catch(() => {});
-      return;
+      if (currentTrackRef.current?.source === 'youtube') {
+        seekYouTubeVideo(0);
+        resetPlaybackTimeStore(0);
+        playYouTubeVideo();
+        setIsPlaying(true);
+        return;
+      }
+      if (audio) {
+        ensurePlaybackAudioSession();
+        audio.currentTime = 0;
+        resetPlaybackTimeStore(0);
+        syncMediaSessionPositionState(
+          Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration,
+          0,
+          audio.playbackRate || 1
+        );
+        lastMediaPositionSyncRef.current = performance.now();
+        audio.play().then(() => setIsPlaying(true)).catch(() => {});
+        return;
+      }
     }
     if (repeatMode === 'off' && !shuffle && currentIndex >= queue.length - 1) {
       userPausedRef.current = true;
@@ -1701,6 +1804,61 @@ export default function App() {
                   </motion.div>
                 </AnimatePresence>
               )}
+
+              {activeSection !== 'trash' && activeSection !== 'storage' && (
+                <YouTubeMusicSearchResults
+                  query={searchQuery}
+                  libraryTracks={activeTracks}
+                  isOnline={isOnline}
+                  activeTrackId={
+                    currentTrack?.source === 'youtube' ? currentTrack.youtubeVideoId ?? null : null
+                  }
+                  isPlaying={isPlaying}
+                  onPlayTrack={(ytTrack: YouTubeMusicTrackResult) => {
+                    const trackId = `yt_${ytTrack.id}`;
+                    const trackRecord: TrackRecord = {
+                      id: trackId,
+                      title: ytTrack.title,
+                      artist: ytTrack.artists.join(', ') || 'Unknown Artist',
+                      album: ytTrack.album || 'YouTube Music',
+                      duration: ytTrack.durationSec || 0,
+                      format: 'YT MUSIC',
+                      mimeType: 'video/youtube',
+                      fileSize: 0,
+                      fileName: ytTrack.title,
+                      artworkUrl: ytTrack.artworkUrl || ytTrack.thumbUrl || undefined,
+                      dominantColor: '#1f2937',
+                      addedAt: Date.now(),
+                      playCount: 0,
+                      source: 'youtube',
+                      youtubeVideoId: ytTrack.id,
+                      youtubeMusicUrl: ytTrack.musicUrl,
+                    };
+
+                    userPausedRef.current = false;
+                    shouldAutoPlayRef.current = true;
+                    const existingIdx = queueRef.current.findIndex((t) => t.id === trackId);
+                    if (existingIdx >= 0) {
+                      if (currentTrackRef.current?.id === trackId) {
+                        playYouTubeVideo();
+                        setIsPlaying(true);
+                      } else {
+                        setCurrentIndex(existingIdx);
+                      }
+                    } else {
+                      const nextQueue = [...queueRef.current, trackRecord];
+                      setQueue(nextQueue);
+                      setCurrentIndex(nextQueue.length - 1);
+                    }
+                    if (!lyricsMapRef.current[trackId]) {
+                      void handleFetchOnlineLyrics(trackRecord, { silent: true });
+                    }
+                  }}
+                  onStopTrack={() => {
+                    handlePauseAction();
+                  }}
+                />
+              )}
             </div>
           </main>
         </div>
@@ -2023,6 +2181,49 @@ export default function App() {
         }}
         onOpenFullscreenLyrics={() => {
           if (currentTrack) setFullscreenLyricsOpen(true);
+        }}
+      />
+
+      <YouTubeEmbedOverlay
+        videoId={currentTrack?.source === 'youtube' ? currentTrack.youtubeVideoId ?? null : null}
+        title={currentTrack?.title ?? ''}
+        musicUrl={currentTrack?.youtubeMusicUrl}
+        autoplay={!userPausedRef.current}
+        callbacks={{
+          onPlaying: () => {
+            userPausedRef.current = false;
+            setIsPlaying(true);
+            setMediaSessionPlaybackState('playing');
+          },
+          onPaused: () => {
+            setIsPlaying(false);
+            setMediaSessionPlaybackState('paused');
+          },
+          onEnded: () => {
+            handleAudioEnded();
+          },
+          onDuration: (d) => {
+            if (Number.isFinite(d) && d > 0) setDuration(d);
+          },
+          onError: () => {
+            showToast('This YouTube Music track cannot be embedded here.', 'error');
+            setIsPlaying(false);
+          },
+        }}
+        onClose={() => {
+          stopYouTubeVideo();
+          setYouTubePlaybackActive(false);
+          userPausedRef.current = true;
+          shouldAutoPlayRef.current = false;
+          setIsPlaying(false);
+          setMediaSessionPlaybackState('paused');
+          resetPlaybackTimeStore(0);
+          const closingId = currentTrackRef.current?.id;
+          if (closingId) {
+            const nextQueue = queueRef.current.filter((t) => t.id !== closingId);
+            setQueue(nextQueue);
+            setCurrentIndex(nextQueue.length > 0 ? Math.max(0, Math.min(currentIndex - 1, nextQueue.length - 1)) : -1);
+          }
         }}
       />
 

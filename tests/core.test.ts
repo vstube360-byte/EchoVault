@@ -50,6 +50,12 @@ import {
 } from '../api/_lib/mediaArt.ts';
 import { LYRIC_VISUAL_SPEC, lyricInkRgba } from '../src/utils/lyrics/lyricVisualSpec.ts';
 import {
+  formatYtMusicSongItem,
+  parseDurationText,
+  sanitizeYouTubeMusicUrl,
+  searchYouTubeMusicCatalog,
+} from '../api/_lib/ytMusicSearch.ts';
+import {
   clearGeminiRenameStats,
   computeRenameBreakdown,
   getGeminiRenameStats,
@@ -702,5 +708,78 @@ describe('lyricVisualSpec', () => {
     assert.equal(lyricInkRgba(0.96), 'rgba(255, 255, 255, 0.96)');
     assert.equal(lyricInkRgba(2), 'rgba(255, 255, 255, 1)');
     assert.equal(lyricInkRgba(-1), 'rgba(255, 255, 255, 0)');
+  });
+});
+
+describe('ytMusicSearch', () => {
+  it('validates YouTube Music video IDs and builds safe watch URLs', () => {
+    assert.equal(
+      sanitizeYouTubeMusicUrl('J7p4bzqLvCw'),
+      'https://music.youtube.com/watch?v=J7p4bzqLvCw'
+    );
+    assert.equal(sanitizeYouTubeMusicUrl('bad'), null);
+    assert.equal(sanitizeYouTubeMusicUrl('javascript:alert(1)'), null);
+  });
+
+  it('parses mm:ss and h:mm:ss duration strings', () => {
+    assert.equal(parseDurationText('3:22'), 202);
+    assert.equal(parseDurationText('1:02:05'), 3725);
+    assert.equal(parseDurationText('3.7B plays'), 0);
+  });
+
+  it('formats raw YouTube Music song items and rejects non-YouTube artwork URLs', () => {
+    const formatted = formatYtMusicSongItem({
+      playlistItemData: { videoId: 'J7p4bzqLvCw' },
+      flexColumns: [
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Blinding Lights' }] } } },
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Song • The Weeknd • After Hours • 3:22' }] } } },
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: '3.7B plays' }] } } },
+      ],
+      thumbnail: {
+        musicThumbnailRenderer: {
+          thumbnail: {
+            thumbnails: [
+              { url: 'https://yt3.googleusercontent.com/abc123=w120-h120-l90-rj' },
+            ],
+          },
+        },
+      },
+      badges: [
+        { musicInlineBadgeRenderer: { accessibilityData: { accessibilityData: { label: 'Explicit' } } } },
+      ],
+    });
+
+    assert.ok(formatted);
+    assert.equal(formatted.title, 'Blinding Lights');
+    assert.deepEqual(formatted.artists, ['The Weeknd']);
+    assert.equal(formatted.album, 'After Hours');
+    assert.equal(formatted.durationSec, 202);
+    assert.equal(formatted.plays, '3.7B plays');
+    assert.equal(formatted.explicit, true);
+    assert.equal(formatted.musicUrl, 'https://music.youtube.com/watch?v=J7p4bzqLvCw');
+    assert.ok(formatted.thumbUrl?.includes('=w160-h160-l90-rj'));
+
+    const badArt = formatYtMusicSongItem({
+      playlistItemData: { videoId: 'J7p4bzqLvCw' },
+      flexColumns: [
+        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Test' }] } } },
+      ],
+      thumbnail: {
+        musicThumbnailRenderer: {
+          thumbnail: {
+            thumbnails: [{ url: 'https://evil.example.com/fake.jpg' }],
+          },
+        },
+      },
+    });
+    assert.ok(badArt);
+    assert.equal(badArt.artworkUrl, null);
+    assert.equal(badArt.thumbUrl, null);
+  });
+
+  it('rejects empty queries with HTTP 400', async () => {
+    const res = await searchYouTubeMusicCatalog({ q: '   ' });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.tracks.length, 0);
   });
 });

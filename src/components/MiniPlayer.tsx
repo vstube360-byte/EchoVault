@@ -19,6 +19,7 @@ import {
 import { BeatAnimationTrack, LyricRecord, LyricWord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { getPlaybackTimeSnapshot, subscribePlaybackTime, usePlaybackTime } from '../utils/backgroundStore';
+import { getYouTubeTimeSnapshot, isYouTubePlaybackActive } from '../utils/youtubePlayer';
 import { ensureStructuredLyricRecord } from '../utils/lyricsParser';
 import { ArtworkTile } from './ArtworkTile';
 import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
@@ -197,20 +198,42 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   const progressBarRef = useRef<HTMLSpanElement | null>(null);
   const slideDirRef = useRef<number>(1);
   const activeKeyRef = useRef<string>('');
+  const prevLineIdxRef = useRef<number>(-1);
+  const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
+    mediaTime: 0,
+    perfNow: 0,
+  });
 
   const [slot, setSlot] = useState<{ activeLineIndex: number; isInterlude: boolean }>(() => {
-    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    const base = isYouTubePlaybackActive()
+      ? getYouTubeTimeSnapshot()
+      : audioRef.current
+        ? audioRef.current.currentTime
+        : getPlaybackTimeSnapshot();
     const eff = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
     const st = resolveActiveLyricState(structuredLyric, eff);
     return { activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude };
   });
 
-  const activeLineRef = useRef<HTMLDivElement | null>(null);
+  const currentSlotKey = `${trackId}|${slot.activeLineIndex}|${slot.isInterlude ? 1 : 0}`;
+  // Track the currently rendered slot key so DOM lookups never hit an exiting sibling or a nulled ref
+  const renderedSlotKeyRef = useRef<string>(currentSlotKey);
+  renderedSlotKeyRef.current = currentSlotKey;
 
   const paintWordElements = React.useCallback(
-    (effectiveTime: number) => {
+    (effectiveTime: number, targetSlotKey?: string) => {
       if (structuredLyric.syncMode !== 'word') return;
-      const container = activeLineRef.current;
+      const root = rootRef.current;
+      if (!root) return;
+      const key = targetSlotKey ?? renderedSlotKeyRef.current;
+      const candidates = root.querySelectorAll<HTMLElement>('[data-mp-slot]');
+      let container: HTMLElement | null = null;
+      for (let i = 0; i < candidates.length; i++) {
+        if (candidates[i].dataset.mpSlot === key) {
+          container = candidates[i];
+          break;
+        }
+      }
       if (!container) return;
       const spans = container.querySelectorAll<HTMLSpanElement>('[data-mp-word]');
       for (let i = 0; i < spans.length; i++) {
@@ -222,12 +245,12 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         if (p <= 0) {
           if (el.dataset.state !== 'upcoming') {
             el.dataset.state = 'upcoming';
-            el.style.backgroundPosition = '100% 0%';
+            el.style.backgroundPosition = '';
           }
         } else if (p >= 1) {
           if (el.dataset.state !== 'done') {
             el.dataset.state = 'done';
-            el.style.backgroundPosition = '0% 0%';
+            el.style.backgroundPosition = '';
           }
         } else {
           if (el.dataset.state !== 'active') {
@@ -244,12 +267,12 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
     (baseTimeSec: number) => {
       const effectiveTime = baseTimeSec + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
       const st = resolveActiveLyricState(structuredLyric, effectiveTime);
-      const nextKey = `${st.activeLineIndex}|${st.isInterlude ? 1 : 0}`;
+      const nextKey = `${trackId}|${st.activeLineIndex}|${st.isInterlude ? 1 : 0}`;
       if (nextKey !== activeKeyRef.current) {
-        const prevIdx = Number(activeKeyRef.current.split('|')[0]);
-        if (!Number.isNaN(prevIdx) && st.activeLineIndex >= 0 && prevIdx >= 0) {
-          slideDirRef.current = st.activeLineIndex > prevIdx ? 1 : -1;
+        if (st.activeLineIndex >= 0 && prevLineIdxRef.current >= 0) {
+          slideDirRef.current = st.activeLineIndex > prevLineIdxRef.current ? 1 : -1;
         }
+        prevLineIdxRef.current = st.activeLineIndex;
         activeKeyRef.current = nextKey;
         setSlot({ activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude });
       }
@@ -262,39 +285,86 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         progressBarRef.current.style.transform = `scaleX(${ratio})`;
       }
 
-      paintWordElements(effectiveTime);
+      // Only paint if the DOM slot for nextKey is already mounted (otherwise useLayoutEffect paints it on commit)
+      paintWordElements(effectiveTime, nextKey);
     },
-    [structuredLyric, paintWordElements]
+    [trackId, structuredLyric, paintWordElements]
   );
 
   // Immediately paint the newly mounted active line before browser paint so words never flash dim
   React.useLayoutEffect(() => {
-    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    const base = isYouTubePlaybackActive()
+      ? getYouTubeTimeSnapshot()
+      : audioRef.current
+        ? audioRef.current.currentTime
+        : getPlaybackTimeSnapshot();
     const effectiveTime = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
-    paintWordElements(effectiveTime);
-  }, [slot.activeLineIndex, slot.isInterlude, showRomanization, audioRef, structuredLyric.offsetMs, paintWordElements]);
+    paintWordElements(effectiveTime, currentSlotKey);
+  }, [currentSlotKey, showRomanization, audioRef, structuredLyric.offsetMs, paintWordElements]);
 
-  // Sync on mount / track change / seek while paused
+  // Reset slot tracking only when track or lyric record changes
   useEffect(() => {
     activeKeyRef.current = '';
-    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
+    prevLineIdxRef.current = -1;
+    const base = isYouTubePlaybackActive()
+      ? getYouTubeTimeSnapshot()
+      : audioRef.current
+        ? audioRef.current.currentTime
+        : getPlaybackTimeSnapshot();
+    mediaClockRef.current = {
+      mediaTime: base,
+      perfNow: performance.now(),
+    };
+    paintDomAtTime(base);
+  }, [trackId, structuredLyric, audioRef, paintDomAtTime]);
+
+  // Sync on store time updates (seeking while paused, initial load, resuming from overlay)
+  useEffect(() => {
+    if (paused) return;
+    const readTime = () =>
+      isYouTubePlaybackActive()
+        ? getYouTubeTimeSnapshot()
+        : audioRef.current
+          ? audioRef.current.currentTime
+          : getPlaybackTimeSnapshot();
+    const base = readTime();
+    mediaClockRef.current = { mediaTime: base, perfNow: performance.now() };
     paintDomAtTime(base);
     return subscribePlaybackTime(() => {
-      if (paused) return;
-      const el = audioRef.current;
-      paintDomAtTime(el ? el.currentTime : getPlaybackTimeSnapshot());
+      const rawTime = readTime();
+      mediaClockRef.current = { mediaTime: rawTime, perfNow: performance.now() };
+      paintDomAtTime(rawTime);
     });
-  }, [trackId, structuredLyric, audioRef, paused, showRomanization, paintDomAtTime]);
+  }, [trackId, structuredLyric, audioRef, paused, paintDomAtTime]);
 
-  // Lightweight direct-DOM rAF loop when playing (zero React re-renders per frame!)
+  // Smooth direct-DOM rAF loop with media-clock interpolation (matches SyncedLyricsList)
   useEffect(() => {
     if (!isPlaying || paused || structuredLyric.syncMode === 'plain') return;
+    const readTime = () =>
+      isYouTubePlaybackActive()
+        ? getYouTubeTimeSnapshot()
+        : audioRef.current
+          ? audioRef.current.currentTime
+          : getPlaybackTimeSnapshot();
+    const initTime = readTime();
+    mediaClockRef.current = { mediaTime: initTime, perfNow: performance.now() };
+
     let rafId = 0;
-    const tick = () => {
+    const tick = (now: number) => {
+      const ytActive = isYouTubePlaybackActive();
       const el = audioRef.current;
-      if (el) {
-        paintDomAtTime(el.currentTime);
+      const rawTime = ytActive ? getYouTubeTimeSnapshot() : el ? el.currentTime : getPlaybackTimeSnapshot();
+      const clock = mediaClockRef.current;
+      let smoothTime = rawTime;
+      if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
+        clock.mediaTime = rawTime;
+        clock.perfNow = now;
+      } else if (!ytActive && el && !el.paused && !el.ended) {
+        const extraSec =
+          Math.min(0.075, Math.max(0, (now - clock.perfNow) / 1000)) * (el.playbackRate || 1);
+        smoothTime = rawTime + extraSec;
       }
+      paintDomAtTime(smoothTime);
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
@@ -346,6 +416,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
           {slot.isInterlude ? (
             <motion.div
               key="mini-interlude"
+              data-mp-slot={currentSlotKey}
               initial={{ opacity: 0, y: slideDir * 20 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: slideDir * -20 }}
@@ -367,7 +438,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
           ) : activeLine ? (
             <motion.div
               key={`${trackId}_strip_${activeLine.id}_${slot.activeLineIndex}`}
-              ref={activeLineRef}
+              data-mp-slot={currentSlotKey}
               initial={{ opacity: 0, y: slideDir * 22 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: slideDir * -22 }}
@@ -441,6 +512,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
           ) : (
             <motion.span
               key="mini-waiting"
+              data-mp-slot={currentSlotKey}
               initial={{ opacity: 0 }}
               animate={{ opacity: 0.6 }}
               exit={{ opacity: 0 }}
