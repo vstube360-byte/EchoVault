@@ -7,8 +7,3 @@ coverage/
 *.log
 .env*
 !.env.example
-.venv/
-spotify/.venv/
-**/__pycache__/
-*.pyc
-.pytest_cache/

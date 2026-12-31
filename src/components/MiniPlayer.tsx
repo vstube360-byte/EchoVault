@@ -19,7 +19,6 @@ import {
 import { BeatAnimationTrack, LyricRecord, LyricWord, RepeatMode, TrackRecord } from '../types/music';
 import { formatTime } from '../utils/audioMetadata';
 import { getPlaybackTimeSnapshot, subscribePlaybackTime, usePlaybackTime } from '../utils/backgroundStore';
-import { getYouTubeTimeSnapshot, isYouTubePlaybackActive } from '../utils/youtubePlayer';
 import { ensureStructuredLyricRecord } from '../utils/lyricsParser';
 import { ArtworkTile } from './ArtworkTile';
 import { MiniCircularWaveIcon } from './CircularWaveVisualizer';
@@ -205,11 +204,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   });
 
   const [slot, setSlot] = useState<{ activeLineIndex: number; isInterlude: boolean }>(() => {
-    const base = isYouTubePlaybackActive()
-      ? getYouTubeTimeSnapshot()
-      : audioRef.current
-        ? audioRef.current.currentTime
-        : getPlaybackTimeSnapshot();
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     const eff = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
     const st = resolveActiveLyricState(structuredLyric, eff);
     return { activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude };
@@ -293,11 +288,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
 
   // Immediately paint the newly mounted active line before browser paint so words never flash dim
   React.useLayoutEffect(() => {
-    const base = isYouTubePlaybackActive()
-      ? getYouTubeTimeSnapshot()
-      : audioRef.current
-        ? audioRef.current.currentTime
-        : getPlaybackTimeSnapshot();
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     const effectiveTime = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
     paintWordElements(effectiveTime, currentSlotKey);
   }, [currentSlotKey, showRomanization, audioRef, structuredLyric.offsetMs, paintWordElements]);
@@ -306,11 +297,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   useEffect(() => {
     activeKeyRef.current = '';
     prevLineIdxRef.current = -1;
-    const base = isYouTubePlaybackActive()
-      ? getYouTubeTimeSnapshot()
-      : audioRef.current
-        ? audioRef.current.currentTime
-        : getPlaybackTimeSnapshot();
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     mediaClockRef.current = {
       mediaTime: base,
       perfNow: performance.now(),
@@ -321,17 +308,12 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   // Sync on store time updates (seeking while paused, initial load, resuming from overlay)
   useEffect(() => {
     if (paused) return;
-    const readTime = () =>
-      isYouTubePlaybackActive()
-        ? getYouTubeTimeSnapshot()
-        : audioRef.current
-          ? audioRef.current.currentTime
-          : getPlaybackTimeSnapshot();
-    const base = readTime();
+    const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     mediaClockRef.current = { mediaTime: base, perfNow: performance.now() };
     paintDomAtTime(base);
     return subscribePlaybackTime(() => {
-      const rawTime = readTime();
+      const el = audioRef.current;
+      const rawTime = el ? el.currentTime : getPlaybackTimeSnapshot();
       mediaClockRef.current = { mediaTime: rawTime, perfNow: performance.now() };
       paintDomAtTime(rawTime);
     });
@@ -340,26 +322,19 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   // Smooth direct-DOM rAF loop with media-clock interpolation (matches SyncedLyricsList)
   useEffect(() => {
     if (!isPlaying || paused || structuredLyric.syncMode === 'plain') return;
-    const readTime = () =>
-      isYouTubePlaybackActive()
-        ? getYouTubeTimeSnapshot()
-        : audioRef.current
-          ? audioRef.current.currentTime
-          : getPlaybackTimeSnapshot();
-    const initTime = readTime();
+    const initTime = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     mediaClockRef.current = { mediaTime: initTime, perfNow: performance.now() };
 
     let rafId = 0;
     const tick = (now: number) => {
-      const ytActive = isYouTubePlaybackActive();
       const el = audioRef.current;
-      const rawTime = ytActive ? getYouTubeTimeSnapshot() : el ? el.currentTime : getPlaybackTimeSnapshot();
+      const rawTime = el ? el.currentTime : getPlaybackTimeSnapshot();
       const clock = mediaClockRef.current;
       let smoothTime = rawTime;
       if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
         clock.mediaTime = rawTime;
         clock.perfNow = now;
-      } else if (!ytActive && el && !el.paused && !el.ended) {
+      } else if (el && !el.paused && !el.ended) {
         const extraSec =
           Math.min(0.075, Math.max(0, (now - clock.perfNow) / 1000)) * (el.playbackRate || 1);
         smoothTime = rawTime + extraSec;

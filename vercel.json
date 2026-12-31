@@ -16,16 +16,9 @@
     },
     "api/media/art.ts": {
       "maxDuration": 30
-    },
-    "api/spotify/[...path].ts": {
-      "maxDuration": 60
     }
   },
   "rewrites": [
-    {
-      "source": "/api/spotify/:path*",
-      "destination": "/api/spotify/[...path]?_ev_path=:path*"
-    },
     {
       "source": "/((?!api(?:/|$)).*)",
       "destination": "/index.html"

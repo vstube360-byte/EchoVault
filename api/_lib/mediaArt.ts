@@ -1,5 +1,3 @@
-import { spotdlFetchArtwork } from './spotdlBridge.js';
-
 export type MediaArtKind = 'artwork' | 'artist' | 'gif' | 'photo' | 'video';
 
 export interface MediaArtItem {
@@ -366,31 +364,7 @@ async function fetchSpotifyOfficialMedia(
   artist: string
 ): Promise<{ artwork: MediaArtItem[]; images: MediaArtItem[] }> {
   const token = await getSpotifyAccessToken();
-  if (!token) {
-    // Fallback to local spotDL (SpotipyFree) when official API credentials aren't configured.
-    const freeRes = await spotdlFetchArtwork(title, artist);
-    const artwork: MediaArtItem[] = [];
-    const seen = new Set<string>();
-    for (const item of freeRes.artwork) {
-      if (!matchesTrackStrictly(item.trackName || '', item.artistName || '', title, artist)) continue;
-      const fullUrl = sanitizeHttpsUrl(item.url);
-      const thumbUrl = sanitizeHttpsUrl(item.thumbUrl) || fullUrl;
-      if (!fullUrl || !isOfficialSpotifyImageUrl(fullUrl) || seen.has(fullUrl)) continue;
-      seen.add(fullUrl);
-      artwork.push({
-        id: item.id,
-        url: fullUrl,
-        thumbUrl: thumbUrl && isOfficialSpotifyImageUrl(thumbUrl) ? thumbUrl : fullUrl,
-        title: [item.albumName || item.trackName, item.artistName].filter(Boolean).join(' — '),
-        source: 'Spotify',
-        kind: 'artwork',
-        width: item.width || 640,
-        height: item.height || 640,
-      });
-      if (artwork.length >= 6) break;
-    }
-    return { artwork, images: [] };
-  }
+  if (!token) return { artwork: [], images: [] };
 
   const q = [title ? `track:${title}` : '', artist ? `artist:${artist}` : '']
     .filter(Boolean)

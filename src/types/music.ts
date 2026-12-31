@@ -78,9 +78,6 @@ export interface TrackRecord {
   lastPlayedAt?: number;
   isSample?: boolean;
   deletedAt?: number; // timestamp when moved to Recycle Bin
-  source?: 'local' | 'youtube';
-  youtubeVideoId?: string;
-  youtubeMusicUrl?: string;
 }
 
 export interface AudioBlobRecord {
