@@ -17,23 +17,15 @@
     "api/media/art.ts": {
       "maxDuration": 30
     },
-    "api/spotify/status.ts": {
-      "maxDuration": 30
-    },
-    "api/spotify/search.ts": {
-      "maxDuration": 30
-    },
-    "api/spotify/resolve.ts": {
-      "maxDuration": 45
-    },
-    "api/spotify/download.ts": {
+    "api/spotify/[...path].ts": {
       "maxDuration": 60
-    },
-    "api/spotify/lyrics.ts": {
-      "maxDuration": 30
     }
   },
   "rewrites": [
+    {
+      "source": "/api/spotify/:path*",
+      "destination": "/api/spotify/[...path]?_ev_path=:path*"
+    },
     {
       "source": "/((?!api(?:/|$)).*)",
       "destination": "/index.html"
