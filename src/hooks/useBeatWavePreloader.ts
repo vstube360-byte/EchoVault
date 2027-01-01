@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { BeatAnimationTrack, TrackRecord } from '../types/music';
-import { getAudioBlob, getBeatAnimation, saveBeatAnimation } from '../db/vaultDb';
+import { getAudioBlob, getBeatAnimation, saveBeatAnimationIfTrackExists } from '../db/vaultDb';
 import { decodeAudioForWorker, precomputeBeatAnimation } from '../utils/audioVisualizer';
 import { updateWaveQueueState, waitForUiIdle } from '../utils/backgroundStore';
 import { runWorkerBakeWave } from '../workers/backgroundClient';
@@ -167,6 +167,11 @@ export function useBeatWavePreloader({
               }));
             } else {
               const decoded = await decodeAudioForWorker(audioBlob);
+              const stillActive = () =>
+                tracksRef.current.some((t) => t.id === nextTrack.id && !t.deletedAt);
+              if (!stillActive()) {
+                continue;
+              }
               const workerAnim = await runWorkerBakeWave(
                 nextTrack.id,
                 decoded.ch0Buffer,
@@ -174,15 +179,18 @@ export function useBeatWavePreloader({
                 decoded.sampleRate,
                 decoded.duration
               ).catch(() => null);
+              if (!stillActive()) {
+                continue;
+              }
               const anim =
                 workerAnim ||
                 (await (async () => {
                   const fallbackAnim = await precomputeBeatAnimation(nextTrack.id, audioBlob);
-                  await saveBeatAnimation(fallbackAnim);
-                  return fallbackAnim;
+                  const saved = await saveBeatAnimationIfTrackExists(fallbackAnim);
+                  return saved ? fallbackAnim : null;
                 })());
 
-              if (isMountedRef.current) {
+              if (anim && isMountedRef.current && stillActive()) {
                 waveReadyIdsRef.current = { ...waveReadyIdsRef.current, [nextTrack.id]: true };
                 setWaveReadyIds((prev) =>
                   prev[nextTrack.id] ? prev : { ...prev, [nextTrack.id]: true }
@@ -238,6 +246,7 @@ export function useBeatWavePreloader({
     setWaveReadyIds,
     waveAttemptedRef,
     currentWaveAnimation,
+    setCurrentWaveAnimation,
     handleToggleWaveQueuePause,
     handleRetryMissingWaves,
   };

@@ -19,7 +19,7 @@ import {
   getStorageBreakdown,
   purgePrebuiltDemoLibrary,
   savePlaylist,
-  updateTrack,
+  updateTrackIfExists,
 } from './db/vaultDb';
 import {
   getPlaybackTimeSnapshot,
@@ -246,6 +246,7 @@ export default function App() {
     setWaveReadyIds,
     waveAttemptedRef,
     currentWaveAnimation,
+    setCurrentWaveAnimation,
     handleToggleWaveQueuePause,
     handleRetryMissingWaves,
   } = useBeatWavePreloader({
@@ -693,7 +694,7 @@ export default function App() {
               playCount: (currentTrack.playCount || 0) + 1,
               lastPlayedAt: Date.now(),
             };
-            updateTrack(updated).catch(() => {});
+            updateTrackIfExists(updated).catch(() => {});
             return true;
           } catch {
             return false;
@@ -758,7 +759,8 @@ export default function App() {
         artworkUrl,
         ...(artworkBytes ? { artworkBytes } : {}),
       };
-      await updateTrack(updated);
+      const didUpdate = await updateTrackIfExists(updated);
+      if (!didUpdate) return;
       setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
       setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
     },
@@ -983,7 +985,7 @@ export default function App() {
             playCount: (nextTrack.playCount || 0) + 1,
             lastPlayedAt: Date.now(),
           };
-          updateTrack(updated).catch(() => {});
+          updateTrackIfExists(updated).catch(() => {});
         })
         .catch(() => {
           setIsPlaying(false);
@@ -1212,6 +1214,8 @@ export default function App() {
     userPausedRef,
     shouldAutoPlayRef,
     loadedTrackIdRef,
+    activeObjectUrlRef,
+    preloadedNextRef,
     autoLyricAttemptedRef,
     waveAttemptedRef,
     setTracks,
@@ -1221,6 +1225,13 @@ export default function App() {
     setDuration,
     setShuffle,
     setSyncEditorTrack,
+    setRenameTrack,
+    setLyricsMap,
+    setWaveReadyIds,
+    setCurrentWaveAnimation,
+    setNowPlayingOpen,
+    setFullscreenLyricsOpen,
+    setVisualizerOpen,
     setFailedSourcesByTrack,
     handleTogglePlay,
     refreshLibraryFromDb,

@@ -11,7 +11,8 @@ import {
   deleteLyric,
   getStorageBreakdown,
   saveLyric,
-  updateTrack,
+  saveLyricIfTrackExists,
+  updateTrackIfExists,
 } from '../db/vaultDb';
 import { matchLyricToTrack, parseLyricsFile } from '../utils/lyricsParser';
 import {
@@ -387,14 +388,17 @@ export function useLyricsSync({
             nextTrack.album !== track.album ||
             nextTrack.artworkUrl !== track.artworkUrl
           ) {
-            await updateTrack(nextTrack);
-            updatedTrackRecord = nextTrack;
-            didUpdateTrackMeta = true;
+            const didUpdate = await updateTrackIfExists(nextTrack);
+            if (didUpdate) {
+              updatedTrackRecord = nextTrack;
+              didUpdateTrackMeta = true;
+            }
           }
         }
 
         if (result.found && result.lyric) {
-          await saveLyric(result.lyric);
+          const didSaveLyric = await saveLyricIfTrackExists(result.lyric);
+          if (!didSaveLyric) return false;
           setLyricsMap((prev) => ({ ...prev, [track.id]: result.lyric! }));
           setFailedSourcesByTrack((prev) => {
             if (!prev[track.id]) return prev;

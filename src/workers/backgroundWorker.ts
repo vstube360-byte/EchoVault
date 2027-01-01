@@ -1,10 +1,18 @@
 /// <reference lib="webworker" />
-import { saveBeatAnimation, saveLyric, updateTrack } from '../db/vaultDb';
+import {
+  saveBeatAnimationIfTrackExists,
+  saveLyricIfTrackExists,
+  updateTrackIfExists,
+} from '../db/vaultDb';
 import type { BeatAnimationTrack, LyricRecord, LyricsSourceId, TrackRecord } from '../types/music';
 import { bakePcmToBeatAnimation } from '../utils/audioVisualizer';
 import { fetchOnlineLyricsForTrack } from '../utils/onlineLyrics';
 
 type WorkerRequest =
+  | {
+      type: 'cancel-tracks';
+      trackIds: string[];
+    }
   | {
       id: number;
       type: 'bake-wave';
@@ -50,11 +58,20 @@ export type WorkerResponse =
     };
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
+const cancelledTrackIds = new Set<string>();
 
 ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
 
+  if (msg.type === 'cancel-tracks') {
+    for (const id of msg.trackIds) {
+      cancelledTrackIds.add(id);
+    }
+    return;
+  }
+
   if (msg.type === 'bake-wave') {
+    cancelledTrackIds.delete(msg.trackId);
     try {
       const ch0 = new Float32Array(msg.ch0Buffer);
       const ch1 = msg.ch1Buffer ? new Float32Array(msg.ch1Buffer) : null;
@@ -65,7 +82,25 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         msg.sampleRate,
         msg.duration
       );
-      await saveBeatAnimation(anim);
+      if (cancelledTrackIds.has(msg.trackId)) {
+        ctx.postMessage({
+          id: msg.id,
+          type: 'bake-wave-result',
+          ok: false,
+          error: 'Cancelled because track was deleted.',
+        } satisfies WorkerResponse);
+        return;
+      }
+      const saved = await saveBeatAnimationIfTrackExists(anim);
+      if (!saved) {
+        ctx.postMessage({
+          id: msg.id,
+          type: 'bake-wave-result',
+          ok: false,
+          error: 'Track no longer exists in storage.',
+        } satisfies WorkerResponse);
+        return;
+      }
       const response: WorkerResponse = {
         id: msg.id,
         type: 'bake-wave-result',
@@ -88,10 +123,14 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (msg.type === 'fetch-lyrics') {
     const { track, preferredSource, sourceOnly, preferWordLyrics, existingSyncMode } = msg;
     const fallbackSourceId: LyricsSourceId = preferredSource ?? 'lrclib';
+    cancelledTrackIds.delete(track.id);
     try {
       let result: Awaited<ReturnType<typeof fetchOnlineLyricsForTrack>> | null = null;
       let lastErr: unknown = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
+        if (cancelledTrackIds.has(track.id)) {
+          throw new Error('Cancelled because track was deleted.');
+        }
         try {
           result = await fetchOnlineLyricsForTrack(track, {
             preferredSource: fallbackSourceId,
@@ -113,6 +152,10 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
       if (!result) {
         throw lastErr instanceof Error ? lastErr : new Error('Failed to fetch online lyrics.');
+      }
+
+      if (cancelledTrackIds.has(track.id)) {
+        throw new Error('Cancelled because track was deleted.');
       }
 
       let updatedTrack: TrackRecord | null = null;
@@ -158,27 +201,31 @@ ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           candidate.album !== track.album ||
           candidate.artworkUrl !== track.artworkUrl
         ) {
-          await updateTrack(candidate);
-          updatedTrack = candidate;
+          const didSaveTrack = await updateTrackIfExists(candidate);
+          if (didSaveTrack) {
+            updatedTrack = candidate;
+          }
         }
       }
 
       const syncRank = (mode?: string) =>
         mode === 'word' ? 3 : mode === 'line' ? 2 : mode === 'plain' ? 1 : 0;
       const shouldSave =
+        !cancelledTrackIds.has(track.id) &&
         Boolean(result.found && result.lyric) &&
         (!existingSyncMode || syncRank(result.lyric?.syncMode) > syncRank(existingSyncMode));
 
+      let savedLyric = false;
       if (shouldSave && result.lyric) {
-        await saveLyric(result.lyric);
+        savedLyric = await saveLyricIfTrackExists(result.lyric);
       }
 
       const response: WorkerResponse = {
         id: msg.id,
         type: 'fetch-lyrics-result',
         ok: true,
-        found: shouldSave,
-        lyric: shouldSave ? result.lyric : null,
+        found: shouldSave && savedLyric,
+        lyric: shouldSave && savedLyric ? result.lyric : null,
         updatedTrack,
         source: result.source,
         sourceId: result.sourceId,

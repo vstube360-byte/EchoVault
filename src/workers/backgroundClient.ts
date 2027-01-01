@@ -6,8 +6,31 @@ let nextRequestId = 1;
 
 const pendingMap = new Map<
   number,
-  { resolve: (val: WorkerResponse) => void; reject: (err: Error) => void }
+  { trackId: string; resolve: (val: WorkerResponse) => void; reject: (err: Error) => void }
 >();
+
+export function cancelWorkerRequestsForTracks(trackIds: string[]): void {
+  if (trackIds.length === 0) return;
+  const idSet = new Set(trackIds);
+  for (const [reqId, entry] of pendingMap.entries()) {
+    if (idSet.has(entry.trackId)) {
+      pendingMap.delete(reqId);
+      entry.reject(new Error('Cancelled because track was deleted.'));
+    }
+  }
+  if (workerInstance) {
+    try {
+      workerInstance.postMessage({ type: 'cancel-tracks', trackIds });
+    } catch {
+      // Ignore closed worker errors
+    }
+  }
+}
+
+export function cancelAllWorkerRequests(): void {
+  const trackIds = Array.from(new Set(Array.from(pendingMap.values()).map((e) => e.trackId)));
+  cancelWorkerRequestsForTracks(trackIds);
+}
 
 function getWorker(): Worker | null {
   if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
@@ -54,7 +77,7 @@ export async function runWorkerBakeWave(
   if (ch1Buffer) transfer.push(ch1Buffer);
 
   const response = await new Promise<WorkerResponse>((resolve, reject) => {
-    pendingMap.set(id, { resolve, reject });
+    pendingMap.set(id, { trackId, resolve, reject });
     worker.postMessage(
       {
         id,
@@ -103,7 +126,7 @@ export async function runWorkerFetchLyrics(
 
   const id = nextRequestId++;
   const response = await new Promise<WorkerResponse>((resolve, reject) => {
-    pendingMap.set(id, { resolve, reject });
+    pendingMap.set(id, { trackId: track.id, resolve, reject });
     worker.postMessage({
       id,
       type: 'fetch-lyrics',

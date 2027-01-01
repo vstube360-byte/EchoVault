@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { TrackRecord } from '../../types/music';
 import { formatBytes } from '../../utils/audioMetadata';
@@ -23,6 +23,15 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
 }) => {
   const [confirmEmptyBin, setConfirmEmptyBin] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (confirmEmptyBin && trashedTracks.length === 0) {
+      setConfirmEmptyBin(false);
+    }
+    if (confirmDeleteId && !trashedTracks.some((t) => t.id === confirmDeleteId)) {
+      setConfirmDeleteId(null);
+    }
+  }, [confirmDeleteId, confirmEmptyBin, trashedTracks]);
 
   const q = searchQuery.trim().toLowerCase();
   const visibleTrashed = q

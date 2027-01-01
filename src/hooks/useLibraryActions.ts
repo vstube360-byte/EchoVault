@@ -13,13 +13,18 @@ import {
   restoreTrack,
   saveTrackWithBlob,
   softDeleteTrack,
-  updateTrack,
+  updateTrackIfExists,
 } from '../db/vaultDb';
 import { createTrackFromFile } from '../utils/audioMetadata';
 import { renameTracksWithGemini } from '../utils/geminiClient';
 import { recordGeminiRenameBatch } from '../utils/geminiRenameStats';
 import { resetPlaybackTimeStore } from '../utils/backgroundStore';
-import { setMediaSessionPlaybackState } from '../utils/mediaSession';
+import { cleanupMediaSessionArtwork, setMediaSessionPlaybackState } from '../utils/mediaSession';
+import {
+  cancelAllWorkerRequests,
+  cancelWorkerRequestsForTracks,
+} from '../workers/backgroundClient';
+import type { BeatAnimationTrack, LyricRecord } from '../types/music';
 
 interface UseLibraryActionsOptions {
   currentTrack: TrackRecord | null;
@@ -30,6 +35,8 @@ interface UseLibraryActionsOptions {
   userPausedRef: React.MutableRefObject<boolean>;
   shouldAutoPlayRef: React.MutableRefObject<boolean>;
   loadedTrackIdRef: React.MutableRefObject<string | null>;
+  activeObjectUrlRef?: React.MutableRefObject<string | null>;
+  preloadedNextRef?: React.MutableRefObject<{ trackId: string; url: string } | null>;
   autoLyricAttemptedRef: React.MutableRefObject<Set<string>>;
   waveAttemptedRef: React.MutableRefObject<Set<string>>;
   setTracks: React.Dispatch<React.SetStateAction<TrackRecord[]>>;
@@ -39,6 +46,13 @@ interface UseLibraryActionsOptions {
   setDuration: React.Dispatch<React.SetStateAction<number>>;
   setShuffle: React.Dispatch<React.SetStateAction<boolean>>;
   setSyncEditorTrack: React.Dispatch<React.SetStateAction<TrackRecord | null>>;
+  setRenameTrack?: React.Dispatch<React.SetStateAction<TrackRecord | null>>;
+  setLyricsMap?: React.Dispatch<React.SetStateAction<Record<string, LyricRecord>>>;
+  setWaveReadyIds?: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  setCurrentWaveAnimation?: React.Dispatch<React.SetStateAction<BeatAnimationTrack | null>>;
+  setNowPlayingOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+  setFullscreenLyricsOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+  setVisualizerOpen?: React.Dispatch<React.SetStateAction<boolean>>;
   setFailedSourcesByTrack: React.Dispatch<React.SetStateAction<Record<string, LyricsSourceId[]>>>;
   handleTogglePlay: () => Promise<void>;
   refreshLibraryFromDb: () => Promise<TrackRecord[]>;
@@ -58,6 +72,8 @@ export function useLibraryActions({
   userPausedRef,
   shouldAutoPlayRef,
   loadedTrackIdRef,
+  activeObjectUrlRef,
+  preloadedNextRef,
   autoLyricAttemptedRef,
   waveAttemptedRef,
   setTracks,
@@ -67,6 +83,13 @@ export function useLibraryActions({
   setDuration,
   setShuffle,
   setSyncEditorTrack,
+  setRenameTrack,
+  setLyricsMap,
+  setWaveReadyIds,
+  setCurrentWaveAnimation,
+  setNowPlayingOpen,
+  setFullscreenLyricsOpen,
+  setVisualizerOpen,
   setFailedSourcesByTrack,
   handleTogglePlay,
   refreshLibraryFromDb,
@@ -134,12 +157,14 @@ export function useLibraryActions({
               });
             }
             if (!next.changed) continue;
-            await updateTrack({
+            const didUpdate = await updateTrackIfExists({
               ...orig,
               title: next.title,
               artist: next.artist,
             });
-            renamedCount++;
+            if (didUpdate) {
+              renamedCount++;
+            }
           }
           if (statsEntries.length > 0) {
             recordGeminiRenameBatch(statsEntries);
@@ -247,7 +272,11 @@ export function useLibraryActions({
         artworkBytes: nextArtworkBytes,
         dominantColor: updates.dominantColor || target.dominantColor,
       };
-      await updateTrack(updated);
+      const didUpdate = await updateTrackIfExists(updated);
+      if (!didUpdate) {
+        showToast('That song is no longer in your library.', 'error');
+        return;
+      }
       setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
       setQueue((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
       setSyncEditorTrack((prev) => (prev?.id === trackId ? updated : prev));
@@ -279,39 +308,71 @@ export function useLibraryActions({
     [currentIndexRef, queueRef, setCurrentIndex, setQueue, showToast]
   );
 
+  const releaseTrackObjectUrls = useCallback(
+    (trackIds: Set<string>, unloadActive: boolean) => {
+      if (preloadedNextRef?.current && trackIds.has(preloadedNextRef.current.trackId)) {
+        if (preloadedNextRef.current.url !== activeObjectUrlRef?.current) {
+          URL.revokeObjectURL(preloadedNextRef.current.url);
+        }
+        preloadedNextRef.current = null;
+      }
+      if (unloadActive && activeObjectUrlRef?.current) {
+        const url = activeObjectUrlRef.current;
+        activeObjectUrlRef.current = null;
+        URL.revokeObjectURL(url);
+      }
+    },
+    [activeObjectUrlRef, preloadedNextRef]
+  );
+
   const removeTrackFromActiveQueue = useCallback(
     (trackId: string) => {
       const prevQueue = queueRef.current;
       const prevIndex = currentIndexRef.current;
-      if (!prevQueue.some((t) => t.id === trackId)) return;
-
+      const idSet = new Set([trackId]);
       const activeTrack =
         prevIndex >= 0 && prevIndex < prevQueue.length ? prevQueue[prevIndex] : null;
+      const isActive = activeTrack?.id === trackId || loadedTrackIdRef.current === trackId;
+
+      if (!prevQueue.some((t) => t.id === trackId)) {
+        releaseTrackObjectUrls(idSet, isActive);
+        return;
+      }
+
       const filtered = prevQueue.filter((t) => t.id !== trackId);
 
       setQueue(filtered);
 
-      if (activeTrack?.id === trackId) {
+      if (isActive) {
         loadedTrackIdRef.current = null;
+        setCurrentWaveAnimation?.(null);
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
+        releaseTrackObjectUrls(idSet, true);
         if (filtered.length === 0) {
           userPausedRef.current = true;
           shouldAutoPlayRef.current = false;
-          if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.removeAttribute('src');
-            audioRef.current.load();
-          }
           resetPlaybackTimeStore(0);
           setIsPlaying(false);
           setDuration(0);
           setCurrentIndex(-1);
           setMediaSessionPlaybackState('none');
+          cleanupMediaSessionArtwork();
+          setNowPlayingOpen?.(false);
+          setFullscreenLyricsOpen?.(false);
+          setVisualizerOpen?.(false);
         } else {
           setCurrentIndex(Math.min(Math.max(0, prevIndex), filtered.length - 1));
         }
-      } else if (activeTrack) {
-        const newIdx = filtered.findIndex((t) => t.id === activeTrack.id);
-        setCurrentIndex(newIdx);
+      } else {
+        releaseTrackObjectUrls(idSet, false);
+        if (activeTrack) {
+          const newIdx = filtered.findIndex((t) => t.id === activeTrack.id);
+          setCurrentIndex(newIdx);
+        }
       }
     },
     [
@@ -319,12 +380,81 @@ export function useLibraryActions({
       currentIndexRef,
       loadedTrackIdRef,
       queueRef,
+      releaseTrackObjectUrls,
       setCurrentIndex,
+      setCurrentWaveAnimation,
       setDuration,
+      setFullscreenLyricsOpen,
       setIsPlaying,
+      setNowPlayingOpen,
       setQueue,
+      setVisualizerOpen,
       shouldAutoPlayRef,
       userPausedRef,
+    ]
+  );
+
+  const purgeTrackReferencesFromState = useCallback(
+    (deletedIds: string[]) => {
+      if (deletedIds.length === 0) return;
+      const idSet = new Set(deletedIds);
+
+      cancelWorkerRequestsForTracks(deletedIds);
+
+      for (const id of deletedIds) {
+        removeTrackFromActiveQueue(id);
+        autoLyricAttemptedRef.current.delete(id);
+        waveAttemptedRef.current.delete(id);
+      }
+
+      setSyncEditorTrack((prev) => (prev && idSet.has(prev.id) ? null : prev));
+      setRenameTrack?.((prev) => (prev && idSet.has(prev.id) ? null : prev));
+
+      setLyricsMap?.((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of deletedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      setWaveReadyIds?.((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of deletedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      setFailedSourcesByTrack((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of deletedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [
+      autoLyricAttemptedRef,
+      removeTrackFromActiveQueue,
+      setFailedSourcesByTrack,
+      setLyricsMap,
+      setRenameTrack,
+      setSyncEditorTrack,
+      setWaveReadyIds,
+      waveAttemptedRef,
     ]
   );
 
@@ -358,8 +488,10 @@ export function useLibraryActions({
           showToast('Track could not be moved to Recycle Bin.', 'error');
           return;
         }
+        cancelWorkerRequestsForTracks([trackId]);
         removeTrackFromActiveQueue(trackId);
         setSyncEditorTrack((prev) => (prev?.id === trackId ? null : prev));
+        setRenameTrack?.((prev) => (prev?.id === trackId ? null : prev));
         await refreshLibraryFromDb();
         showToast(
           target ? `Moved "${target.title}" to Recycle Bin.` : 'Moved song to Recycle Bin.',
@@ -380,6 +512,7 @@ export function useLibraryActions({
       handleRestoreTrack,
       refreshLibraryFromDb,
       removeTrackFromActiveQueue,
+      setRenameTrack,
       setSyncEditorTrack,
       showToast,
       tracksRef,
@@ -390,16 +523,9 @@ export function useLibraryActions({
     async (trackId: string) => {
       try {
         const target = tracksRef.current.find((t) => t.id === trackId);
+        // Wait for the IndexedDB transaction to fully commit before clearing refs and refreshing storage stats
         await deleteTrack(trackId);
-        removeTrackFromActiveQueue(trackId);
-        autoLyricAttemptedRef.current.delete(trackId);
-        waveAttemptedRef.current.delete(trackId);
-        setFailedSourcesByTrack((prev) => {
-          if (!(trackId in prev)) return prev;
-          const next = { ...prev };
-          delete next[trackId];
-          return next;
-        });
+        purgeTrackReferencesFromState([trackId]);
         await refreshLibraryFromDb();
         showToast(
           target
@@ -411,15 +537,7 @@ export function useLibraryActions({
         showToast('Could not permanently delete song.', 'error');
       }
     },
-    [
-      autoLyricAttemptedRef,
-      refreshLibraryFromDb,
-      removeTrackFromActiveQueue,
-      setFailedSourcesByTrack,
-      showToast,
-      tracksRef,
-      waveAttemptedRef,
-    ]
+    [purgeTrackReferencesFromState, refreshLibraryFromDb, showToast, tracksRef]
   );
 
   const handleRestoreAllTrashed = useCallback(async () => {
@@ -440,24 +558,7 @@ export function useLibraryActions({
   const handleEmptyRecycleBin = useCallback(async () => {
     try {
       const deletedIds = await emptyRecycleBin();
-      for (const id of deletedIds) {
-        removeTrackFromActiveQueue(id);
-        autoLyricAttemptedRef.current.delete(id);
-        waveAttemptedRef.current.delete(id);
-      }
-      if (deletedIds.length > 0) {
-        setFailedSourcesByTrack((prev) => {
-          const next = { ...prev };
-          let changed = false;
-          for (const id of deletedIds) {
-            if (id in next) {
-              delete next[id];
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
+      purgeTrackReferencesFromState(deletedIds);
       await refreshLibraryFromDb();
       if (deletedIds.length > 0) {
         showToast(
@@ -470,14 +571,7 @@ export function useLibraryActions({
       console.error('Empty recycle bin error:', err);
       showToast('Could not empty Recycle Bin.', 'error');
     }
-  }, [
-    autoLyricAttemptedRef,
-    refreshLibraryFromDb,
-    removeTrackFromActiveQueue,
-    setFailedSourcesByTrack,
-    showToast,
-    waveAttemptedRef,
-  ]);
+  }, [purgeTrackReferencesFromState, refreshLibraryFromDb, showToast]);
 
   const handleDownloadTrack = useCallback(
     async (track: TrackRecord) => {
@@ -518,20 +612,69 @@ export function useLibraryActions({
   );
 
   const handleClearAllVault = useCallback(async () => {
+    cancelAllWorkerRequests();
     userPausedRef.current = true;
     shouldAutoPlayRef.current = false;
     loadedTrackIdRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.removeAttribute('src');
+      audioRef.current.load();
     }
+    if (activeObjectUrlRef?.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+    if (preloadedNextRef?.current) {
+      URL.revokeObjectURL(preloadedNextRef.current.url);
+      preloadedNextRef.current = null;
+    }
+    await clearAllVaultData();
+    resetPlaybackTimeStore(0);
     setIsPlaying(false);
+    setDuration(0);
     setQueue([]);
     setCurrentIndex(-1);
-    await clearAllVaultData();
+    setMediaSessionPlaybackState('none');
+    cleanupMediaSessionArtwork();
+    setSyncEditorTrack(null);
+    setRenameTrack?.(null);
+    setLyricsMap?.({});
+    setWaveReadyIds?.({});
+    setCurrentWaveAnimation?.(null);
+    setFailedSourcesByTrack({});
+    autoLyricAttemptedRef.current.clear();
+    waveAttemptedRef.current.clear();
+    setNowPlayingOpen?.(false);
+    setFullscreenLyricsOpen?.(false);
+    setVisualizerOpen?.(false);
     await refreshLibraryFromDb();
     showToast('Offline vault cleared.');
-  }, [audioRef, loadedTrackIdRef, refreshLibraryFromDb, setCurrentIndex, setIsPlaying, setQueue, shouldAutoPlayRef, showToast, userPausedRef]);
+  }, [
+    activeObjectUrlRef,
+    audioRef,
+    autoLyricAttemptedRef,
+    loadedTrackIdRef,
+    preloadedNextRef,
+    refreshLibraryFromDb,
+    setCurrentIndex,
+    setCurrentWaveAnimation,
+    setDuration,
+    setFailedSourcesByTrack,
+    setFullscreenLyricsOpen,
+    setIsPlaying,
+    setLyricsMap,
+    setNowPlayingOpen,
+    setQueue,
+    setRenameTrack,
+    setSyncEditorTrack,
+    setVisualizerOpen,
+    setWaveReadyIds,
+    shouldAutoPlayRef,
+    showToast,
+    userPausedRef,
+    waveAttemptedRef,
+  ]);
 
   const handleRequestPersistence = useCallback(async () => {
     if (typeof navigator !== 'undefined' && navigator.storage?.persist) {

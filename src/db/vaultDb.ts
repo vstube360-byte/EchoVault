@@ -174,6 +174,28 @@ export async function updateTrack(track: TrackRecord): Promise<void> {
   await runTx([STORE_TRACKS], 'readwrite', (tx) => tx.objectStore(STORE_TRACKS).put(track));
 }
 
+/**
+ * Updates a track only if it still exists in IndexedDB (prevents background lookups
+ * from accidentally resurrecting a permanently deleted song or clearing deletedAt).
+ */
+export async function updateTrackIfExists(track: TrackRecord): Promise<boolean> {
+  let updated = false;
+  await runTx([STORE_TRACKS], 'readwrite', (tx) => {
+    const store = tx.objectStore(STORE_TRACKS);
+    const req = store.get(track.id);
+    req.addEventListener('success', () => {
+      const existing = req.result as TrackRecord | undefined;
+      if (!existing || existing.deletedAt) return;
+      store.put({
+        ...existing,
+        ...track,
+      });
+      updated = true;
+    });
+  });
+  return updated;
+}
+
 export async function getAudioBlob(trackId: string): Promise<Blob | null> {
   const rec = await runTx<AudioBlobRecord | undefined>([STORE_AUDIO], 'readonly', (tx) =>
     tx.objectStore(STORE_AUDIO).get(trackId)
@@ -190,13 +212,14 @@ export async function getAllAudioBlobIds(): Promise<Set<string>> {
 
 export async function deleteTrack(trackId: string): Promise<void> {
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS, STORE_META],
     'readwrite',
     (tx) => {
       tx.objectStore(STORE_TRACKS).delete(trackId);
       tx.objectStore(STORE_AUDIO).delete(trackId);
       tx.objectStore(STORE_LYRICS).delete(trackId);
       tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId);
+      tx.objectStore(STORE_META).delete(`track_canvas_v1::${trackId}`);
 
       // Remove deleted track from any custom playlists
       const playlistStore = tx.objectStore(STORE_PLAYLISTS);
@@ -272,7 +295,7 @@ export async function restoreAllTrashedTracks(): Promise<number> {
 export async function emptyRecycleBin(): Promise<string[]> {
   const deletedIds: string[] = [];
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_BEAT_ANIMATIONS, STORE_PLAYLISTS, STORE_META],
     'readwrite',
     (tx) => {
       const trackStore = tx.objectStore(STORE_TRACKS);
@@ -280,6 +303,7 @@ export async function emptyRecycleBin(): Promise<string[]> {
       const lyricStore = tx.objectStore(STORE_LYRICS);
       const beatStore = tx.objectStore(STORE_BEAT_ANIMATIONS);
       const playlistStore = tx.objectStore(STORE_PLAYLISTS);
+      const metaStore = tx.objectStore(STORE_META);
 
       const req = trackStore.getAll();
       req.addEventListener('success', () => {
@@ -291,6 +315,7 @@ export async function emptyRecycleBin(): Promise<string[]> {
             audioStore.delete(item.id);
             lyricStore.delete(item.id);
             beatStore.delete(item.id);
+            metaStore.delete(`track_canvas_v1::${item.id}`);
             deletedIds.push(item.id);
             trashedSet.add(item.id);
           }
@@ -321,6 +346,20 @@ export async function getAllLyrics(): Promise<LyricRecord[]> {
 
 export async function saveLyric(lyric: LyricRecord): Promise<void> {
   await runTx([STORE_LYRICS], 'readwrite', (tx) => tx.objectStore(STORE_LYRICS).put(lyric));
+}
+
+export async function saveLyricIfTrackExists(lyric: LyricRecord): Promise<boolean> {
+  let saved = false;
+  await runTx([STORE_TRACKS, STORE_LYRICS], 'readwrite', (tx) => {
+    const req = tx.objectStore(STORE_TRACKS).get(lyric.trackId);
+    req.addEventListener('success', () => {
+      const existing = req.result as TrackRecord | undefined;
+      if (!existing || existing.deletedAt) return;
+      tx.objectStore(STORE_LYRICS).put(lyric);
+      saved = true;
+    });
+  });
+  return saved;
 }
 
 export async function deleteLyric(trackId: string): Promise<void> {
@@ -368,6 +407,20 @@ export async function saveBeatAnimation(anim: BeatAnimationTrack): Promise<void>
   );
 }
 
+export async function saveBeatAnimationIfTrackExists(anim: BeatAnimationTrack): Promise<boolean> {
+  let saved = false;
+  await runTx([STORE_TRACKS, STORE_BEAT_ANIMATIONS], 'readwrite', (tx) => {
+    const req = tx.objectStore(STORE_TRACKS).get(anim.trackId);
+    req.addEventListener('success', () => {
+      const existing = req.result as TrackRecord | undefined;
+      if (!existing || existing.deletedAt) return;
+      tx.objectStore(STORE_BEAT_ANIMATIONS).put(anim);
+      saved = true;
+    });
+  });
+  return saved;
+}
+
 export async function deleteBeatAnimation(trackId: string): Promise<void> {
   await runTx([STORE_BEAT_ANIMATIONS], 'readwrite', (tx) =>
     tx.objectStore(STORE_BEAT_ANIMATIONS).delete(trackId)
@@ -402,14 +455,24 @@ export async function purgePrebuiltDemoLibrary(): Promise<void> {
 
 export async function clearAllVaultData(): Promise<void> {
   await runTx(
-    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_PLAYLISTS, STORE_BEAT_ANIMATIONS],
+    [STORE_TRACKS, STORE_AUDIO, STORE_LYRICS, STORE_PLAYLISTS, STORE_BEAT_ANIMATIONS, STORE_META],
     'readwrite',
     (tx) => {
       tx.objectStore(STORE_TRACKS).clear();
       tx.objectStore(STORE_AUDIO).clear();
       tx.objectStore(STORE_LYRICS).clear();
       tx.objectStore(STORE_PLAYLISTS).clear();
-      return tx.objectStore(STORE_BEAT_ANIMATIONS).clear();
+      tx.objectStore(STORE_BEAT_ANIMATIONS).clear();
+      const metaStore = tx.objectStore(STORE_META);
+      const req = metaStore.getAllKeys();
+      req.addEventListener('success', () => {
+        const keys = (req.result as IDBValidKey[]) || [];
+        for (const key of keys) {
+          if (typeof key === 'string' && key.startsWith('track_canvas_v1::')) {
+            metaStore.delete(key);
+          }
+        }
+      });
     }
   );
 }
