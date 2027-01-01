@@ -368,7 +368,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   const isUserReadingRef = useRef<boolean>(false);
   const manualScrollTimerRef = useRef<number | null>(null);
   const scrollAnimRafRef = useRef<number | null>(null);
-  const scrollSpringRef = useRef<Spring>(new Spring(0, 1.85, 0.94));
+  const scrollSpringRef = useRef<Spring>(new Spring(0, 1.55, 0.96));
   const lastSpringPerfRef = useRef<number>(0);
   const lastScrollPosRef = useRef<number>(0);
   const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
@@ -422,7 +422,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
   }, []);
 
   const writeProgrammaticScroll = useCallback((container: HTMLDivElement, top: number) => {
-    programmaticScrollUntilRef.current = performance.now() + 90;
+    programmaticScrollUntilRef.current = performance.now() + 180;
     container.scrollTop = top;
   }, []);
 
@@ -433,8 +433,12 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
       const spring = scrollSpringRef.current;
       if (scrollAnimRafRef.current === null) {
-        spring.SetGoal(container.scrollTop, true);
-        lastScrollPosRef.current = container.scrollTop;
+        const startPos =
+          Math.abs(container.scrollTop - lastScrollPosRef.current) > 4
+            ? container.scrollTop
+            : lastScrollPosRef.current;
+        spring.SetGoal(startPos, true);
+        lastScrollPosRef.current = startPos;
         lastSpringPerfRef.current = performance.now();
       }
       spring.SetGoal(targetTop);
@@ -676,6 +680,8 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
 
   const handleNativeScroll = useCallback(() => {
     if (performance.now() < programmaticScrollUntilRef.current) return;
+    const container = scrollContainerRef.current;
+    if (container && Math.abs(container.scrollTop - lastScrollPosRef.current) < 8) return;
     handleManualScrollIntent();
   }, [handleManualScrollIntent]);
 
@@ -773,7 +779,7 @@ export const SyncedLyricsList: React.FC<SyncedLyricsListProps> = React.memo(({
             fullscreenMode
               ? 'gap-y-6 pb-[34vh] pt-[24vh] sm:gap-y-7'
               : compact
-                ? 'gap-y-4 py-12'
+                ? 'gap-y-4 py-[96px]'
                 : 'gap-y-5 pb-[28vh] pt-[18vh]'
           }`}
         >

@@ -291,7 +291,8 @@ function drawAnimatedWordRows(
         ctx.fillStyle = options.pastColor;
         ctx.fillText(tok.word.text, tx, baseY);
       } else if (tok.isCurrent) {
-        const liftY = options.isPrimaryMain ? -3 : -1.5;
+        const arc = Math.sin(Math.max(0, Math.min(1, tok.progress)) * Math.PI);
+        const liftY = (options.isPrimaryMain ? -3 : -1.5) * arc;
         const gradStart = tx;
         const gradEnd = Math.max(tx + 2, tx + tok.width);
         const litStop = Math.min(1, Math.max(0.28, tok.progress + 0.16));
@@ -653,14 +654,15 @@ export class PipLyricsCanvasRenderer {
       : Math.max(1, mainPlainLines.length);
     const mainHeight = mainRowCount * mainLineHeight;
 
-    // Show romanization & background vocals fully on focused line, compactly fade on neighbors
-    const showSecondaryDetails = options.focus > 0.35;
+    // Smoothly blend secondary details (romanization & background vocals) so block height never pops mid-glide
+    const rawReveal = Math.max(0, Math.min(1, (options.focus - 0.12) / 0.5));
+    const secondaryReveal = rawReveal * rawReveal * (3 - 2 * rawReveal);
 
     const romFont = 22;
     const romLineHeight = 30;
     let romRows: MeasuredLineRow[] = [];
     let romPlainLines: string[] = [];
-    if (options.isWordMode && showSecondaryDetails && romWords && romWords.length > 0) {
+    if (options.isWordMode && romWords && romWords.length > 0) {
       ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
       romRows = layoutWordClustersToLines(
         ctx,
@@ -670,7 +672,7 @@ export class PipLyricsCanvasRenderer {
         options.isActiveSlot && options.isMainTrackActive,
         2
       ).rows;
-    } else if (!options.isWordMode && showSecondaryDetails && (line.romanized || romWords?.length)) {
+    } else if (!options.isWordMode && (line.romanized || romWords?.length)) {
       const romStr =
         line.romanized ||
         (romWords ?? []).map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim();
@@ -690,7 +692,7 @@ export class PipLyricsCanvasRenderer {
     const bgLineHeight = 33;
     let bgRows: MeasuredLineRow[] = [];
     let bgPlainLines: string[] = [];
-    if (showSecondaryDetails && bgWords) {
+    if (bgWords) {
       ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
       bgRows = layoutWordClustersToLines(
         ctx,
@@ -700,7 +702,7 @@ export class PipLyricsCanvasRenderer {
         options.isActiveSlot && options.isBgTrackActive,
         2
       ).rows;
-    } else if (showSecondaryDetails && line.backgroundText) {
+    } else if (line.backgroundText) {
       ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
       bgPlainLines = wrapPlainText(ctx, line.backgroundText, maxTextW, 1);
     }
@@ -715,7 +717,7 @@ export class PipLyricsCanvasRenderer {
     const bgRomLineHeight = 24;
     let bgRomRows: MeasuredLineRow[] = [];
     let bgRomPlainLines: string[] = [];
-    if (options.isWordMode && showSecondaryDetails && bgRomWords && bgRomWords.length > 0) {
+    if (options.isWordMode && bgRomWords && bgRomWords.length > 0) {
       ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
       bgRomRows = layoutWordClustersToLines(
         ctx,
@@ -725,11 +727,7 @@ export class PipLyricsCanvasRenderer {
         options.isActiveSlot && options.isBgTrackActive,
         1
       ).rows;
-    } else if (
-      !options.isWordMode &&
-      showSecondaryDetails &&
-      (line.backgroundRomanized || bgRomWords?.length)
-    ) {
+    } else if (!options.isWordMode && (line.backgroundRomanized || bgRomWords?.length)) {
       const bgRomStr =
         line.backgroundRomanized ||
         (bgRomWords ?? []).map((w) => (w.joinWithNext ? w.text : `${w.text} `)).join('').trim();
@@ -745,15 +743,19 @@ export class PipLyricsCanvasRenderer {
           ? 4 + bgRomPlainLines.length * bgRomLineHeight
           : 0;
 
-    const totalBlockH = mainHeight + romHeight + bgHeight + bgRomHeight;
+    // Keep full measured height for vertical centering so lines never jump up/down as secondary details fade in
+    const fullSecondaryHeight = romHeight + bgHeight + bgRomHeight;
+    const totalBlockH = mainHeight + fullSecondaryHeight;
     const leftX = centerX - maxTextW / 2;
+    const baseOpacity = Math.max(0, Math.min(1, options.opacity));
 
     ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, options.opacity));
+    ctx.globalAlpha = baseOpacity;
     ctx.translate(leftX, centerY);
     ctx.scale(options.scale, options.scale);
 
-    let cursorY = -totalBlockH / 2;
+    // Center strictly around the main line when unfocused, gliding smoothly to full block center as details appear
+    let cursorY = -(mainHeight + fullSecondaryHeight * secondaryReveal) / 2;
     const litMain = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.lit);
     const dimMainActive = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.wordUpcoming);
     const inactiveMain = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.inactiveLine);
@@ -786,84 +788,89 @@ export class PipLyricsCanvasRenderer {
     }
     cursorY += mainHeight;
 
-    // 2. Animated Romanization
-    const romLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romLit);
-    const romUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romUnlit);
-    const romInactive = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romInactive);
+    // 2. Animated Romanization (smoothly faded with secondaryReveal)
+    if (secondaryReveal > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = baseOpacity * secondaryReveal;
+      const romLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romLit);
+      const romUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romUnlit);
+      const romInactive = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.romInactive);
 
-    if (romRows.length > 0) {
-      cursorY += 8;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
-      drawAnimatedWordRows(ctx, romRows, 0, cursorY, romLineHeight, romFont, {
-        trackActive: options.isActiveSlot && options.isMainTrackActive,
-        isPrimaryMain: false,
-        glowRgba: 'rgba(255, 255, 255, 0.2)',
-        dimColor: options.isActiveSlot ? romUnlit : romInactive,
-        pastColor: romLit,
-        litColor: romLit,
-      });
-      cursorY += romRows.length * romLineHeight;
-    } else if (romPlainLines.length > 0) {
-      cursorY += 8;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle =
-        options.isActiveSlot && options.isMainTrackActive ? romLit : romInactive;
-      for (let i = 0; i < romPlainLines.length; i++) {
-        ctx.fillText(romPlainLines[i], 0, cursorY + i * romLineHeight + romLineHeight / 2);
+      if (romRows.length > 0) {
+        cursorY += 8;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
+        drawAnimatedWordRows(ctx, romRows, 0, cursorY, romLineHeight, romFont, {
+          trackActive: options.isActiveSlot && options.isMainTrackActive,
+          isPrimaryMain: false,
+          glowRgba: 'rgba(255, 255, 255, 0.2)',
+          dimColor: options.isActiveSlot ? romUnlit : romInactive,
+          pastColor: romLit,
+          litColor: romLit,
+        });
+        cursorY += romRows.length * romLineHeight;
+      } else if (romPlainLines.length > 0) {
+        cursorY += 8;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${romFont}px ${ROMAN_FAMILY}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle =
+          options.isActiveSlot && options.isMainTrackActive ? romLit : romInactive;
+        for (let i = 0; i < romPlainLines.length; i++) {
+          ctx.fillText(romPlainLines[i], 0, cursorY + i * romLineHeight + romLineHeight / 2);
+        }
+        cursorY += romPlainLines.length * romLineHeight;
       }
-      cursorY += romPlainLines.length * romLineHeight;
-    }
 
-    // 3. Background Vocal
-    const bgLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgLit);
-    const bgUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgUnlit);
+      // 3. Background Vocal
+      const bgLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgLit);
+      const bgUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgUnlit);
 
-    if (bgRows.length > 0) {
-      cursorY += 10;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
-      drawAnimatedWordRows(ctx, bgRows, 0, cursorY, bgLineHeight, bgFont, {
-        trackActive: options.isActiveSlot && options.isBgTrackActive,
-        isPrimaryMain: false,
-        glowRgba: 'rgba(255, 255, 255, 0.18)',
-        dimColor: bgUnlit,
-        pastColor: bgLit,
-        litColor: bgLit,
-      });
-      cursorY += bgRows.length * bgLineHeight;
-    } else if (bgPlainLines.length > 0) {
-      cursorY += 10;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgLit : lyricInkRgba(0.56);
-      ctx.fillText(bgPlainLines[0], 0, cursorY + bgLineHeight / 2);
-      cursorY += bgLineHeight;
-    }
+      if (bgRows.length > 0) {
+        cursorY += 10;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
+        drawAnimatedWordRows(ctx, bgRows, 0, cursorY, bgLineHeight, bgFont, {
+          trackActive: options.isActiveSlot && options.isBgTrackActive,
+          isPrimaryMain: false,
+          glowRgba: 'rgba(255, 255, 255, 0.18)',
+          dimColor: bgUnlit,
+          pastColor: bgLit,
+          litColor: bgLit,
+        });
+        cursorY += bgRows.length * bgLineHeight;
+      } else if (bgPlainLines.length > 0) {
+        cursorY += 10;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightBg} ${bgFont}px ${FONT_FAMILY}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgLit : lyricInkRgba(0.56);
+        ctx.fillText(bgPlainLines[0], 0, cursorY + bgLineHeight / 2);
+        cursorY += bgLineHeight;
+      }
 
-    // 4. Background Romanization
-    const bgRomLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomLit);
-    const bgRomUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomUnlit);
+      // 4. Background Romanization
+      const bgRomLit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomLit);
+      const bgRomUnlit = lyricInkRgba(LYRIC_VISUAL_SPEC.alpha.bgRomUnlit);
 
-    if (bgRomRows.length > 0) {
-      cursorY += 4;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
-      drawAnimatedWordRows(ctx, bgRomRows, 0, cursorY, bgRomLineHeight, bgRomFont, {
-        trackActive: options.isActiveSlot && options.isBgTrackActive,
-        isPrimaryMain: false,
-        glowRgba: 'rgba(255, 255, 255, 0.15)',
-        dimColor: bgRomUnlit,
-        pastColor: bgRomLit,
-        litColor: bgRomLit,
-      });
-    } else if (bgRomPlainLines.length > 0) {
-      cursorY += 4;
-      ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgRomLit : lyricInkRgba(0.52);
-      ctx.fillText(bgRomPlainLines[0], 0, cursorY + bgRomLineHeight / 2);
+      if (bgRomRows.length > 0) {
+        cursorY += 4;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
+        drawAnimatedWordRows(ctx, bgRomRows, 0, cursorY, bgRomLineHeight, bgRomFont, {
+          trackActive: options.isActiveSlot && options.isBgTrackActive,
+          isPrimaryMain: false,
+          glowRgba: 'rgba(255, 255, 255, 0.15)',
+          dimColor: bgRomUnlit,
+          pastColor: bgRomLit,
+          litColor: bgRomLit,
+        });
+      } else if (bgRomPlainLines.length > 0) {
+        cursorY += 4;
+        ctx.font = `${LYRIC_VISUAL_SPEC.weightRoman} ${bgRomFont}px ${ROMAN_FAMILY}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = options.isActiveSlot && options.isBgTrackActive ? bgRomLit : lyricInkRgba(0.52);
+        ctx.fillText(bgRomPlainLines[0], 0, cursorY + bgRomLineHeight / 2);
+      }
+      ctx.restore();
     }
 
     ctx.restore();
@@ -908,8 +915,8 @@ export class PipLyricsCanvasRenderer {
 
     const dt =
       this.lastRenderNowMs > 0
-        ? Math.min(0.1, Math.max(0.008, (state.nowMs - this.lastRenderNowMs) / 1000))
-        : 0.033;
+        ? Math.min(0.25, Math.max(0.004, (state.nowMs - this.lastRenderNowMs) / 1000))
+        : 0.016;
     this.lastRenderNowMs = state.nowMs;
 
     if (!this.scrollInitialized || this.scrollTrackKey !== trackKey) {
@@ -918,13 +925,13 @@ export class PipLyricsCanvasRenderer {
       this.scrollInitialized = true;
     } else {
       const diff = rawTarget - this.scrollPos;
-      if (Math.abs(diff) > 3.5) {
-        // Large seek jump: snap near the target so it still glides smoothly in the right direction
-        this.scrollPos = rawTarget - Math.sign(diff) * 1.8;
-      } else if (Math.abs(diff) > 0.001) {
-        // Smooth exponential ease-out camera glide (feels identical to Apple Music lyrics scroll)
-        const smoothing = 1 - Math.exp(-8.5 * dt);
-        this.scrollPos += diff * smoothing;
+      if (Math.abs(diff) > 0.001) {
+        // Smooth exponential ease-out camera glide with no teleport snaps
+        const smoothing = 1 - Math.exp(-7.2 * dt);
+        const step = diff * smoothing;
+        const maxStep = 6 * dt;
+        this.scrollPos +=
+          Math.abs(diff) > 3.5 ? Math.sign(step) * Math.min(Math.abs(step), maxStep) : step;
       } else {
         this.scrollPos = rawTarget;
       }

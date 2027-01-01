@@ -188,6 +188,13 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
     () => buildLineRomanizationMaps(structuredLyric),
     [structuredLyric]
   );
+  const trackHasRomanization = useMemo(
+    () =>
+      Object.keys(romanizedWordsMap).length > 0 ||
+      Object.keys(bgRomanizedWordsMap).length > 0 ||
+      structuredLyric.lines.some((l) => Boolean(l.romanized || l.backgroundRomanized)),
+    [romanizedWordsMap, bgRomanizedWordsMap, structuredLyric.lines]
+  );
   const [showRomanization, setShowRomanization] = useState<boolean>(() =>
     getStoredShowRomanization()
   );
@@ -364,10 +371,40 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
       : null;
   const romWords = activeLine ? romanizedWordsMap[activeLine.id] : undefined;
   const bgRomWords = activeLine ? bgRomanizedWordsMap[activeLine.id] : undefined;
-  const hasAnyRomanization =
-    showRomanization && Boolean(romWords?.length || bgRomWords?.length);
+  const useTallStrip = showRomanization && trackHasRomanization;
   const isWordMode = structuredLyric.syncMode === 'word';
   const slideDir = slideDirRef.current;
+
+  const stripLineVariants = useMemo(
+    () => ({
+      enter: (dir: number) => ({
+        opacity: 0,
+        y: dir * 14,
+        scale: 0.975,
+      }),
+      center: {
+        opacity: 1,
+        y: 0,
+        scale: 1,
+        transition: {
+          y: { duration: 0.34, ease: [0.22, 1, 0.36, 1] as const },
+          scale: { duration: 0.34, ease: [0.22, 1, 0.36, 1] as const },
+          opacity: { duration: 0.24, ease: 'easeOut' as const },
+        },
+      },
+      exit: (dir: number) => ({
+        opacity: 0,
+        y: dir * -12,
+        scale: 0.975,
+        transition: {
+          y: { duration: 0.22, ease: [0.4, 0, 1, 1] as const },
+          scale: { duration: 0.22, ease: [0.4, 0, 1, 1] as const },
+          opacity: { duration: 0.16, ease: 'easeIn' as const },
+        },
+      }),
+    }),
+    []
+  );
 
   return (
     <div
@@ -382,21 +419,30 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         }
       }}
       aria-label="Open full-screen animated lyrics"
-      className={`group relative flex w-full cursor-pointer items-center justify-center overflow-hidden border-b border-ev-border/70 bg-ev-bg/45 px-4 text-center transition-colors hover:bg-ev-hover/60 sm:px-6 ${
-        hasAnyRomanization ? 'h-[54px]' : 'h-[44px]'
+      className={`group relative flex w-full cursor-pointer items-center justify-center overflow-hidden border-b border-ev-border/70 bg-ev-bg/45 px-4 text-center transition-[height,background-color] duration-200 ease-out hover:bg-ev-hover/60 sm:px-6 ${
+        useTallStrip ? 'h-[54px]' : 'h-[44px]'
       }`}
     >
-      <div className="relative h-full w-full overflow-hidden">
+      <div
+        className="relative h-full w-full overflow-hidden"
+        style={{
+          WebkitMaskImage:
+            'linear-gradient(to bottom, transparent 0%, black 16%, black 84%, transparent 100%)',
+          maskImage:
+            'linear-gradient(to bottom, transparent 0%, black 16%, black 84%, transparent 100%)',
+        }}
+      >
         <AnimatePresence initial={false} custom={slideDir}>
           {slot.isInterlude ? (
             <motion.div
               key="mini-interlude"
               data-mp-slot={currentSlotKey}
-              initial={{ opacity: 0, y: slideDir * 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: slideDir * -20 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute inset-0 flex items-center justify-center gap-2 py-1"
+              custom={slideDir}
+              variants={stripLineVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="absolute inset-0 flex items-center justify-center gap-2 py-1 will-change-transform"
               aria-label="Instrumental interlude"
             >
               {[0, 1, 2].map((dot) => (
@@ -414,11 +460,12 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
             <motion.div
               key={`${trackId}_strip_${activeLine.id}_${slot.activeLineIndex}`}
               data-mp-slot={currentSlotKey}
-              initial={{ opacity: 0, y: slideDir * 22 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: slideDir * -22 }}
-              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute inset-0 flex max-w-full flex-col items-center justify-center leading-[1.32]"
+              custom={slideDir}
+              variants={stripLineVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="absolute inset-0 flex max-w-full flex-col items-center justify-center leading-[1.32] will-change-transform"
             >
               <div className="flex max-w-full items-baseline justify-center gap-x-2.5 overflow-hidden px-1 py-0.5 text-ellipsis whitespace-nowrap">
                 <span
@@ -488,10 +535,12 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
             <motion.span
               key="mini-waiting"
               data-mp-slot={currentSlotKey}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 0.6 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 flex items-center justify-center font-display text-[12px] font-semibold tracking-[-0.018em]"
+              custom={slideDir}
+              variants={stripLineVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              className="absolute inset-0 flex items-center justify-center font-display text-[12px] font-semibold tracking-[-0.018em] will-change-transform"
               style={{ color: 'rgba(var(--sl-ink-rgb), 0.5)' }}
             >
               Lyrics

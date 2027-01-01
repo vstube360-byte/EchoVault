@@ -111,6 +111,10 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
     }, []);
 
     const lastFrameSigRef = useRef<string>('');
+    const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
+      mediaTime: 0,
+      perfNow: 0,
+    });
 
     const drawCanvasFrame = useCallback(
       (force = false) => {
@@ -125,7 +129,18 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
           });
         }
         const s = stateRef.current;
-        const curTime = audioRef.current?.currentTime ?? 0;
+        const nowMs = performance.now();
+        const el = audioRef.current;
+        const rawTime = el?.currentTime ?? 0;
+        const clock = mediaClockRef.current;
+        let curTime = rawTime;
+        if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
+          clock.mediaTime = rawTime;
+          clock.perfNow = nowMs;
+        } else if (el && !el.paused && !el.ended && s.isPlaying) {
+          const extraSec = Math.min(0.08, Math.max(0, (nowMs - clock.perfNow) / 1000)) * (el.playbackRate || 1);
+          curTime = rawTime + extraSec;
+        }
         const showRom = getStoredShowRomanization();
         // Skip redundant full-canvas repaints while paused on identical state (saves iOS CPU/battery)
         if (!force && !s.isPlaying) {
@@ -144,7 +159,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
           duration: s.duration || s.track?.duration || 0,
           isPlaying: s.isPlaying,
           showRomanization: showRom,
-          nowMs: performance.now(),
+          nowMs,
         });
       },
       [audioRef]
@@ -182,7 +197,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
         } else {
           const tick = (now: number) => {
             if (stopped) return;
-            const intervalMs = stateRef.current.isPlaying ? 32 : 180;
+            const intervalMs = stateRef.current.isPlaying ? 16 : 180;
             if (now - lastDraw >= intervalMs) {
               lastDraw = now;
               drawCanvasFrame();
