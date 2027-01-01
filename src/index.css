@@ -417,6 +417,50 @@ input[type="range"].ev-slider::-moz-range-thumb {
   -webkit-text-fill-color: rgba(var(--sl-ink-rgb), 0.96);
 }
 
+/* Bottom bar MiniPlayer word sweep — matches main .sl-word continuous gradient math */
+.ev-mp-word {
+  display: inline-block;
+  font-family: var(--font-display);
+  letter-spacing: -0.018em;
+  --mp-fade-width: 0.882em;
+  --mp-alpha: 0.96;
+  --mp-alpha-end: 0.34;
+  --SLM_GradientPosition: -50%;
+  background-image: linear-gradient(
+    to right,
+    rgba(var(--sl-ink-rgb), var(--mp-alpha)) calc(50% - var(--mp-fade-width) / 2),
+    rgba(var(--sl-ink-rgb), var(--mp-alpha-end)) calc(50% + var(--mp-fade-width) / 2)
+  );
+  background-size: calc(200% + var(--mp-fade-width)) 100%;
+  background-repeat: no-repeat;
+  background-position: calc((100% - var(--SLM_GradientPosition)) / 1.5) 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.ev-mp-word--bg {
+  --mp-alpha: 0.68;
+  --mp-alpha-end: 0.22;
+}
+
+.ev-mp-word--rom {
+  font-family: var(--font-sans);
+  letter-spacing: 0.008em;
+  --mp-fade-width: 0.95em;
+  --mp-alpha: 0.82;
+  --mp-alpha-end: 0.3;
+}
+
+.ev-mp-word--bgRom {
+  font-family: var(--font-sans);
+  letter-spacing: 0.008em;
+  --mp-fade-width: 0.95em;
+  --mp-alpha: 0.64;
+  --mp-alpha-end: 0.2;
+}
+
 .ev-lyric-line {
   contain: layout style;
   transition:

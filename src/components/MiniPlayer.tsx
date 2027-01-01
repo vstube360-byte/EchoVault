@@ -121,8 +121,19 @@ interface DomWordSpanProps {
 
 const DomWordSpan: React.FC<DomWordSpanProps> = React.memo(({ words, role, onWordClick }) => {
   const clusters = useMemo(() => groupWordsIntoClusters(words), [words]);
+  const roleClass =
+    role === 'main'
+      ? 'font-bold'
+      : role === 'bg'
+        ? 'ev-mp-word--bg font-semibold'
+        : role === 'rom'
+          ? 'ev-mp-word--rom font-medium'
+          : 'ev-mp-word--bgRom font-medium';
   return (
-    <span className="inline-flex flex-nowrap items-baseline gap-x-[0.27em]">
+    <span
+      data-mp-track={role}
+      className="relative inline-flex flex-nowrap items-baseline gap-x-[0.27em]"
+    >
       {clusters.map((cluster, cIdx) => {
         const inner = cluster.map((word, wIdx) => (
           <span
@@ -130,18 +141,11 @@ const DomWordSpan: React.FC<DomWordSpanProps> = React.memo(({ words, role, onWor
             data-mp-word={role}
             data-start={word.startTime}
             data-end={Math.max(word.startTime + 0.05, word.endTime)}
-            data-state="upcoming"
             onClick={(ev) => {
               ev.stopPropagation();
               onWordClick(word.startTime);
             }}
-            className={`ev-spicy-word ev-spicy-word--fast cursor-pointer ${
-              role === 'main'
-                ? 'font-bold'
-                : role === 'bg'
-                  ? 'font-semibold opacity-85'
-                  : 'font-medium opacity-85'
-            }`}
+            className={`ev-mp-word cursor-pointer ${roleClass}`}
           >
             {word.text}
           </span>
@@ -159,6 +163,29 @@ const DomWordSpan: React.FC<DomWordSpanProps> = React.memo(({ words, role, onWor
   );
 });
 
+interface MpSweepSpan {
+  el: HTMLSpanElement;
+  start: number;
+  end: number;
+  x: number;
+  w: number;
+  reach: number;
+  lastGrad: number;
+}
+
+interface MpSweepTrack {
+  spans: MpSweepSpan[];
+  edges: number[];
+  fade: number;
+}
+
+interface MpSweepCache {
+  slotKey: string;
+  showRom: boolean;
+  containerW: number;
+  tracks: MpSweepTrack[];
+}
+
 interface MiniPlayerLyricsStripProps {
   trackId: string;
   lyric: LyricRecord;
@@ -172,7 +199,8 @@ interface MiniPlayerLyricsStripProps {
 /**
  * Zero-rerender live-lyrics strip styled identically to SyncedLyricsList.
  * React only updates when the active line index changes (~once every few seconds);
- * word sweeps and progress bar animate smoothly via direct DOM updates in rAF.
+ * word sweeps use the same continuous row-wide gradient edge formula as the main
+ * lyrics (via --SLM_GradientPosition) with cached layout metrics and direct DOM updates.
  */
 const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo(({
   trackId,
@@ -205,9 +233,11 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   const slideDirRef = useRef<number>(1);
   const activeKeyRef = useRef<string>('');
   const prevLineIdxRef = useRef<number>(-1);
-  const mediaClockRef = useRef<{ mediaTime: number; perfNow: number }>({
+  const sweepCacheRef = useRef<MpSweepCache | null>(null);
+  const mediaClockRef = useRef<{ mediaTime: number; perfNow: number; lastOut: number }>({
     mediaTime: 0,
     perfNow: 0,
+    lastOut: 0,
   });
 
   const [slot, setSlot] = useState<{ activeLineIndex: number; isInterlude: boolean }>(() => {
@@ -221,6 +251,71 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   // Track the currently rendered slot key so DOM lookups never hit an exiting sibling or a nulled ref
   const renderedSlotKeyRef = useRef<string>(currentSlotKey);
   renderedSlotKeyRef.current = currentSlotKey;
+  const showRomRef = useRef<boolean>(showRomanization);
+  showRomRef.current = showRomanization;
+
+  const measureSlotTracks = React.useCallback((slotKey: string): MpSweepCache | null => {
+    const root = rootRef.current;
+    if (!root) return null;
+    const candidates = root.querySelectorAll<HTMLElement>('[data-mp-slot]');
+    let container: HTMLElement | null = null;
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i].dataset.mpSlot === slotKey) {
+        container = candidates[i];
+        break;
+      }
+    }
+    if (!container) return null;
+
+    const trackEls = container.querySelectorAll<HTMLElement>('[data-mp-track]');
+    const tracks: MpSweepTrack[] = [];
+
+    for (let t = 0; t < trackEls.length; t++) {
+      const trackEl = trackEls[t];
+      const wordEls = trackEl.querySelectorAll<HTMLSpanElement>('[data-mp-word]');
+      if (wordEls.length === 0) continue;
+
+      const fontPx = parseFloat(getComputedStyle(wordEls[0]).fontSize) || 14;
+      const fadeEm = trackEl.dataset.mpTrack === 'rom' || trackEl.dataset.mpTrack === 'bgRom' ? 0.95 : 0.882;
+      const fade = fontPx * fadeEm;
+      const firstLeft = wordEls[0].offsetLeft;
+      const spans: MpSweepSpan[] = [];
+
+      for (let i = 0; i < wordEls.length; i++) {
+        const el = wordEls[i];
+        const start = Number(el.dataset.start);
+        const end = Math.max(start + 0.05, Number(el.dataset.end));
+        const textLen = (el.textContent ?? '').trim().length;
+        const isRowEnd = i === wordEls.length - 1;
+        // Exact match to RefreshedSweep.Reach so the feather glides naturally into the next word
+        const reach = isRowEnd ? 1 : textLen <= 2 ? 0.5 : 0.25;
+        spans.push({
+          el,
+          start,
+          end,
+          x: Math.max(0, el.offsetLeft - firstLeft),
+          w: Math.max(1, el.offsetWidth),
+          reach,
+          lastGrad: NaN,
+        });
+      }
+
+      tracks.push({
+        spans,
+        edges: new Array<number>(spans.length).fill(-Infinity),
+        fade,
+      });
+    }
+
+    const cache: MpSweepCache = {
+      slotKey,
+      showRom: showRomRef.current,
+      containerW: root.clientWidth,
+      tracks,
+    };
+    sweepCacheRef.current = cache;
+    return cache;
+  }, []);
 
   const paintWordElements = React.useCallback(
     (effectiveTime: number, targetSlotKey?: string) => {
@@ -228,41 +323,79 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
       const root = rootRef.current;
       if (!root) return;
       const key = targetSlotKey ?? renderedSlotKeyRef.current;
-      const candidates = root.querySelectorAll<HTMLElement>('[data-mp-slot]');
-      let container: HTMLElement | null = null;
-      for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].dataset.mpSlot === key) {
-          container = candidates[i];
-          break;
-        }
+      let cache = sweepCacheRef.current;
+      if (
+        !cache ||
+        cache.slotKey !== key ||
+        cache.showRom !== showRomRef.current ||
+        (cache.tracks.length > 0 && !cache.tracks[0].spans[0]?.el.isConnected)
+      ) {
+        cache = measureSlotTracks(key);
       }
-      if (!container) return;
-      const spans = container.querySelectorAll<HTMLSpanElement>('[data-mp-word]');
-      for (let i = 0; i < spans.length; i++) {
-        const el = spans[i];
-        const start = Number(el.dataset.start);
-        const end = Number(el.dataset.end);
-        const dur = Math.max(0.05, end - start);
-        const p = Math.max(0, Math.min(1, (effectiveTime - start) / dur));
-        if (p <= 0) {
-          if (el.dataset.state !== 'upcoming') {
-            el.dataset.state = 'upcoming';
-            el.style.backgroundPosition = '';
+      if (!cache || cache.tracks.length === 0) return;
+
+      for (let t = 0; t < cache.tracks.length; t++) {
+        const track = cache.tracks[t];
+        const { spans, edges, fade } = track;
+        const half = fade / 2;
+        const lastIdx = spans.length - 1;
+
+        let reached = -Infinity;
+        let carried = -Infinity;
+        for (let i = 0; i < spans.length; i++) {
+          const s = spans[i];
+          const startEdge = s.x - half;
+          const from = i === 0 ? startEdge : Math.max(startEdge, carried);
+          const to = Math.max(from, s.x + s.w + fade * s.reach - half);
+          carried = to;
+
+          let at = -Infinity;
+          if (effectiveTime >= s.end) {
+            at = to;
+            const lit = s.x + s.w + half;
+            if (i === lastIdx && to < lit) {
+              at = to + (lit - to) * Math.min(1, (effectiveTime - s.end) / 0.5);
+            }
+          } else if (effectiveTime > s.start) {
+            const share = (effectiveTime - s.start) / Math.max(0.001, s.end - s.start);
+            at = from + (to - from) * share;
           }
-        } else if (p >= 1) {
-          if (el.dataset.state !== 'done') {
-            el.dataset.state = 'done';
-            el.style.backgroundPosition = '';
+          edges[i] = at;
+          if (at > reached) reached = at;
+        }
+
+        let before = -Infinity;
+        for (let i = 0; i < spans.length; i++) {
+          const s = spans[i];
+          const at = edges[i];
+          if (effectiveTime >= s.end) edges[i] = reached;
+          else if (effectiveTime <= s.start) edges[i] = before;
+          if (at > before) before = at;
+        }
+
+        for (let i = 0; i < spans.length; i++) {
+          const s = spans[i];
+          const edge = edges[i];
+          const grad =
+            edge === -Infinity
+              ? -50
+              : Math.max(
+                  -50,
+                  Math.min(100, 100 - (150 * (s.w + half - (edge - s.x))) / (s.w + fade))
+                );
+          if (
+            Number.isNaN(s.lastGrad) ||
+            Math.abs(grad - s.lastGrad) >= 0.2 ||
+            (grad === -50 && s.lastGrad !== -50) ||
+            (grad === 100 && s.lastGrad !== 100)
+          ) {
+            s.lastGrad = grad;
+            s.el.style.setProperty('--SLM_GradientPosition', `${grad.toFixed(2)}%`);
           }
-        } else {
-          if (el.dataset.state !== 'active') {
-            el.dataset.state = 'active';
-          }
-          el.style.backgroundPosition = `${((1 - p) * 100).toFixed(1)}% 0%`;
         }
       }
     },
-    [structuredLyric.syncMode]
+    [structuredLyric.syncMode, measureSlotTracks]
   );
 
   const paintDomAtTime = React.useCallback(
@@ -276,6 +409,7 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
         }
         prevLineIdxRef.current = st.activeLineIndex;
         activeKeyRef.current = nextKey;
+        sweepCacheRef.current = null;
         setSlot({ activeLineIndex: st.activeLineIndex, isInterlude: st.isInterlude });
       }
 
@@ -293,21 +427,37 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
     [trackId, structuredLyric, paintWordElements]
   );
 
-  // Immediately paint the newly mounted active line before browser paint so words never flash dim
+  // Immediately measure & paint the newly mounted active line before browser paint so words never flash
   React.useLayoutEffect(() => {
+    sweepCacheRef.current = null;
     const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     const effectiveTime = base + DEFAULT_LYRIC_LEAD_SEC - structuredLyric.offsetMs / 1000;
     paintWordElements(effectiveTime, currentSlotKey);
   }, [currentSlotKey, showRomanization, audioRef, structuredLyric.offsetMs, paintWordElements]);
 
+  // Invalidate cached span geometry if the bar resizes (orientation change / split view)
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (sweepCacheRef.current && sweepCacheRef.current.containerW !== root.clientWidth) {
+        sweepCacheRef.current = null;
+      }
+    });
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, []);
+
   // Reset slot tracking only when track or lyric record changes
   useEffect(() => {
     activeKeyRef.current = '';
     prevLineIdxRef.current = -1;
+    sweepCacheRef.current = null;
     const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
     mediaClockRef.current = {
       mediaTime: base,
       perfNow: performance.now(),
+      lastOut: base,
     };
     paintDomAtTime(base);
   }, [trackId, structuredLyric, audioRef, paintDomAtTime]);
@@ -316,36 +466,51 @@ const MiniPlayerLyricsStrip: React.FC<MiniPlayerLyricsStripProps> = React.memo((
   useEffect(() => {
     if (paused) return;
     const base = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
-    mediaClockRef.current = { mediaTime: base, perfNow: performance.now() };
+    mediaClockRef.current = { mediaTime: base, perfNow: performance.now(), lastOut: base };
     paintDomAtTime(base);
     return subscribePlaybackTime(() => {
       const el = audioRef.current;
       const rawTime = el ? el.currentTime : getPlaybackTimeSnapshot();
-      mediaClockRef.current = { mediaTime: rawTime, perfNow: performance.now() };
+      if (isPlaying && el && !el.paused && !el.ended) {
+        // Avoid stepping backward on coarse timeupdate events while rAF owns smooth playback interpolation
+        const clock = mediaClockRef.current;
+        if (Math.abs(rawTime - clock.lastOut) > 0.14) {
+          mediaClockRef.current = { mediaTime: rawTime, perfNow: performance.now(), lastOut: rawTime };
+          paintDomAtTime(rawTime);
+        }
+        return;
+      }
+      mediaClockRef.current = { mediaTime: rawTime, perfNow: performance.now(), lastOut: rawTime };
       paintDomAtTime(rawTime);
     });
-  }, [trackId, structuredLyric, audioRef, paused, paintDomAtTime]);
+  }, [trackId, structuredLyric, audioRef, isPlaying, paused, paintDomAtTime]);
 
-  // Smooth direct-DOM rAF loop with media-clock interpolation (matches SyncedLyricsList)
+  // Smooth direct-DOM rAF loop with monotonic media-clock interpolation (zero backward micro-stutter)
   useEffect(() => {
     if (!isPlaying || paused || structuredLyric.syncMode === 'plain') return;
     const initTime = audioRef.current ? audioRef.current.currentTime : getPlaybackTimeSnapshot();
-    mediaClockRef.current = { mediaTime: initTime, perfNow: performance.now() };
+    mediaClockRef.current = { mediaTime: initTime, perfNow: performance.now(), lastOut: initTime };
 
     let rafId = 0;
     const tick = (now: number) => {
       const el = audioRef.current;
       const rawTime = el ? el.currentTime : getPlaybackTimeSnapshot();
       const clock = mediaClockRef.current;
+      const rate = el?.playbackRate || 1;
       let smoothTime = rawTime;
+
       if (Math.abs(rawTime - clock.mediaTime) > 0.0005) {
+        const isLargeJump = Math.abs(rawTime - clock.lastOut) > 0.14;
         clock.mediaTime = rawTime;
         clock.perfNow = now;
+        // Keep forward motion monotonic when a coarse browser tick arrives slightly behind interpolated time
+        smoothTime = !isLargeJump && rawTime < clock.lastOut ? clock.lastOut : rawTime;
       } else if (el && !el.paused && !el.ended) {
-        const extraSec =
-          Math.min(0.075, Math.max(0, (now - clock.perfNow) / 1000)) * (el.playbackRate || 1);
-        smoothTime = rawTime + extraSec;
+        const extraSec = Math.min(0.085, Math.max(0, (now - clock.perfNow) / 1000)) * rate;
+        smoothTime = Math.max(clock.lastOut, rawTime + extraSec);
       }
+
+      clock.lastOut = smoothTime;
       paintDomAtTime(smoothTime);
       rafId = window.requestAnimationFrame(tick);
     };
