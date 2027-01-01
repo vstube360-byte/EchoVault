@@ -13,7 +13,7 @@ import {
   PIP_CANVAS_HEIGHT,
   PIP_CANVAS_WIDTH,
   PipLyricsCanvasRenderer,
-} from '../utils/pipLyricsRenderer';
+} from '../utils/pipLyricsEngine';
 import { getStoredShowRomanization } from './AnimatedLyricText';
 import {
   copyStylesToDocument,
@@ -43,6 +43,7 @@ interface SystemPipLyricsProps {
   onCycleRepeat: () => void;
   onExpandFullscreen: () => void;
   onActiveChange: (active: boolean, mode: SystemPipMode) => void;
+  onPipFallback?: () => void;
   onPipError: (message: string) => void;
 }
 
@@ -65,6 +66,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       onCycleRepeat,
       onExpandFullscreen,
       onActiveChange,
+      onPipFallback,
       onPipError,
     },
     ref
@@ -91,6 +93,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       duration,
       onTogglePlay,
       onActiveChange,
+      onPipFallback,
       onPipError,
     });
     stateRef.current = {
@@ -101,6 +104,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
       duration,
       onTogglePlay,
       onActiveChange,
+      onPipFallback,
       onPipError,
     };
 
@@ -335,60 +339,82 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
         }
       }
 
-      // 2. Native Video Picture-in-Picture (iPadOS Safari, PWA, iOS, macOS, etc.)
+      // 2. Native Video Picture-in-Picture (iPadOS Safari, Home Screen PWA, iOS, macOS, etc.)
       const canvas = canvasRef.current;
       const video = videoRef.current;
+      const fallbackToInApp = () => {
+        if (stateRef.current.onPipFallback) {
+          stateRef.current.onPipFallback();
+          return;
+        }
+        stateRef.current.onPipError(
+          'Opened in-app miniplayer because system Picture-in-Picture is unavailable here.'
+        );
+      };
+
       if (!canvas || !video) {
-        stateRef.current.onPipError('Picture-in-Picture is not ready yet.');
+        fallbackToInApp();
         return false;
       }
 
       try {
-        // Ensure web fonts (Outfit / Plus Jakarta Sans) are ready before drawing first iOS PiP frame
-        if (document.fonts?.ready) {
-          await Promise.race([
-            document.fonts.ready,
-            new Promise((resolve) => window.setTimeout(resolve, 180)),
-          ]);
-        }
+        // Draw first frame synchronously so we preserve the tap user gesture on iOS/iPadOS WebKit
         drawCanvasFrame(true);
 
-        const captureFn = canvas.captureStream;
+        const canvasWithWebkit = canvas as HTMLCanvasElement & {
+          webkitCaptureStream?: (frameRate?: number) => MediaStream;
+        };
+        const captureFn = canvas.captureStream || canvasWithWebkit.webkitCaptureStream;
         if (typeof captureFn !== 'function') {
-          stateRef.current.onPipError(
-            'Live canvas streaming for Picture-in-Picture is not supported in this browser.'
-          );
+          fallbackToInApp();
           return false;
         }
 
         if (!streamRef.current) {
-          const stream = canvas.captureStream(30);
+          const stream = captureFn.call(canvas, 30);
           streamRef.current = stream;
           video.srcObject = stream;
         }
 
         video.muted = true;
         video.playsInline = true;
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
 
-        if (video.paused) {
-          await video.play();
+        const playPromise = video.paused ? video.play() : null;
+
+        const hasWebkitPip = () =>
+          typeof video.webkitSupportsPresentationMode === 'function' &&
+          video.webkitSupportsPresentationMode('picture-in-picture') &&
+          typeof video.webkitSetPresentationMode === 'function';
+
+        // On iOS/iPadOS WebKit, trigger webkitSetPresentationMode synchronously while the
+        // tap gesture is still active whenever already supported.
+        if (hasWebkitPip()) {
+          playPromise?.catch(() => {});
+          try {
+            video.webkitSetPresentationMode!('picture-in-picture');
+            setMode('video');
+            return true;
+          } catch {
+            // Wait for metadata below and retry once
+          }
+        }
+
+        if (playPromise) {
+          await playPromise.catch(() => {});
         }
         if (video.readyState < 1) {
           await waitForVideoMetadata(video, 800);
         }
 
-        const supportsWebkitPip =
-          typeof video.webkitSupportsPresentationMode === 'function' &&
-          video.webkitSupportsPresentationMode('picture-in-picture') &&
-          typeof video.webkitSetPresentationMode === 'function';
+        const supportsWebkitPip = hasWebkitPip();
         const supportsStandardPip =
           Boolean(document.pictureInPictureEnabled) &&
           typeof video.requestPictureInPicture === 'function';
 
         if (!supportsWebkitPip && !supportsStandardPip) {
-          stateRef.current.onPipError(
-            'Your browser does not support system Picture-in-Picture here. Open in Safari on iPad or Chrome on desktop for always-on-top PiP.'
-          );
+          fallbackToInApp();
           return false;
         }
 
@@ -401,15 +427,11 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
         await video.requestPictureInPicture();
         setMode('video');
         return true;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unable to start Picture-in-Picture.';
-        if (/notallowed|security|gesture|policy/i.test(message)) {
-          stateRef.current.onPipError(
-            'System Picture-in-Picture was blocked inside this preview frame. Open the app in its own Safari or browser tab to float on top of every app.'
-          );
-        } else {
-          stateRef.current.onPipError(`Could not open Picture-in-Picture: ${message}`);
-        }
+      } catch {
+        // In Home Screen (standalone) PWAs and sandboxed iframes, system Video PiP can be
+        // restricted by the OS. Seamlessly open the redesigned in-app miniplayer instead of
+        // showing a "not supported" error.
+        fallbackToInApp();
         return false;
       }
     }, [drawCanvasFrame, setMode]);
@@ -521,7 +543,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
           width={PIP_CANVAS_WIDTH}
           height={PIP_CANVAS_HEIGHT}
           aria-hidden="true"
-          className="pointer-events-none fixed left-[-9999px] top-0 h-[540px] w-[960px] opacity-0"
+          className="pointer-events-none fixed bottom-0 right-0 h-[2px] w-[2px] opacity-[0.001]"
         />
 
         <video
@@ -529,8 +551,9 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
           muted
           playsInline
           autoPlay
+          disableRemotePlayback
           aria-hidden="true"
-          className="pointer-events-none fixed bottom-0 left-0 h-[1px] w-[1px] opacity-0"
+          className="pointer-events-none fixed bottom-0 right-0 h-[2px] w-[2px] opacity-[0.001]"
         />
 
         {docPipWindow &&
@@ -539,6 +562,7 @@ export const SystemPipLyrics = forwardRef<SystemPipLyricsHandle, SystemPipLyrics
               track={track}
               lyric={lyric}
               audioRef={audioRef}
+              palette={palette}
               isPlaying={isPlaying}
               duration={duration}
               shuffle={shuffle}

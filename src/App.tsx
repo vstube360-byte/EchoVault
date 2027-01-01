@@ -45,6 +45,7 @@ import { useZipTransfer } from './hooks/useZipTransfer';
 import { useBeatWavePreloader } from './hooks/useBeatWavePreloader';
 import { useLyricsSync } from './hooks/useLyricsSync';
 import { useArtworkQueue } from './hooks/useArtworkQueue';
+import { extractArtworkPalette } from './utils/themes';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePlaybackExtras } from './hooks/usePlaybackExtras';
 import {
@@ -66,7 +67,7 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { LyricsSyncModal } from './components/LyricsSyncModal';
 import { SettingsModal } from './components/SettingsModal';
 import { CircularWaveVisualizer } from './components/CircularWaveVisualizer';
-import { FloatingLyricsMiniPlayer } from './components/FloatingLyricsMiniPlayer';
+import { IpadMiniPlayer } from './components/IpadMiniPlayer';
 import { FullscreenLyricsOverlay } from './components/FullscreenLyricsOverlay';
 import { SystemPipLyrics, SystemPipLyricsHandle } from './components/SystemPipLyrics';
 import { RenameTrackModal } from './components/RenameTrackModal';
@@ -752,11 +753,17 @@ export default function App() {
 
   const handleApplyCoverArtwork = useCallback(
     async (trackId: string, artworkUrl: string, artworkBytes?: number) => {
-      const existing = tracksRef.current.find((t) => t.id === trackId);
-      if (!existing) return;
+      const existing = tracksRef.current.find((t) => t.id === trackId && !t.deletedAt);
+      if (!existing || existing.artworkUrl) return;
+      const palette = await extractArtworkPalette(artworkUrl, existing.dominantColor).catch(
+        () => null
+      );
+      const latest = tracksRef.current.find((t) => t.id === trackId && !t.deletedAt);
+      if (!latest || latest.artworkUrl) return;
       const updated: TrackRecord = {
-        ...existing,
+        ...latest,
         artworkUrl,
+        dominantColor: palette?.artPrimary || latest.dominantColor,
         ...(artworkBytes ? { artworkBytes } : {}),
       };
       const didUpdate = await updateTrackIfExists(updated);
@@ -767,13 +774,14 @@ export default function App() {
     []
   );
 
-  // Manual opt-in Artwork & GIFs download queue (never auto-starts)
+  // Automatic missing cover art fetcher + manual full-pack Artwork & GIFs queue
   const {
     handleStartArtworkQueue,
     handleToggleArtworkQueuePause,
     handleRetryMissingArtwork,
   } = useArtworkQueue({
     activeTracks,
+    currentTrackId: currentTrack?.id ?? null,
     isOnline,
     isLoadingLibrary,
     isMountedRef,
@@ -1819,6 +1827,14 @@ export default function App() {
         }}
         onOpenVisualizer={() => setVisualizerOpen((prev) => !prev)}
         onToggleFloatingMiniPlayer={() => {
+          if (floatingMiniPlayerOpen) {
+            setFloatingMiniPlayerOpen(false);
+            return;
+          }
+          if (systemPipActive) {
+            systemPipRef.current?.closePip();
+            return;
+          }
           void systemPipRef.current?.togglePip();
         }}
         onOpenFullscreenLyrics={() => {
@@ -1860,14 +1876,17 @@ export default function App() {
           setSystemPipActive(active);
           if (active) setFloatingMiniPlayerOpen(false);
         }}
+        onPipFallback={() => {
+          setFloatingMiniPlayerOpen(true);
+        }}
         onPipError={(msg) => {
           showToast(msg, 'error');
           setFloatingMiniPlayerOpen(true);
         }}
       />
 
-      {/* In-app floating lyrics fallback */}
-      <FloatingLyricsMiniPlayer
+      {/* Redesigned iPad miniplayer using the shared main-lyrics engine */}
+      <IpadMiniPlayer
         isOpen={
           floatingMiniPlayerOpen &&
           !systemPipActive &&
@@ -1878,6 +1897,7 @@ export default function App() {
         track={currentTrack}
         lyric={effectiveCurrentLyric}
         audioRef={audioRef}
+        palette={dynamicPalette}
         isPlaying={isPlaying}
         duration={duration}
         shuffle={shuffle}
